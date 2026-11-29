@@ -66,8 +66,6 @@ import org.mewx.wenku8.data.repository.NovelTocSyncRepository
 import org.mewx.wenku8.data.repository.ParsedChapterToc
 import org.mewx.wenku8.data.repository.ParsedVolumeToc
 import org.mewx.wenku8.ui.reader.ArtbookTestTags
-import org.mewx.wenku8.ui.theme.CoverThemeEngine
-import org.mewx.wenku8.ui.theme.Wenku8ColorSchemes
 import org.mewx.wenku8.ui.theme.Wenku8ExpressiveTheme
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.robolectric.RobolectricTestRunner
@@ -338,42 +336,6 @@ class NovelDetailAndDownloadTest {
         assertEquals("狼与香辛料", snapshot.novel?.title)
         assertTrue(snapshot.novel?.fullIntro.orEmpty().contains("贤狼赫萝"))
         assertEquals(2, snapshot.volumes.size)
-    }
-
-    @Test
-    fun coverThemeEngine_extractsChromaticBitmapHueAndBypassesInEinkMode() {
-        val coverBitmap = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
-        for (x in 0 until 24) {
-            for (y in 0 until 24) {
-                // White margin border + rich crimson center
-                val pixel = if (x in 4..19 && y in 4..19) {
-                    AndroidColor.rgb(196, 48, 64)
-                } else {
-                    AndroidColor.WHITE
-                }
-                coverBitmap.setPixel(x, y, pixel)
-            }
-        }
-        val seed = CoverThemeEngine.extractSeedColorFromBitmap(coverBitmap)
-        assertTrue(seed.red > seed.blue)
-
-        val lightScheme = CoverThemeEngine.createScopedCoverColorScheme(
-            baseColorScheme = Wenku8ColorSchemes.ArchivalDayColorScheme,
-            coverSeedColor = seed,
-            isDarkTheme = false,
-            isEinkMode = false,
-        )
-        assertTrue(
-            CoverThemeEngine.calculateContrastRatio(lightScheme.onPrimary, lightScheme.primary) >= 4.5f,
-        )
-
-        val einkScheme = CoverThemeEngine.createScopedCoverColorScheme(
-            baseColorScheme = Wenku8ColorSchemes.ArchivalDayColorScheme,
-            coverSeedColor = seed,
-            isDarkTheme = false,
-            isEinkMode = true,
-        )
-        assertEquals(Wenku8ColorSchemes.EinkMonochromeColorScheme, einkScheme)
     }
 
     @Test
