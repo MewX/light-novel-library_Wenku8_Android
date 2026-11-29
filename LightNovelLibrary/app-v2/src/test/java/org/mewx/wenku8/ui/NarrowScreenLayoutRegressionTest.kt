@@ -406,8 +406,6 @@ class NarrowScreenLayoutRegressionTest {
                     bookshelfRepository = bookshelfRepo,
                     novelDownloadRepository = downloadRepo,
                     appLanguage = Wenku8API.AppLanguage.SC,
-                    themeMode = Wenku8ThemeMode.ARCHIVAL_DAY,
-                    useCoverTheme = false,
                 )
             }
         }

@@ -9,7 +9,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -113,13 +112,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.BitmapImage
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -147,11 +142,9 @@ import org.mewx.wenku8.ui.discovery.bookStatusLeadingIcon
 import org.mewx.wenku8.ui.discovery.formatBookStatusLabel
 import org.mewx.wenku8.ui.profile.formatByteSize
 import org.mewx.wenku8.ui.reader.ArtbookLightboxOverlay
-import org.mewx.wenku8.ui.theme.CoverThemeEngine
 import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.LocalWenku8SharedTransition
 import org.mewx.wenku8.ui.theme.Wenku8SharedElementKeys
-import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
 import org.mewx.wenku8.ui.theme.expressiveSharedFloatSpec
 import org.mewx.wenku8.ui.theme.wenku8SharedNovelCover
@@ -218,7 +211,8 @@ data class ReaderLaunchRequest(
 /**
  * Full Material 3 Expressive (`M3e`) `NovelDetailScreen` (`05-screen-by-screen-ui-specifications.md` §Screen 5).
  *
- * Scopes [CoverThemeEngine] strictly to this screen (bypassed automatically in `LocalEinkMode`),
+ * Inherits the active global [MaterialTheme] palette consistently across every theme mode
+ * (including `Wenku8ThemeMode.SYSTEM` Material You dynamic colors and `LocalEinkMode`),
  * separates the primary reading `SplitButtonLayout` from the 3 secondary actions (`已在书架 / 加入书架`,
  * `离线缓存`, `书评`), embeds the single Zero-CLS `ServerSupportBannerAd` between Synopsis and Volume
  * Accordions, and surfaces 1-tap `🖼 插图章节` chips on collapsed volume rows.
@@ -235,8 +229,6 @@ fun NovelDetailScreen(
     bookshelfRepository: BookshelfRepository,
     novelDownloadRepository: NovelDownloadRepository,
     appLanguage: Wenku8API.AppLanguage,
-    themeMode: Wenku8ThemeMode,
-    useCoverTheme: Boolean = true,
     seedDiscoveryItem: DiscoveryNovelCardItem? = null,
     sharedTransitionOrigin: String = Wenku8SharedElementKeys.NOVEL_DEFAULT_ORIGIN,
     showBackButton: Boolean = true,
@@ -263,8 +255,6 @@ fun NovelDetailScreen(
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val isEinkMode = LocalEinkMode.current
-    val systemDark = isSystemInDarkTheme()
-    val isDarkEffective = themeMode.isDarkEffective(systemDark)
 
     val initialCoverUrl = remember(aid, seedDiscoveryItem, novelDetailRepository) {
         seedDiscoveryItem?.coverUrl?.takeIf { it.isNotBlank() }
@@ -371,15 +361,6 @@ fun NovelDetailScreen(
     }
     val showRefreshProgressBar = isRefreshing && (isManualRefreshInFlight || showDebouncedAutoRefreshBar)
 
-    var coverSeedColor by remember(aid) {
-        mutableStateOf(CoverThemeEngine.initialSeedColorForAid(aid))
-    }
-    val animatedCoverSeedColor by animateColorAsState(
-        targetValue = coverSeedColor,
-        animationSpec = if (isEinkMode) snap() else tween(durationMillis = 220),
-        label = "detailCoverSeedColor",
-    )
-
     val runRefresh: (manual: Boolean) -> Unit = { manual ->
         coroutineScope.launch {
             isRefreshing = true
@@ -465,20 +446,6 @@ fun NovelDetailScreen(
         }
     }
 
-    val baseScheme = MaterialTheme.colorScheme
-    val effectiveScheme = remember(baseScheme, animatedCoverSeedColor, isDarkEffective, isEinkMode, useCoverTheme) {
-        if (useCoverTheme && !isEinkMode) {
-            CoverThemeEngine.createScopedCoverColorScheme(
-                baseColorScheme = baseScheme,
-                coverSeedColor = animatedCoverSeedColor,
-                isDarkTheme = isDarkEffective,
-                isEinkMode = false,
-            )
-        } else {
-            baseScheme
-        }
-    }
-
     val displayTitle = snapshot.novel?.title?.ifBlank { null }
         ?: seedDiscoveryItem?.title?.ifBlank { null }
         ?: "AID #$aid"
@@ -538,12 +505,7 @@ fun NovelDetailScreen(
 
     val effectiveCoverUrl = snapshot.coverUrl.ifBlank { initialCoverUrl }
 
-    MaterialTheme(
-        colorScheme = effectiveScheme,
-        typography = MaterialTheme.typography,
-        shapes = MaterialTheme.shapes,
-    ) {
-        Box(modifier = modifier.fillMaxSize()) {
+    Box(modifier = modifier.fillMaxSize()) {
             Scaffold(
                 modifier = Modifier
                     .fillMaxSize()
@@ -668,7 +630,7 @@ fun NovelDetailScreen(
                         }
                     }
 
-                    // 1. Editorial Hero Header with CoverThemeEngine ambient glow & shared-element morph
+                    // 1. Editorial Hero Header with themed ambient glow & shared-element morph
                     item(key = "detail_hero_header") {
                         NovelHeroHeaderCard(
                             aid = aid,
@@ -680,10 +642,6 @@ fun NovelDetailScreen(
                             tags = snapshot.tags,
                             isEinkMode = isEinkMode,
                             sharedTransitionOrigin = sharedTransitionOrigin,
-                            onCoverSeedExtracted = { extracted ->
-                                CoverThemeEngine.recordExtractedSeedColor(aid, extracted)
-                                coverSeedColor = extracted
-                            },
                             onCoverClicked = {
                                 if (effectiveCoverUrl.isNotBlank()) {
                                     if (onOpenCoverLightbox != null) {
@@ -1166,7 +1124,6 @@ fun NovelDetailScreen(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
-        }
     }
 }
 
@@ -1182,7 +1139,6 @@ private fun NovelHeroHeaderCard(
     tags: List<String>,
     isEinkMode: Boolean,
     sharedTransitionOrigin: String,
-    onCoverSeedExtracted: (Color) -> Unit,
     onCoverClicked: () -> Unit,
     onTitleClicked: () -> Unit,
     onAuthorClicked: () -> Unit,
@@ -1320,12 +1276,6 @@ private fun NovelHeroHeaderCard(
                                         model = coverRequest,
                                         contentDescription = title,
                                         contentScale = ContentScale.Crop,
-                                        onSuccess = { success ->
-                                            val bmp = (success.result.image as? BitmapImage)?.bitmap
-                                            if (bmp != null) {
-                                                onCoverSeedExtracted(CoverThemeEngine.extractSeedColorFromBitmap(bmp))
-                                            }
-                                        },
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 } else {

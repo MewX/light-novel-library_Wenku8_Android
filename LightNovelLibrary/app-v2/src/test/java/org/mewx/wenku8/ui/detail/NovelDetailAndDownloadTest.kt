@@ -5,7 +5,12 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
@@ -406,7 +411,6 @@ class NovelDetailAndDownloadTest {
                     bookshelfRepository = bookshelfRepository,
                     novelDownloadRepository = downloadRepository,
                     appLanguage = Wenku8API.AppLanguage.SC,
-                    themeMode = Wenku8ThemeMode.ARCHIVAL_DAY,
                     onOpenReader = { req -> lastReaderLaunch = req },
                     onOpenReviews = { aid, _ -> openedReviewsAid = aid },
                     onAuthorClicked = { author -> clickedAuthor = author },
@@ -712,8 +716,6 @@ class NovelDetailAndDownloadTest {
                     bookshelfRepository = bookshelfRepository,
                     novelDownloadRepository = downloadRepository,
                     appLanguage = Wenku8API.AppLanguage.SC,
-                    themeMode = Wenku8ThemeMode.ARCHIVAL_DAY,
-                    useCoverTheme = false,
                     onNavigateBack = {},
                     onOpenReader = {},
                 )
@@ -1107,7 +1109,6 @@ class NovelDetailAndDownloadTest {
                     bookshelfRepository = bookshelfRepository,
                     novelDownloadRepository = downloadRepository,
                     appLanguage = Wenku8API.AppLanguage.SC,
-                    themeMode = Wenku8ThemeMode.ARCHIVAL_DAY,
                     coverLightboxImageFileResolver = { url ->
                         if (url == testCoverUrl) coverFile else null
                     },
@@ -1164,7 +1165,6 @@ class NovelDetailAndDownloadTest {
                     bookshelfRepository = bookshelfRepository,
                     novelDownloadRepository = downloadRepository,
                     appLanguage = Wenku8API.AppLanguage.SC,
-                    themeMode = Wenku8ThemeMode.ARCHIVAL_DAY,
                     onOpenCoverLightbox = { title, url ->
                         capturedTitle = title
                         capturedUrl = url
@@ -1229,7 +1229,6 @@ class NovelDetailAndDownloadTest {
                     bookshelfRepository = bookshelfRepository,
                     novelDownloadRepository = downloadRepository,
                     appLanguage = Wenku8API.AppLanguage.SC,
-                    themeMode = Wenku8ThemeMode.ARCHIVAL_DAY,
                     enableLiveAdViewInflation = false,
                 )
             }
@@ -1322,6 +1321,50 @@ class NovelDetailAndDownloadTest {
             0,
             composeTestRule.onAllNodesWithTag(NovelDetailTestTags.CLEAR_CACHE_CONFIRM_DIALOG)
                 .fetchSemanticsNodes().size,
+        )
+    }
+
+    @Test
+    fun novelDetailScreen_preservesOuterGlobalThemePaletteInsteadOfCoverTinting() {
+        val greenPrimary = Color(0xFF2E6B3E)
+        val greenPrimaryContainer = Color(0xFFB7F1C2)
+        val greenScheme = lightColorScheme(
+            primary = greenPrimary,
+            onPrimary = Color.White,
+            primaryContainer = greenPrimaryContainer,
+            onPrimaryContainer = Color(0xFF00210C),
+        )
+
+        runBlocking {
+            detailRepository.refreshNovelDetail(5, Wenku8API.AppLanguage.SC)
+        }
+
+        composeTestRule.setContent {
+            MaterialTheme(colorScheme = greenScheme) {
+                NovelDetailScreen(
+                    aid = 5,
+                    novelDetailRepository = detailRepository,
+                    bookshelfRepository = bookshelfRepository,
+                    novelDownloadRepository = downloadRepository,
+                    appLanguage = Wenku8API.AppLanguage.SC,
+                    enableLiveAdViewInflation = false,
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val textLayouts = mutableListOf<TextLayoutResult>()
+        val authorNode = composeTestRule
+            .onNodeWithTag(NovelDetailTestTags.AUTHOR_TRIGGER)
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+        val getTextLayoutAction = authorNode.config[SemanticsActions.GetTextLayoutResult].action
+        assertNotNull(getTextLayoutAction)
+        assertTrue(getTextLayoutAction!!.invoke(textLayouts))
+        assertEquals(
+            "NovelDetailScreen author accent must keep the active global primary color instead of cover tinting",
+            greenPrimary,
+            textLayouts.single().layoutInput.style.color,
         )
     }
 }
