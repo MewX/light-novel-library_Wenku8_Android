@@ -1237,6 +1237,63 @@ class ReaderEngineV2Test {
         buffer.close()
     }
 
+    @Test
+    fun horizontalPaginator_zeroAndEqualLineAndParagraphDistance_produceIdenticalVerticalPitch() {
+        val raw = buildString {
+            append("第一卷 间距测试\r\n\r\n")
+            append("　　第一段足够长的中文内容一定会在这里自动折行成两行以便比较段内行距与跨段行距。\r\n")
+            append("　　第二段紧接在后。\r\n")
+            append("　　第三段也紧接在后。\r\n")
+        }
+        val ast = WenkuChapterParser.parse(
+            rawChapterText = raw,
+            aid = 100,
+            vid = 10,
+            cid = 9301,
+            volumeTitle = "第一卷",
+            chapterTitle = "间距测试",
+        )
+        val paginator = StaticLayoutPaginator(lineBreaker = DeterministicCellLineBreaker)
+
+        for (spacingPx in listOf(0f, 12f)) {
+            val config = ReaderLayoutConfig(
+                viewportWidthPx = 400,
+                viewportHeightPx = 1200,
+                fontSizePx = 24f,
+                lineDistancePx = spacingPx,
+                paragraphDistancePx = spacingPx,
+                pageEdgeDistancePx = 20f,
+                headerReservePx = 40f,
+                footerReservePx = 40f,
+            )
+            val layout = paginator.paginate(ast, config)
+            val textLines = layout.pages.first().elements.filterIsInstance<ReaderPageElement.TextLine>()
+            assertTrue("Expected at least 4 text lines (including a wrapped paragraph)", textLines.size >= 4)
+
+            val expectedPitch = 24f * StaticLayoutPaginator.BODY_GLYPH_HEIGHT_FACTOR + spacingPx
+            var sawIntraParagraphStep = false
+            var sawInterParagraphStep = false
+            for (i in 1 until textLines.size) {
+                val prev = textLines[i - 1]
+                val curr = textLines[i]
+                val pitch = curr.topYPx - prev.topYPx
+                assertEquals(
+                    "Spacing=$spacingPx: step from line ${i - 1} to $i must equal $expectedPitch",
+                    expectedPitch,
+                    pitch,
+                    0.01f,
+                )
+                if (prev.blockIndex == curr.blockIndex) {
+                    sawIntraParagraphStep = true
+                } else {
+                    sawInterParagraphStep = true
+                }
+            }
+            assertTrue("Test chapter must exercise intra-paragraph wrapping", sawIntraParagraphStep)
+            assertTrue("Test chapter must exercise inter-paragraph transition", sawInterParagraphStep)
+        }
+    }
+
     private fun buildMultiPageChapter(
         volumeTitle: String,
         chapterTitle: String,

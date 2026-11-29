@@ -8,6 +8,8 @@ import android.graphics.Color as AndroidColor
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +43,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.ViewCompat
@@ -3763,6 +3766,243 @@ class UnifiedReaderScreenTest {
         assertTrue(
             "Continuous-scroll clock text must not inherit 26sp lineHeight; got ${(scrollClock.bottom - scrollClock.top).value}dp",
             (scrollClock.bottom - scrollClock.top).value <= 18f,
+        )
+    }
+
+    @Test
+    fun readerFlowBodyStyleAndContinuousScrollPadding_matchPagedSemanticsDownToZero() {
+        val density1x = Density(density = 3f, fontScale = 1.0f)
+        val zeroLineHeight = resolveReaderFlowLineHeightSp(
+            fontSizeSp = 18,
+            lineDistanceDp = 0,
+            density = density1x,
+        )
+        assertEquals(
+            18f * StaticLayoutPaginator.BODY_GLYPH_HEIGHT_FACTOR,
+            zeroLineHeight.value,
+            0.05f,
+        )
+
+        val negativeLineHeight = resolveReaderFlowLineHeightSp(
+            fontSizeSp = 18,
+            lineDistanceDp = -10,
+            density = density1x,
+        )
+        assertEquals(zeroLineHeight.value, negativeLineHeight.value, 0.01f)
+
+        val spacedLineHeight = resolveReaderFlowLineHeightSp(
+            fontSizeSp = 18,
+            lineDistanceDp = 16,
+            density = density1x,
+        )
+        assertEquals(
+            18f * StaticLayoutPaginator.BODY_GLYPH_HEIGHT_FACTOR + 16f,
+            spacedLineHeight.value,
+            0.05f,
+        )
+
+        val bodyStyle = resolveReaderFlowBodyTextStyle(
+            baseStyle = Wenku8TypographyAndShapes.EditorialTypography.bodyLarge,
+            fontSizeSp = 18,
+            lineDistanceDp = 0,
+            density = density1x,
+        )
+        assertEquals(18.sp, bodyStyle.fontSize)
+        assertEquals(zeroLineHeight, bodyStyle.lineHeight)
+        assertEquals(
+            LineHeightStyle(
+                alignment = LineHeightStyle.Alignment.Top,
+                trim = LineHeightStyle.Trim.Both,
+                mode = LineHeightStyle.Mode.Minimum,
+            ),
+            bodyStyle.lineHeightStyle,
+        )
+
+        val largeTitleStyle = resolveReaderFlowTitleTextStyle(
+            baseStyle = Wenku8TypographyAndShapes.EditorialTypography.bodyLarge,
+            fontSizeSp = 32,
+        )
+        assertEquals(36.sp, largeTitleStyle.fontSize)
+        assertEquals(
+            36f * StaticLayoutPaginator.TITLE_GLYPH_HEIGHT_FACTOR,
+            largeTitleStyle.lineHeight.value,
+            0.05f,
+        )
+        assertEquals(FontWeight.Bold, largeTitleStyle.fontWeight)
+
+        val zeroEdgePadding = resolveContinuousScrollContentPadding(
+            pageEdgeDistanceDp = 0,
+            captionEdgeReserveDp = 25.dp,
+        )
+        assertEquals(0.dp, zeroEdgePadding.calculateStartPadding(LayoutDirection.Ltr))
+        assertEquals(0.dp, zeroEdgePadding.calculateEndPadding(LayoutDirection.Ltr))
+        assertEquals(25.dp, zeroEdgePadding.calculateTopPadding())
+        assertEquals(25.dp, zeroEdgePadding.calculateBottomPadding())
+
+        val negativeEdgePadding = resolveContinuousScrollContentPadding(
+            pageEdgeDistanceDp = -4,
+            captionEdgeReserveDp = 25.dp,
+        )
+        assertEquals(0.dp, negativeEdgePadding.calculateStartPadding(LayoutDirection.Ltr))
+
+        val eightDpEdgePadding = resolveContinuousScrollContentPadding(
+            pageEdgeDistanceDp = 8,
+            captionEdgeReserveDp = 25.dp,
+        )
+        assertEquals(8.dp, eightDpEdgePadding.calculateStartPadding(LayoutDirection.Ltr))
+        assertEquals(8.dp, eightDpEdgePadding.calculateEndPadding(LayoutDirection.Ltr))
+        assertEquals(33.dp, eightDpEdgePadding.calculateTopPadding())
+        assertEquals(33.dp, eightDpEdgePadding.calculateBottomPadding())
+    }
+
+    @Test
+    fun continuousScrollMode_honorsZeroParagraphAndEdgeSpacing_withoutSixDpFloorOrAdditiveBloat() {
+        runBlocking {
+            database.novelDao().upsertNovel(
+                NovelEntity(aid = 2601, title = "上下卷轴间距一致性测试", metaSyncedAtMs = 1_000L),
+            )
+            tocSyncRepository.syncNovelIndexAtomically(
+                aid = 2601,
+                language = Wenku8API.AppLanguage.SC,
+                requestStartedAtMs = 2_000L,
+                parsedVolumes = listOf(
+                    ParsedVolumeToc(
+                        vid = 961,
+                        volumeTitle = "第一卷",
+                        chapters = listOf(
+                            ParsedChapterToc(cid = 9611, chapterTitle = "第一章 间距校验"),
+                        ),
+                    ),
+                ),
+            )
+            val bodyText = buildString {
+                append("第一卷 第一章 间距校验\r\n\r\n")
+                append(
+                    "　　段落甲：这是一段足够长的多行中文测试文本，用于在上下卷轴模式中确保至少折成两行以上以便精确检验行间距与段间距边界。\r\n",
+                )
+                append("　　段落乙：紧随其后的第二段正文用于验证段间距最小值归零且不与行间距叠加。\r\n")
+            }
+            database.chapterContentDao().upsertChapterContent(
+                ChapterContentEntity(
+                    cid = 9611,
+                    aid = 2601,
+                    contentLang = Wenku8API.AppLanguage.SC.name,
+                    contentText = bodyText,
+                    byteLength = bodyText.toByteArray().size,
+                    sha256Checksum = "sha_9611",
+                    downloadedAtMs = 1_700_000_000_000L,
+                ),
+            )
+        }
+
+        var prefs by mutableStateOf(
+            Wenku8UserPreferences(
+                readerPageTurnMode = ReaderPageTurnMode.CONTINUOUS_SCROLL,
+                readerFontSizeSp = 18,
+                readerLineDistanceDp = 0,
+                readerParagraphDistanceDp = 0,
+                readerPageEdgeDistanceDp = 0,
+            ),
+        )
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                UnifiedReaderScreen(
+                    launchRequest = ReaderLaunchRequest(
+                        aid = 2601,
+                        vid = 961,
+                        cid = 9611,
+                        novelTitle = "上下卷轴间距一致性测试",
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一章 间距校验",
+                    ),
+                    database = database,
+                    catalogGateway = fakeGateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    preferences = prefs,
+                    onReaderTypographyChanged = { _, _, _, _ -> },
+                    onNavigateBack = {},
+                    lineBreaker = DeterministicCellLineBreaker,
+                    ioDispatcher = Dispatchers.Main.immediate,
+                    computeDispatcher = Dispatchers.Main.immediate,
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithText("段落甲", substring = true)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+
+        val listBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST)
+            .getUnclippedBoundsInRoot()
+        val p1ZeroBounds = composeTestRule
+            .onNodeWithText("段落甲", substring = true)
+            .getUnclippedBoundsInRoot()
+        val p2ZeroBounds = composeTestRule
+            .onNodeWithText("段落乙", substring = true)
+            .getUnclippedBoundsInRoot()
+
+        val leftEdgeDp = (p1ZeroBounds.left - listBounds.left).value
+        val zeroParaGapDp = (p2ZeroBounds.top - p1ZeroBounds.bottom).value
+        val p1ZeroLineHeightDp = (p1ZeroBounds.bottom - p1ZeroBounds.top).value
+
+        assertTrue(
+            "pageEdgeDistanceDp=0 must not enforce a 12dp horizontal floor; got ${leftEdgeDp}dp",
+            leftEdgeDp <= 1f,
+        )
+        assertTrue(
+            "paragraphDistanceDp=0 must not enforce a 6dp floor between paragraphs; got ${zeroParaGapDp}dp",
+            zeroParaGapDp <= 1f,
+        )
+
+        // Setting paragraphDistanceDp = 4dp (below the old 6dp floor!) must visibly produce ~4dp gap.
+        composeTestRule.runOnIdle {
+            prefs = prefs.copy(readerParagraphDistanceDp = 4)
+        }
+        composeTestRule.waitForIdle()
+        val p1FourParaBounds = composeTestRule
+            .onNodeWithText("段落甲", substring = true)
+            .getUnclippedBoundsInRoot()
+        val p2FourParaBounds = composeTestRule
+            .onNodeWithText("段落乙", substring = true)
+            .getUnclippedBoundsInRoot()
+        val fourParaGapDp = (p2FourParaBounds.top - p1FourParaBounds.bottom).value
+        assertEquals(
+            "paragraphDistanceDp=4dp should produce ~4dp inter-paragraph gap",
+            4f,
+            fourParaGapDp,
+            1.0f,
+        )
+
+        // Increasing lineDistanceDp while keeping paragraphDistanceDp = 0 must grow multi-line
+        // paragraph height WITHOUT leaking trailing lineDistance into the inter-paragraph gap!
+        composeTestRule.runOnIdle {
+            prefs = prefs.copy(
+                readerLineDistanceDp = 16,
+                readerParagraphDistanceDp = 0,
+            )
+        }
+        composeTestRule.waitForIdle()
+        val p1WideLineBounds = composeTestRule
+            .onNodeWithText("段落甲", substring = true)
+            .getUnclippedBoundsInRoot()
+        val p2WideLineBounds = composeTestRule
+            .onNodeWithText("段落乙", substring = true)
+            .getUnclippedBoundsInRoot()
+        val p1WideLineHeightDp = (p1WideLineBounds.bottom - p1WideLineBounds.top).value
+        val gapWithWideLineZeroParaDp = (p2WideLineBounds.top - p1WideLineBounds.bottom).value
+
+        assertTrue(
+            "Multi-line paragraph height must grow when lineDistanceDp increases to 16dp ($p1WideLineHeightDp > $p1ZeroLineHeightDp)",
+            p1WideLineHeightDp > p1ZeroLineHeightDp + 10f,
+        )
+        assertTrue(
+            "Trailing lineDistanceDp must be trimmed so paragraphDistanceDp=0 keeps 0dp container gap; got ${gapWithWideLineZeroParaDp}dp",
+            gapWithWideLineZeroParaDp <= 1f,
         )
     }
 }

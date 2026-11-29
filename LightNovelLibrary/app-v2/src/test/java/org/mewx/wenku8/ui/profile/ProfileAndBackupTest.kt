@@ -616,9 +616,19 @@ class ProfileAndBackupTest {
                 .performScrollToNode(hasTestTag(ProfileStudioTestTags.ENTRY_READER_TYPOGRAPHY))
             composeTestRule.onNodeWithTag(ProfileStudioTestTags.ENTRY_READER_TYPOGRAPHY).performClick()
             composeTestRule.onNodeWithTag(ProfileStudioTestTags.TYPOGRAPHY_PREVIEW_BOX).assertIsDisplayed()
-            prefsState = prefsState.copy(readerParagraphDistanceDp = 0)
+            prefsState = prefsState.copy(
+                readerLineDistanceDp = 0,
+                readerParagraphDistanceDp = 0,
+            )
             composeTestRule.waitForIdle()
             val zeroParaHeight = composeTestRule
+                .onNodeWithTag(ProfileStudioTestTags.TYPOGRAPHY_PREVIEW_BOX)
+                .fetchSemanticsNode()
+                .size
+                .height
+            prefsState = prefsState.copy(readerParagraphDistanceDp = 4)
+            composeTestRule.waitForIdle()
+            val smallParaHeight = composeTestRule
                 .onNodeWithTag(ProfileStudioTestTags.TYPOGRAPHY_PREVIEW_BOX)
                 .fetchSemanticsNode()
                 .size
@@ -631,8 +641,12 @@ class ProfileAndBackupTest {
                 .size
                 .height
             assertTrue(
-                "Multi-paragraph preview height must grow when paragraph spacing increases ($wideParaHeight > $zeroParaHeight)",
-                wideParaHeight > zeroParaHeight,
+                "Multi-paragraph preview height must respond to small 0dp->4dp spacing without a hidden floor ($smallParaHeight > $zeroParaHeight)",
+                smallParaHeight > zeroParaHeight,
+            )
+            assertTrue(
+                "Multi-paragraph preview height must grow when paragraph spacing increases ($wideParaHeight > $smallParaHeight)",
+                wideParaHeight > smallParaHeight,
             )
 
             composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
