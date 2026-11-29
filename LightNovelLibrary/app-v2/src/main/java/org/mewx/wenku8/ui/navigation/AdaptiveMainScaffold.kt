@@ -1576,8 +1576,6 @@ fun AdaptiveMainScaffold(
                                                 bookshelfRepository = bookshelfRepository,
                                                 novelDownloadRepository = novelDownloadRepository,
                                                 appLanguage = appLanguage,
-                                                themeMode = effectivePreferences.themeMode,
-                                                useCoverTheme = effectivePreferences.themeMode == Wenku8ThemeMode.SYSTEM,
                                                 seedDiscoveryItem = activeDetailSeedItem?.takeIf {
                                                     it.aid == activeDetailNovelAid
                                                 },
@@ -1704,8 +1702,6 @@ fun AdaptiveMainScaffold(
                                     bookshelfRepository = bookshelfRepository,
                                     novelDownloadRepository = novelDownloadRepository,
                                     appLanguage = appLanguage,
-                                    themeMode = effectivePreferences.themeMode,
-                                    useCoverTheme = effectivePreferences.themeMode == Wenku8ThemeMode.SYSTEM,
                                     seedDiscoveryItem = activeDetailSeedItem?.takeIf { it.aid == scene.aid },
                                     sharedTransitionOrigin = scene.sharedOrigin,
                                     onNavigateBack = {
