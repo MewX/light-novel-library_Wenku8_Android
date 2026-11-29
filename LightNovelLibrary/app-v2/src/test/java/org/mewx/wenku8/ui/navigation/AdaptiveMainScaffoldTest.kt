@@ -6,17 +6,24 @@ import android.content.pm.ActivityInfo
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.saveable.SaverScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
@@ -429,5 +436,200 @@ class AdaptiveMainScaffoldTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test
+    fun readerSessionDuration_pausesInBackgroundForAnalyticsAndReadingSessions() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val directExecutor = java.util.concurrent.Executor { runnable -> runnable.run() }
+        val db = Room.inMemoryDatabaseBuilder(context, Wenku8Database::class.java)
+            .allowMainThreadQueries()
+            .setQueryExecutor(directExecutor)
+            .setTransactionExecutor(directExecutor)
+            .build()
+        try {
+            val tocRepo = NovelTocSyncRepository(db)
+            val gateway = object : WenkuCatalogGateway {
+                override val isApiConfigured: Boolean = true
+                override fun resolveCoverUrl(aid: Int): String = ""
+                override suspend fun fetchNovelListPage(sortedBy: Wenku8API.NovelSortedBy, pageNumber: Int, appLanguage: Wenku8API.AppLanguage) =
+                    WenkuApiResult.ApiNotConfigured
+                override suspend fun searchNovelsByField(query: String, searchField: OnlineSearchField, appLanguage: Wenku8API.AppLanguage) =
+                    WenkuApiResult.Success(emptyList<Int>())
+                override suspend fun fetchNovelShortInfo(aid: Int, appLanguage: Wenku8API.AppLanguage) =
+                    WenkuApiResult.ApiNotConfigured
+                override suspend fun fetchNovelFullMeta(aid: Int, appLanguage: Wenku8API.AppLanguage) =
+                    WenkuApiResult.ApiNotConfigured
+                override suspend fun fetchNovelFullIntro(aid: Int, appLanguage: Wenku8API.AppLanguage) =
+                    WenkuApiResult.ApiNotConfigured
+                override suspend fun fetchNovelVolumeToc(aid: Int, appLanguage: Wenku8API.AppLanguage) =
+                    WenkuApiResult.ApiNotConfigured
+                override suspend fun fetchChapterContent(aid: Int, cid: Int, appLanguage: Wenku8API.AppLanguage) =
+                    WenkuApiResult.ApiNotConfigured
+                override suspend fun fetchCloudBookshelf(appLanguage: Wenku8API.AppLanguage) =
+                    WenkuApiResult.Success(emptyList<ParsedCloudBookshelfEntry>())
+            }
+            runBlocking {
+                db.novelDao().upsertNovel(
+                    NovelEntity(aid = 5002, title = "后台时长联动测试", inBookshelf = true, metaSyncedAtMs = 1_000L),
+                )
+                tocRepo.syncNovelIndexAtomically(
+                    aid = 5002,
+                    language = Wenku8API.AppLanguage.SC,
+                    requestStartedAtMs = 2_000L,
+                    parsedVolumes = listOf(
+                        ParsedVolumeToc(
+                            vid = 50020,
+                            volumeTitle = "第一卷",
+                            chapters = listOf(ParsedChapterToc(cid = 50021, chapterTitle = "第一章")),
+                        ),
+                    ),
+                )
+                val body = "第一卷 第一章\n" + "    后台暂停计时测试正文段落。\n".repeat(30)
+                db.chapterContentDao().upsertChapterContent(
+                    ChapterContentEntity(
+                        cid = 50021,
+                        aid = 5002,
+                        contentLang = "SC",
+                        contentText = body,
+                        byteLength = body.toByteArray().size,
+                        sha256Checksum = "sha_50021",
+                        downloadedAtMs = 1_000L,
+                    ),
+                )
+            }
+
+            val lifecycleOwner = ScaffoldControlledLifecycleOwner(Lifecycle.State.RESUMED)
+            var fakeMonoMs = 10_000L
+            val reportedAnalytics = mutableListOf<Pair<Int, Long>>()
+            var backDispatcher: androidx.activity.OnBackPressedDispatcher? = null
+            var pendingExternalRequest: ReaderLaunchRequest? = ReaderLaunchRequest(
+                aid = 5002,
+                vid = 50020,
+                cid = 50021,
+                novelTitle = "后台时长联动测试",
+                volumeTitle = "第一卷",
+                chapterTitle = "第一章",
+            )
+
+            composeTestRule.setContent {
+                backDispatcher = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current
+                    ?.onBackPressedDispatcher
+                CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+                    Box(modifier = Modifier.size(width = 412.dp, height = 892.dp)) {
+                        Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                            AdaptiveMainScaffold(
+                                preferredHomeDestination = DefaultHomeDestination.BOOKSHELF,
+                                isNetworkAvailableOnColdStart = true,
+                                currentThemeMode = Wenku8ThemeMode.ARCHIVAL_DAY,
+                                onThemeModeSelected = {},
+                                onDefaultHomeSelected = {},
+                                database = db,
+                                catalogGateway = gateway,
+                                novelTocSyncRepository = tocRepo,
+                                externalReaderLaunchRequest = pendingExternalRequest,
+                                onExternalLaunchConsumed = { pendingExternalRequest = null },
+                                readerSessionClockMonoMs = { fakeMonoMs },
+                                onReaderSessionEndedAnalytics = { aid, durationSec ->
+                                    reportedAnalytics += aid to durationSec
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            composeTestRule.waitUntil(5_000) {
+                composeTestRule.onAllNodesWithTag(ReaderTestTags.VIEWPORT_CONTAINER).fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // 1. Read 40s in foreground, then move app to background (ON_PAUSE -> ON_STOP)
+            fakeMonoMs += 40_000L
+            composeTestRule.runOnIdle {
+                lifecycleOwner.handleEvent(Lifecycle.Event.ON_PAUSE)
+                fakeMonoMs += 100L
+                lifecycleOwner.handleEvent(Lifecycle.Event.ON_STOP)
+            }
+            composeTestRule.waitForIdle()
+
+            // 2. Spend 5 hours in background
+            fakeMonoMs += 5L * 3_600_000L
+
+            // 3. Return to foreground (ON_START -> ON_RESUME), read 25s
+            composeTestRule.runOnIdle {
+                lifecycleOwner.handleEvent(Lifecycle.Event.ON_START)
+                fakeMonoMs += 100L
+                lifecycleOwner.handleEvent(Lifecycle.Event.ON_RESUME)
+            }
+            composeTestRule.waitForIdle()
+
+            fakeMonoMs += 25_000L
+
+            // 4. Open HUD -> TTS -> TTS Settings overlay while staying foreground; spend 2 minutes
+            // in TTS Settings (must pause reader duration), then back out to Reader and read 10s
+            composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput {
+                click(center)
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TTS).performClick()
+            composeTestRule.waitUntil(5_000) {
+                composeTestRule.onAllNodesWithTag(ReaderTestTags.TTS_SETTINGS_BUTTON).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.onNodeWithTag(ReaderTestTags.TTS_SETTINGS_BUTTON).performClick()
+            composeTestRule.waitUntil(5_000) {
+                composeTestRule.onAllNodesWithTag(ReaderTestTags.VIEWPORT_CONTAINER).fetchSemanticsNodes().isEmpty()
+            }
+            composeTestRule.waitForIdle()
+
+            fakeMonoMs += 120_000L
+
+            // Return from TTS Settings back to Reader
+            composeTestRule.runOnIdle { backDispatcher!!.onBackPressed() }
+            composeTestRule.waitUntil(5_000) {
+                composeTestRule.onAllNodesWithTag(ReaderTestTags.VIEWPORT_CONTAINER).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.waitForIdle()
+
+            fakeMonoMs += 10_000L
+            // First Back dismisses HUD if visible, second Back exits Reader cleanly
+            if (composeTestRule.onAllNodesWithTag(ReaderTestTags.ACTION_TTS).fetchSemanticsNodes().isNotEmpty()) {
+                composeTestRule.runOnIdle { backDispatcher!!.onBackPressed() }
+                composeTestRule.waitForIdle()
+            }
+            composeTestRule.runOnIdle { backDispatcher!!.onBackPressed() }
+            composeTestRule.waitUntil(5_000) {
+                composeTestRule.onAllNodesWithTag(ReaderTestTags.VIEWPORT_CONTAINER).fetchSemanticsNodes().isEmpty()
+            }
+            composeTestRule.waitForIdle()
+
+            assertEquals(
+                "Analytics reader_session_end must report only active Reader foreground time (40 + 25 + 10 = 75s)",
+                listOf(5002 to 75L),
+                reportedAnalytics,
+            )
+            val persistedDurationSec = runBlocking {
+                db.readingSessionDao().getAllSessions().sumOf { it.durationSeconds }
+            }
+            assertEquals(
+                "Room reading_sessions must persist only active Reader foreground time (40 + 25 + 10 = 75s)",
+                75,
+                persistedDurationSec,
+            )
+        } finally {
+            db.close()
+        }
+    }
+}
+
+private class ScaffoldControlledLifecycleOwner(initialState: Lifecycle.State) : LifecycleOwner {
+    private val registry = LifecycleRegistry(this).apply {
+        currentState = initialState
+    }
+
+    override val lifecycle: Lifecycle
+        get() = registry
+
+    fun handleEvent(event: Lifecycle.Event) {
+        registry.handleLifecycleEvent(event)
     }
 }

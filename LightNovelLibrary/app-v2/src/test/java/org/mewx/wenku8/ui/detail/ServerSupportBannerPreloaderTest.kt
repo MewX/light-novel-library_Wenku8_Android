@@ -531,6 +531,92 @@ class ServerSupportBannerPreloaderTest {
         )
     }
 
+    @Test
+    fun postReadingAdElevationTracker_pausesInBackgroundAndExcludesBackgroundTime() {
+        val tracker = PostReadingAdElevationTracker()
+        val start = 10_000L
+        // Idle / invalid-aid guards before any session starts
+        assertFalse(tracker.hasActiveSessionFor(0))
+        assertFalse(tracker.hasActiveSessionFor(42))
+        assertEquals(0L, tracker.activeForegroundDurationMs(start))
+        assertNull(tracker.onReaderSessionEnded(start))
+        tracker.onReaderSessionStarted(aid = 0, nowMonoMs = start, isForeground = true)
+        assertFalse(tracker.hasActiveSessionFor(0))
+        tracker.onHostPaused(start)
+        tracker.onHostResumed(start)
+
+        tracker.onReaderSessionStarted(aid = 42, nowMonoMs = start, isForeground = true)
+        assertTrue(tracker.hasActiveSessionFor(42))
+        assertFalse(tracker.hasActiveSessionFor(99))
+        // Redundant resume while already running is a no-op
+        tracker.onHostResumed(start + 1_000L)
+
+        // 4 minutes in foreground -> 6 minutes left
+        val pauseAt = start + 4L * 60_000L
+        assertEquals(4L * 60_000L, tracker.activeForegroundDurationMs(pauseAt))
+        assertEquals(6L * 60_000L, tracker.remainingMsUntilPreloadEligible(pauseAt))
+
+        // Host goes to background for 2 hours: preload timer pauses (`null`) & duration freezes at 4m
+        tracker.onHostPaused(pauseAt)
+        // Redundant pause while already paused is a no-op
+        tracker.onHostPaused(pauseAt + 5_000L)
+        val afterTwoHoursBg = pauseAt + 2L * 3_600_000L
+        assertNull(tracker.remainingMsUntilPreloadEligible(afterTwoHoursBg))
+        assertEquals(4L * 60_000L, tracker.activeForegroundDurationMs(afterTwoHoursBg))
+
+        // Resuming after 2 hours still requires the remaining 6 minutes of foreground reading
+        tracker.onHostResumed(afterTwoHoursBg)
+        assertEquals(6L * 60_000L, tracker.remainingMsUntilPreloadEligible(afterTwoHoursBg))
+
+        // 5 minutes later (9m total foreground): still below 10m threshold -> no elevation
+        val afterFiveMoreMin = afterTwoHoursBg + 5L * 60_000L
+        assertEquals(1L * 60_000L, tracker.remainingMsUntilPreloadEligible(afterFiveMoreMin))
+        assertNull(tracker.onReaderSessionEnded(afterFiveMoreMin))
+        assertFalse(tracker.hasActiveSessionFor(42))
+
+        // Starting while NOT foreground does not count time until resumed
+        val bgStart = afterFiveMoreMin + 1_000L
+        tracker.onReaderSessionStarted(aid = 43, nowMonoMs = bgStart, isForeground = false)
+        assertNull(tracker.remainingMsUntilPreloadEligible(bgStart + 15L * 60_000L))
+        assertEquals(0L, tracker.activeForegroundDurationMs(bgStart + 15L * 60_000L))
+        assertNull(tracker.onReaderSessionEnded(bgStart + 15L * 60_000L))
+
+        // Split foreground reading across a background gap (4m + 2h bg + 6m = 10m) qualifies cleanly
+        val splitStart = bgStart + 20L * 60_000L
+        tracker.onReaderSessionStarted(aid = 44, nowMonoMs = splitStart, isForeground = true)
+        tracker.onHostPaused(splitStart + 4L * 60_000L)
+        val splitResume = splitStart + 4L * 60_000L + 2L * 3_600_000L
+        tracker.onHostResumed(splitResume)
+        val splitEnd = splitResume + 6L * 60_000L
+        assertEquals(0L, tracker.remainingMsUntilPreloadEligible(splitEnd))
+        val elevated = tracker.onReaderSessionEnded(splitEnd)
+        assertNotNull(elevated)
+        assertEquals(44, elevated!!.targetAid)
+
+        // Recreation restoration carries prior foreground ms without losing progress
+        val restoreStart = splitEnd + 31L * 60_000L
+        tracker.onReaderSessionStarted(
+            aid = 45,
+            nowMonoMs = restoreStart,
+            isForeground = true,
+            initialAccumulatedForegroundMs = 7L * 60_000L,
+        )
+        assertEquals(3L * 60_000L, tracker.remainingMsUntilPreloadEligible(restoreStart))
+        val restoredToken = tracker.onReaderSessionEnded(restoreStart + 3L * 60_000L)
+        assertNotNull(restoredToken)
+        assertEquals(45, restoredToken!!.targetAid)
+
+        // resetActiveSession clears an active session without emitting a token
+        val resetStart = restoreStart + 40L * 60_000L
+        tracker.onReaderSessionStarted(aid = 46, nowMonoMs = resetStart, isForeground = true)
+        assertTrue(tracker.hasActiveSessionFor(46))
+        tracker.resetActiveSession()
+        assertFalse(tracker.hasActiveSessionFor(46))
+        assertEquals(0L, tracker.activeForegroundDurationMs(resetStart + 15L * 60_000L))
+        assertNull(tracker.remainingMsUntilPreloadEligible(resetStart + 15L * 60_000L))
+        assertNull(tracker.onReaderSessionEnded(resetStart + 15L * 60_000L))
+    }
+
     private data class RecordedStart(
         val preloadId: String,
         val config: PreloadConfiguration,

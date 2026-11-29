@@ -67,6 +67,7 @@ import androidx.compose.material3.WideNavigationRailValue
 import androidx.compose.material3.rememberWideNavigationRailState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -74,6 +75,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -89,6 +91,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
@@ -427,6 +432,9 @@ fun AdaptiveMainScaffold(
     onOpenReader: (ReaderLaunchRequest) -> Unit = {},
     onOpenNetworkDiagnostics: () -> Unit = {},
     exitBackClockMonoMs: () -> Long = SystemClock::elapsedRealtime,
+    readerSessionClockMonoMs: () -> Long = SystemClock::elapsedRealtime,
+    onReaderSessionEndedAnalytics: (aid: Int, durationSec: Long) -> Unit =
+        org.mewx.wenku8.util.AnalyticsTracker::logReaderSessionEnd,
     onRequestExitApp: (() -> Unit)? = null,
 ) {
     val effectivePreferences = userPreferences ?: Wenku8UserPreferences(
@@ -534,11 +542,20 @@ fun AdaptiveMainScaffold(
         mutableStateOf("")
     }
 
+    val scaffoldLifecycleOwner = LocalLifecycleOwner.current
+    val latestReaderSessionClock by rememberUpdatedState(readerSessionClockMonoMs)
+    val latestOnReaderSessionEndedAnalytics by rememberUpdatedState(onReaderSessionEndedAnalytics)
     val postReadingAdTracker = remember { PostReadingAdElevationTracker() }
     var postReadingElevationToken by remember {
         mutableStateOf<PostReadingAdElevationToken?>(null)
     }
-    var activeReaderStartedAtMonoMs by rememberSaveable { mutableLongStateOf(0L) }
+    var activeReaderAccumulatedForegroundMs by rememberSaveable { mutableLongStateOf(0L) }
+    var activeReaderSegmentStartedAtMonoMs by remember { mutableStateOf<Long?>(null) }
+    var activeReaderSessionNonce by rememberSaveable { mutableIntStateOf(0) }
+    var isHostResumed by remember(scaffoldLifecycleOwner) {
+        mutableStateOf(scaffoldLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    var hostResumeGeneration by remember { mutableIntStateOf(0) }
 
     val handleOpenCoverLightbox: (String, String) -> Unit = { title, coverUrl ->
         if (coverUrl.isNotBlank()) {
@@ -552,11 +569,16 @@ fun AdaptiveMainScaffold(
         if (database != null && catalogGateway != null && novelTocSyncRepository != null) {
             activeCoverLightboxUrl = ""
             activeCoverLightboxTitle = ""
-            val nowMono = SystemClock.elapsedRealtime()
-            activeReaderStartedAtMonoMs = nowMono
+            val nowMono = latestReaderSessionClock()
+            val hostResumedNow = scaffoldLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            isHostResumed = hostResumedNow
+            activeReaderAccumulatedForegroundMs = 0L
+            activeReaderSegmentStartedAtMonoMs = if (hostResumedNow) nowMono else null
+            activeReaderSessionNonce += 1
             postReadingAdTracker.onReaderSessionStarted(
                 aid = request.aid,
                 nowMonoMs = nowMono,
+                isForeground = hostResumedNow,
             )
             val launchSource = when {
                 externalReaderLaunchRequest != null -> "widget"
@@ -614,7 +636,8 @@ fun AdaptiveMainScaffold(
             activeProfileSettingsSection = null
             isNetworkDiagnosticsOpen = false
             postReadingAdTracker.resetActiveSession()
-            activeReaderStartedAtMonoMs = 0L
+            activeReaderAccumulatedForegroundMs = 0L
+            activeReaderSegmentStartedAtMonoMs = null
             activeReaderRequest = null
             activeReviewsAid = 0
             activeReviewThread = null
@@ -948,17 +971,103 @@ fun AdaptiveMainScaffold(
                 canRequestAds = canRequestAds,
             )
         }
+        val isReaderSceneActive = activeScene is ScaffoldSceneState.Reader
+        val latestIsReaderSceneActive by rememberUpdatedState(isReaderSceneActive)
+        val latestActiveReaderAid by rememberUpdatedState(activeReaderRequest?.aid ?: 0)
+
+        // Pause both analytics and post-reading ad-elevation timers synchronously at `ON_PAUSE`
+        // (before Compose stops rendering frames in the background) and resume at `ON_RESUME` only
+        // when the Reader scene is currently visible (#232).
+        DisposableEffect(scaffoldLifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_PAUSE -> {
+                        isHostResumed = false
+                        val nowMono = latestReaderSessionClock()
+                        postReadingAdTracker.onHostPaused(nowMono)
+                        activeReaderSegmentStartedAtMonoMs?.let { startedAt ->
+                            activeReaderAccumulatedForegroundMs += (nowMono - startedAt).coerceAtLeast(0L)
+                            activeReaderSegmentStartedAtMonoMs = null
+                        }
+                    }
+                    Lifecycle.Event.ON_RESUME -> {
+                        isHostResumed = true
+                        hostResumeGeneration += 1
+                        if (latestIsReaderSceneActive && latestActiveReaderAid > 0) {
+                            val nowMono = latestReaderSessionClock()
+                            if (!postReadingAdTracker.hasActiveSessionFor(latestActiveReaderAid)) {
+                                postReadingAdTracker.onReaderSessionStarted(
+                                    aid = latestActiveReaderAid,
+                                    nowMonoMs = nowMono,
+                                    isForeground = true,
+                                    initialAccumulatedForegroundMs = activeReaderAccumulatedForegroundMs,
+                                )
+                            } else {
+                                postReadingAdTracker.onHostResumed(nowMono)
+                            }
+                            if (activeReaderSegmentStartedAtMonoMs == null) {
+                                activeReaderSegmentStartedAtMonoMs = nowMono
+                            }
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+            scaffoldLifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                scaffoldLifecycleOwner.lifecycle.removeObserver(observer)
+            }
+        }
+
+        // Also pause/resume when temporarily navigating from Reader into TTS Settings or Network
+        // Diagnostics overlays (and re-seed `postReadingAdTracker` cleanly after Activity recreation).
+        DisposableEffect(isReaderSceneActive, activeReaderRequest?.aid) {
+            val aid = activeReaderRequest?.aid ?: 0
+            val nowMono = latestReaderSessionClock()
+            val hostResumedNow = scaffoldLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            isHostResumed = hostResumedNow
+            if (aid > 0) {
+                val activeInForeground = isReaderSceneActive && hostResumedNow
+                if (!postReadingAdTracker.hasActiveSessionFor(aid)) {
+                    postReadingAdTracker.onReaderSessionStarted(
+                        aid = aid,
+                        nowMonoMs = nowMono,
+                        isForeground = activeInForeground,
+                        initialAccumulatedForegroundMs = activeReaderAccumulatedForegroundMs,
+                    )
+                } else if (activeInForeground) {
+                    postReadingAdTracker.onHostResumed(nowMono)
+                } else {
+                    postReadingAdTracker.onHostPaused(nowMono)
+                }
+                if (activeInForeground) {
+                    if (activeReaderSegmentStartedAtMonoMs == null) {
+                        activeReaderSegmentStartedAtMonoMs = nowMono
+                    }
+                } else {
+                    activeReaderSegmentStartedAtMonoMs?.let { startedAt ->
+                        activeReaderAccumulatedForegroundMs += (nowMono - startedAt).coerceAtLeast(0L)
+                        activeReaderSegmentStartedAtMonoMs = null
+                    }
+                }
+            }
+            onDispose {}
+        }
+
         // Priority 3: Mid-session one-shot preload (`bufferSize = 1`, total 3+2+1=6) for the 250dp
-        // post-reading banner once reading crosses 10 min (outside 30-min cooldown) and Detail
-        // already has cached inventory ready.
+        // post-reading banner once foreground reading crosses 10 min (outside 30-min cooldown) and
+        // Detail already has cached inventory ready.
         LaunchedEffect(
             activeScene,
             activeDetailNovelAid,
-            activeReaderStartedAtMonoMs,
+            activeReaderSessionNonce,
+            isHostResumed,
+            hostResumeGeneration,
             canRequestAds,
             detailReadyBannerCount,
         ) {
-            if (!canRequestAds ||
+            if (!isHostResumed ||
+                !canRequestAds ||
                 activeScene !is ScaffoldSceneState.Reader ||
                 activeDetailNovelAid <= 0 ||
                 detailReadyBannerCount < 1
@@ -966,13 +1075,13 @@ fun AdaptiveMainScaffold(
                 return@LaunchedEffect
             }
             val remainingMs = postReadingAdTracker.remainingMsUntilPreloadEligible(
-                nowMonoMs = SystemClock.elapsedRealtime(),
+                nowMonoMs = latestReaderSessionClock(),
             ) ?: return@LaunchedEffect
             if (remainingMs > 0L) {
                 delay(remainingMs)
             }
             val stillEligible = postReadingAdTracker.remainingMsUntilPreloadEligible(
-                nowMonoMs = SystemClock.elapsedRealtime(),
+                nowMonoMs = latestReaderSessionClock(),
             ) == 0L
             if (stillEligible) {
                 ServerSupportBannerPreloader.ensurePreloading(
@@ -1699,17 +1808,22 @@ fun AdaptiveMainScaffold(
                                     isPlayStoreChannel = appUpdateCoordinator?.isPlayStoreChannel
                                         ?: (org.mewx.wenku8.BuildConfig.DISTRIBUTION_CHANNEL == "playstore"),
                                     onOpenNetworkDiagnostics = handleOpenNetworkDiagnostics,
+                                    monotonicClockElapsedMs = latestReaderSessionClock,
                                     onNavigateBack = {
-                                        val nowMono = SystemClock.elapsedRealtime()
-                                        if (activeReaderStartedAtMonoMs > 0L) {
-                                            val durationSec = ((nowMono - activeReaderStartedAtMonoMs) / 1000L)
-                                                .coerceAtLeast(0L)
-                                            org.mewx.wenku8.util.AnalyticsTracker.logReaderSessionEnd(
-                                                aid = scene.request.aid,
-                                                durationSec = durationSec,
-                                            )
-                                            activeReaderStartedAtMonoMs = 0L
+                                        val nowMono = latestReaderSessionClock()
+                                        activeReaderSegmentStartedAtMonoMs?.let { startedAt ->
+                                            activeReaderAccumulatedForegroundMs += (nowMono - startedAt).coerceAtLeast(0L)
+                                            activeReaderSegmentStartedAtMonoMs = null
                                         }
+                                        val durationSec = (activeReaderAccumulatedForegroundMs / 1000L)
+                                            .coerceAtLeast(0L)
+                                        if (durationSec > 0L) {
+                                            latestOnReaderSessionEndedAnalytics(
+                                                scene.request.aid,
+                                                durationSec,
+                                            )
+                                        }
+                                        activeReaderAccumulatedForegroundMs = 0L
                                         postReadingAdTracker.onReaderSessionEnded(
                                             nowMonoMs = nowMono,
                                         )?.let { elevatedToken ->

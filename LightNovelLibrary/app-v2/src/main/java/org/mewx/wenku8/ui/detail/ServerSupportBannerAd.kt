@@ -192,30 +192,65 @@ data class PostReadingAdElevationToken(
 /**
  * Pure monotonic-clock tracker that determines when exiting `UnifiedReaderScreen` should elevate
  * the subsequent `NovelDetailScreen` banner to [InlineBannerPlacement.NOVEL_DETAIL_POST_READING_LARGE].
+ *
+ * Strictly counts foreground active reading time (pausing on [onHostPaused] and resuming on
+ * [onHostResumed]) so leaving the reader open in the background or with the screen off never
+ * satisfies the 10-minute elevation threshold (#232).
  */
 class PostReadingAdElevationTracker(
     private val minReadingDurationMs: Long = ServerSupportAdConstants.POST_READING_LARGE_AD_MIN_DURATION_MS,
     private val cooldownMs: Long = ServerSupportAdConstants.POST_READING_LARGE_AD_COOLDOWN_MS,
 ) {
     private var activeAid: Int = 0
-    private var sessionStartedAtMonoMs: Long = 0L
+    private var accumulatedForegroundMs: Long = 0L
+    private var activeSegmentStartedAtMonoMs: Long? = null
+    private var isHostForeground: Boolean = true
     private var lastElevatedAtMonoMs: Long = Long.MIN_VALUE
     private var nextNonce: Int = 0
 
-    fun onReaderSessionStarted(aid: Int, nowMonoMs: Long) {
+    fun hasActiveSessionFor(aid: Int): Boolean = aid > 0 && activeAid == aid
+
+    fun onReaderSessionStarted(
+        aid: Int,
+        nowMonoMs: Long,
+        isForeground: Boolean = isHostForeground,
+        initialAccumulatedForegroundMs: Long = 0L,
+    ) {
         if (aid <= 0) return
         activeAid = aid
-        sessionStartedAtMonoMs = nowMonoMs
+        accumulatedForegroundMs = initialAccumulatedForegroundMs.coerceAtLeast(0L)
+        isHostForeground = isForeground
+        activeSegmentStartedAtMonoMs = if (isForeground) nowMonoMs else null
+    }
+
+    fun onHostPaused(nowMonoMs: Long) {
+        isHostForeground = false
+        val startedAt = activeSegmentStartedAtMonoMs ?: return
+        accumulatedForegroundMs += (nowMonoMs - startedAt).coerceAtLeast(0L)
+        activeSegmentStartedAtMonoMs = null
+    }
+
+    fun onHostResumed(nowMonoMs: Long) {
+        isHostForeground = true
+        if (activeAid > 0 && activeSegmentStartedAtMonoMs == null) {
+            activeSegmentStartedAtMonoMs = nowMonoMs
+        }
+    }
+
+    fun activeForegroundDurationMs(nowMonoMs: Long): Long {
+        if (activeAid <= 0) return 0L
+        val liveMs = activeSegmentStartedAtMonoMs?.let { (nowMonoMs - it).coerceAtLeast(0L) } ?: 0L
+        return accumulatedForegroundMs + liveMs
     }
 
     fun onReaderSessionEnded(nowMonoMs: Long): PostReadingAdElevationToken? {
         val endedAid = activeAid
-        val startedAt = sessionStartedAtMonoMs
+        val elapsedMs = activeForegroundDurationMs(nowMonoMs)
         activeAid = 0
-        sessionStartedAtMonoMs = 0L
-        if (endedAid <= 0 || startedAt <= 0L) return null
+        accumulatedForegroundMs = 0L
+        activeSegmentStartedAtMonoMs = null
+        if (endedAid <= 0) return null
 
-        val elapsedMs = (nowMonoMs - startedAt).coerceAtLeast(0L)
         if (elapsedMs < minReadingDurationMs) return null
 
         val withinCooldown = lastElevatedAtMonoMs != Long.MIN_VALUE &&
@@ -232,29 +267,31 @@ class PostReadingAdElevationTracker(
     }
 
     /**
-     * Returns the remaining delay (in ms) until the currently active reading session qualifies
-     * for [InlineBannerPlacement.NOVEL_DETAIL_POST_READING_LARGE] preloading, or `null` when no
-     * session is active.
+     * Returns the remaining delay (in ms) until the currently active foreground reading session
+     * qualifies for [InlineBannerPlacement.NOVEL_DETAIL_POST_READING_LARGE] preloading, or `null`
+     * when no session is active or the host is paused/backgrounded.
      *
-     * Returning `0L` indicates both the minimum reading duration (`>= 10 min`) and the cooldown
-     * window (`>= 30 min` since last elevation) have elapsed, so preloading the one-shot 250dp
-     * banner mid-session guarantees zero wait when returning to `NovelDetailScreen`.
+     * Returning `0L` indicates both the minimum foreground reading duration (`>= 10 min`) and the
+     * cooldown window (`>= 30 min` since last elevation) have elapsed, so preloading the one-shot
+     * 250dp banner mid-session guarantees zero wait when returning to `NovelDetailScreen`.
      */
     fun remainingMsUntilPreloadEligible(nowMonoMs: Long): Long? {
-        if (activeAid <= 0 || sessionStartedAtMonoMs <= 0L) return null
-        val durationReadyAt = sessionStartedAtMonoMs + minReadingDurationMs
-        val cooldownReadyAt = if (lastElevatedAtMonoMs == Long.MIN_VALUE) {
-            Long.MIN_VALUE
+        val activeStart = activeSegmentStartedAtMonoMs ?: return null
+        if (activeAid <= 0) return null
+        val elapsedSoFar = accumulatedForegroundMs + (nowMonoMs - activeStart).coerceAtLeast(0L)
+        val remainingDurationMs = (minReadingDurationMs - elapsedSoFar).coerceAtLeast(0L)
+        val remainingCooldownMs = if (lastElevatedAtMonoMs == Long.MIN_VALUE) {
+            0L
         } else {
-            lastElevatedAtMonoMs + cooldownMs
+            ((lastElevatedAtMonoMs + cooldownMs) - nowMonoMs).coerceAtLeast(0L)
         }
-        val eligibleAt = maxOf(durationReadyAt, cooldownReadyAt)
-        return (eligibleAt - nowMonoMs).coerceAtLeast(0L)
+        return maxOf(remainingDurationMs, remainingCooldownMs)
     }
 
     fun resetActiveSession() {
         activeAid = 0
-        sessionStartedAtMonoMs = 0L
+        accumulatedForegroundMs = 0L
+        activeSegmentStartedAtMonoMs = null
     }
 }
 
