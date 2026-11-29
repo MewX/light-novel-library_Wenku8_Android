@@ -32,12 +32,23 @@ import org.mewx.wenku8.data.remote.transport.WenkuSessionCookieStore
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.net.InetAddress
+import java.net.Proxy
+import java.net.SocketException
 import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
+import java.security.cert.CertPathBuilderException
+import java.security.cert.CertPathValidatorException
+import java.security.cert.CertificateException
+import java.security.cert.CertificateExpiredException
+import java.security.cert.CertificateNotYetValidException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.GZIPOutputStream
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
+import javax.net.ssl.SSLProtocolException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -955,6 +966,379 @@ class NetworkTransportAndProbeTest {
             assertEquals(0, fallbackCount)
             server.takeRequest()
         }
+    }
+
+    @Test
+    fun okHttpProbeTransportClassifiesGranularTlsFailuresAndSanitizesRootCauseType() {
+        val hostnameMismatch = SSLPeerUnverifiedException(
+            "Hostname mewx-android.wenku8.app not verified against 45.90.28.0",
+        )
+        assertEquals(
+            ProbeErrorCategory.TLS_HOSTNAME_MISMATCH,
+            OkHttpProbeTransport.classifyProbeIoException(
+                error = hostnameMismatch,
+                wasCanceled = false,
+                sawRequestHeadersStart = false,
+                sawConnectionAcquired = false,
+            ),
+        )
+        assertEquals(
+            "SSLPeerUnverifiedException",
+            OkHttpProbeTransport.extractSafeRootCauseType(hostnameMismatch),
+        )
+
+        val untrustedAnchor = SSLHandshakeException("Handshake failed").apply {
+            initCause(
+                CertificateException(
+                    CertPathValidatorException("Trust anchor for certification path not found"),
+                ),
+            )
+        }
+        assertEquals(
+            ProbeErrorCategory.TLS_CERT_UNTRUSTED,
+            OkHttpProbeTransport.classifyProbeIoException(
+                error = untrustedAnchor,
+                wasCanceled = false,
+                sawRequestHeadersStart = false,
+                sawConnectionAcquired = false,
+            ),
+        )
+        assertEquals(
+            "CertPathValidatorException",
+            OkHttpProbeTransport.extractSafeRootCauseType(untrustedAnchor),
+        )
+
+        val untrustedBuilder = SSLHandshakeException("PKIX failure").apply {
+            initCause(CertPathBuilderException("unable to find valid certification path"))
+        }
+        assertEquals(
+            ProbeErrorCategory.TLS_CERT_UNTRUSTED,
+            OkHttpProbeTransport.classifyProbeIoException(
+                error = untrustedBuilder,
+                wasCanceled = false,
+                sawRequestHeadersStart = false,
+                sawConnectionAcquired = false,
+            ),
+        )
+        assertEquals(
+            "CertPathBuilderException",
+            OkHttpProbeTransport.extractSafeRootCauseType(untrustedBuilder),
+        )
+
+        // CertificateExpiredException / CertificateNotYetValidException must classify as TLS_CERT_TIME
+        // even when nested inside CertPathValidatorException -> CertificateException!
+        val expiredCert = SSLHandshakeException("Handshake failed").apply {
+            initCause(
+                CertPathValidatorException(
+                    "Certificate expired",
+                    CertificateExpiredException("NotAfter: 2025-01-01"),
+                ),
+            )
+        }
+        assertEquals(
+            ProbeErrorCategory.TLS_CERT_TIME,
+            OkHttpProbeTransport.classifyProbeIoException(
+                error = expiredCert,
+                wasCanceled = false,
+                sawRequestHeadersStart = false,
+                sawConnectionAcquired = false,
+            ),
+        )
+        assertEquals(
+            "CertificateExpiredException",
+            OkHttpProbeTransport.extractSafeRootCauseType(expiredCert),
+        )
+
+        val notYetValidCert = SSLHandshakeException("Handshake failed").apply {
+            initCause(CertificateNotYetValidException("NotBefore: 2030-01-01"))
+        }
+        assertEquals(
+            ProbeErrorCategory.TLS_CERT_TIME,
+            OkHttpProbeTransport.classifyProbeIoException(
+                error = notYetValidCert,
+                wasCanceled = false,
+                sawRequestHeadersStart = false,
+                sawConnectionAcquired = false,
+            ),
+        )
+        assertEquals(
+            "CertificateNotYetValidException",
+            OkHttpProbeTransport.extractSafeRootCauseType(notYetValidCert),
+        )
+
+        val basicReasonExpired = SSLHandshakeException("Handshake failed").apply {
+            initCause(
+                CertPathValidatorException(
+                    "expired",
+                    null,
+                    null,
+                    -1,
+                    CertPathValidatorException.BasicReason.EXPIRED,
+                ),
+            )
+        }
+        assertEquals(
+            ProbeErrorCategory.TLS_CERT_TIME,
+            OkHttpProbeTransport.classifyProbeIoException(
+                error = basicReasonExpired,
+                wasCanceled = false,
+                sawRequestHeadersStart = false,
+                sawConnectionAcquired = false,
+            ),
+        )
+
+        val basicReasonNotYetValid = SSLHandshakeException("Handshake failed").apply {
+            initCause(
+                CertPathValidatorException(
+                    "not yet valid",
+                    null,
+                    null,
+                    -1,
+                    CertPathValidatorException.BasicReason.NOT_YET_VALID,
+                ),
+            )
+        }
+        assertEquals(
+            ProbeErrorCategory.TLS_CERT_TIME,
+            OkHttpProbeTransport.classifyProbeIoException(
+                error = basicReasonNotYetValid,
+                wasCanceled = false,
+                sawRequestHeadersStart = false,
+                sawConnectionAcquired = false,
+            ),
+        )
+
+        val resetDuringTls = SSLHandshakeException("Read error").apply {
+            initCause(SocketException("Connection reset by peer"))
+        }
+        assertEquals(
+            ProbeErrorCategory.TLS_FAILED,
+            OkHttpProbeTransport.classifyProbeIoException(
+                error = resetDuringTls,
+                wasCanceled = false,
+                sawRequestHeadersStart = false,
+                sawConnectionAcquired = false,
+            ),
+        )
+        assertEquals("SocketException", OkHttpProbeTransport.extractSafeRootCauseType(resetDuringTls))
+
+        val protocolError = SSLProtocolException("SSL handshake aborted")
+        assertEquals(
+            ProbeErrorCategory.TLS_FAILED,
+            OkHttpProbeTransport.classifyProbeIoException(
+                error = protocolError,
+                wasCanceled = false,
+                sawRequestHeadersStart = false,
+                sawConnectionAcquired = false,
+            ),
+        )
+        assertEquals(
+            "SSLProtocolException",
+            OkHttpProbeTransport.extractSafeRootCauseType(protocolError),
+        )
+
+        // Anonymous exception class must not leak raw message or empty simpleName
+        val anonymousIo = object : IOException("secret host 1.2.3.4") {}
+        assertNull(OkHttpProbeTransport.extractSafeRootCauseType(anonymousIo))
+    }
+
+    @Test
+    fun diagnosticsReportSummaryAndRedactedJsonStayConsistentAndPrivacySafe() {
+        val vpnWifi = NetworkSnapshot(
+            internalNetworkHandleKey = "wifi-secret-handle",
+            isConnected = true,
+            underlyingTransports = setOf(UnderlyingTransportKind.WIFI),
+            isVpnActive = true,
+            isMetered = false,
+        )
+        val failedSamples = listOf(
+            ProbeSampleResult(
+                sampleIndex = 1,
+                armId = "default",
+                candidateId = null,
+                succeeded = false,
+                httpStatusCode = null,
+                retryAfterSeconds = null,
+                errorCategory = ProbeErrorCategory.TLS_CERT_UNTRUSTED,
+                fullResponseElapsedMs = 867L,
+                responseHeadersStartMs = null,
+                dnsDurationMs = 18L,
+                tcpConnectDurationMs = 25L,
+                tlsHandshakeDurationMs = 42L,
+                connectionReused = false,
+                connectAttemptCount = 2,
+                observedProxyType = Proxy.Type.DIRECT,
+                localSocketFamily = IpAddressFamily.IPV4,
+                negotiatedProtocol = null,
+                responseBodyBytesRead = 0,
+                bodyComplete = false,
+                serverPayload = null,
+                observedEvents = listOf("callStart", "dnsStart", "dnsEnd(2)", "connectStart(DIRECT)", "secureConnectStart", "connectFailed"),
+                errorCauseType = "CertPathValidatorException",
+            ),
+            ProbeSampleResult(
+                sampleIndex = 2,
+                armId = "default",
+                candidateId = null,
+                succeeded = false,
+                httpStatusCode = null,
+                retryAfterSeconds = null,
+                errorCategory = ProbeErrorCategory.TLS_CERT_UNTRUSTED,
+                fullResponseElapsedMs = 846L,
+                responseHeadersStartMs = null,
+                dnsDurationMs = 4L,
+                tcpConnectDurationMs = 24L,
+                tlsHandshakeDurationMs = 40L,
+                connectionReused = false,
+                connectAttemptCount = 1,
+                observedProxyType = Proxy.Type.DIRECT,
+                localSocketFamily = IpAddressFamily.IPV4,
+                negotiatedProtocol = null,
+                responseBodyBytesRead = 0,
+                bodyComplete = false,
+                serverPayload = null,
+                observedEvents = listOf("callStart", "connectFailed"),
+                errorCauseType = "CertPathValidatorException",
+            ),
+            ProbeSampleResult(
+                sampleIndex = 3,
+                armId = "default",
+                candidateId = null,
+                succeeded = false,
+                httpStatusCode = null,
+                retryAfterSeconds = null,
+                errorCategory = ProbeErrorCategory.TLS_HOSTNAME_MISMATCH,
+                fullResponseElapsedMs = 786L,
+                responseHeadersStartMs = null,
+                dnsDurationMs = 5L,
+                tcpConnectDurationMs = 22L,
+                tlsHandshakeDurationMs = 38L,
+                connectionReused = false,
+                connectAttemptCount = 1,
+                observedProxyType = Proxy.Type.DIRECT,
+                localSocketFamily = IpAddressFamily.IPV4,
+                negotiatedProtocol = null,
+                responseBodyBytesRead = 0,
+                bodyComplete = false,
+                serverPayload = null,
+                observedEvents = listOf("callStart", "connectFailed"),
+                errorCauseType = "SSLPeerUnverifiedException",
+            ),
+        )
+        val failingReport = DiagnosticsReport(
+            utcStartedAtIso = "2026-11-29T10:00:00Z",
+            localTimezoneOffset = "+08:00",
+            stopReason = DiagnosticsStopReason.COMPLETED,
+            profileName = "quick_check_v1",
+            appVersionName = "2.1.1",
+            buildChannel = "github",
+            androidApiLevel = 34,
+            baselineNetwork = vpnWifi,
+            networkTransitionInterrupted = false,
+            targetHostname = "mewx-android.wenku8.app",
+            endpointRole = "placed-relay",
+            plannedSampleCount = 3,
+            samples = failedSamples,
+        )
+
+        assertEquals(
+            mapOf("tls_cert_untrusted" to 2, "tls_hostname_mismatch" to 1),
+            failingReport.errorCounts,
+        )
+        assertEquals(
+            listOf("CertPathValidatorException", "SSLPeerUnverifiedException"),
+            failingReport.errorCauseTypes,
+        )
+
+        val jsonText = failingReport.toRedactedJsonString(optionalUserNote = "AdGuard + NextDNS")
+        val json = JSONObject(jsonText)
+        val summaryObj = json.getJSONObject("summary")
+        val errorCountsJson = summaryObj.getJSONObject("errorCounts")
+        assertEquals(2, errorCountsJson.getInt("tls_cert_untrusted"))
+        assertEquals(1, errorCountsJson.getInt("tls_hostname_mismatch"))
+        val samplesJson = json.getJSONArray("samples")
+        assertEquals("CertPathValidatorException", samplesJson.getJSONObject(0).getString("errorCauseType"))
+        assertEquals("SSLPeerUnverifiedException", samplesJson.getJSONObject(2).getString("errorCauseType"))
+        assertFalse(jsonText.contains("wifi-secret-handle"))
+
+        val plainSummary = failingReport.toPlainTextSummary(optionalUserNote = "AdGuard + NextDNS")
+        assertTrue(plainSummary.contains("检测时间: 2026-11-29T10:00:00Z (+08:00)"))
+        assertTrue(plainSummary.contains("应用版本: 2.1.1 (github) | Android API 34"))
+        assertTrue(plainSummary.contains("目标主机: mewx-android.wenku8.app | 线路: 默认系统 DNS"))
+        assertTrue(plainSummary.contains("网络环境: wifi | VPN=是 | 代理=否 | 计费=否"))
+        assertTrue(plainSummary.contains("成功 / 尝试: 0 / 3 次 (结束原因: completed)"))
+        assertTrue(
+            plainSummary.contains(
+                "失败分布: tls_cert_untrusted ×2, tls_hostname_mismatch ×1 (根因: CertPathValidatorException/SSLPeerUnverifiedException)",
+            ),
+        )
+        assertTrue(plainSummary.contains("用户备注: AdGuard + NextDNS"))
+        assertFalse(plainSummary.contains("wifi-secret-handle"))
+
+        // Passing report: errorCounts is empty, summary omits 失败分布, shows pinned candidate, and
+        // never leaks country/ASN on 1-tap copy without PreSharePrivacySheet.
+        val passingReport = DiagnosticsReport(
+            utcStartedAtIso = "2026-11-29T10:05:00Z",
+            localTimezoneOffset = "+08:00",
+            stopReason = DiagnosticsStopReason.COMPLETED,
+            profileName = "quick_check_v1",
+            appVersionName = "2.1.1",
+            buildChannel = "github",
+            androidApiLevel = 34,
+            baselineNetwork = vpnWifi,
+            networkTransitionInterrupted = false,
+            targetHostname = "mewx-android.wenku8.app",
+            endpointRole = "placed-relay",
+            plannedSampleCount = 1,
+            manifestRevision = "20261129-0430",
+            activeCandidateId = "cf-v4-01",
+            samples = listOf(
+                ProbeSampleResult(
+                    sampleIndex = 1,
+                    armId = "pinned:cf-v4-01",
+                    candidateId = "cf-v4-01",
+                    succeeded = true,
+                    httpStatusCode = 200,
+                    retryAfterSeconds = null,
+                    errorCategory = null,
+                    fullResponseElapsedMs = 73L,
+                    responseHeadersStartMs = 68L,
+                    dnsDurationMs = null,
+                    tcpConnectDurationMs = 20L,
+                    tlsHandshakeDurationMs = 30L,
+                    connectionReused = false,
+                    connectAttemptCount = 1,
+                    observedProxyType = Proxy.Type.DIRECT,
+                    localSocketFamily = IpAddressFamily.IPV4,
+                    negotiatedProtocol = "h2",
+                    responseBodyBytesRead = 190,
+                    bodyComplete = true,
+                    serverPayload = ParsedServerProbePayload(
+                        schema = OkHttpProbeTransport.PROBE_SCHEMA_V1,
+                        nonce = "0123456789abcdef0123456789abcdef",
+                        endpointRole = "placed-relay",
+                        ingressColo = "KHH",
+                        country = "TW",
+                        asn = 3462L,
+                        clientIpFamily = IpAddressFamily.IPV4,
+                        httpProtocol = "HTTP/2",
+                        transportRttMs = 15L,
+                        transportRttSource = "tcp",
+                        handlerElapsedMs = 1L,
+                    ),
+                    observedEvents = listOf("callStart", "callEnd"),
+                ),
+            ),
+        )
+        val passingSummary = passingReport.toPlainTextSummary()
+        assertTrue(passingSummary.contains("目标主机: mewx-android.wenku8.app | 线路: 优选节点 cf-v4-01 (清单版本: 20261129-0430)"))
+        assertTrue(passingSummary.contains("入境节点: KHH"))
+        assertFalse(passingSummary.contains("失败分布"))
+        assertFalse("1-tap plain summary must not disclose ASN", passingSummary.contains("3462"))
+        assertFalse("1-tap plain summary must not disclose country code", passingSummary.contains("TW"))
+        val passingJson = JSONObject(passingReport.toRedactedJsonString())
+        assertEquals(0, passingJson.getJSONObject("summary").getJSONObject("errorCounts").length())
+        assertTrue(passingJson.getJSONArray("samples").getJSONObject(0).isNull("errorCauseType"))
     }
 
     private fun gzipUtf8(text: String): ByteArray {

@@ -127,6 +127,36 @@ data class DiagnosticsReport(
         get() = samples.mapNotNull { it.serverPayload?.ingressColo }.distinct()
 
     /**
+     * Aggregated failure counts keyed by `ProbeErrorCategory.wireName` (or `"unknown"`), sorted by
+     * descending count then ascending key for deterministic summaries and JSON exports.
+     */
+    val errorCounts: Map<String, Int>
+        get() {
+            val counts = mutableMapOf<String, Int>()
+            for (sample in samples) {
+                if (!sample.succeeded) {
+                    val key = sample.errorCategory?.wireName ?: "unknown"
+                    counts[key] = (counts[key] ?: 0) + 1
+                }
+            }
+            return counts.entries
+                .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+                .associateTo(LinkedHashMap()) { it.key to it.value }
+        }
+
+    /**
+     * Distinct privacy-safe root-cause exception simple class names observed on failed samples
+     * (never raw messages, IPs, hostnames, or stack traces).
+     */
+    val errorCauseTypes: List<String>
+        get() = samples
+            .asSequence()
+            .filter { !it.succeeded }
+            .mapNotNull { it.errorCauseType?.trim()?.takeIf(String::isNotEmpty) }
+            .distinct()
+            .toList()
+
+    /**
      * Produces the `wenku8-network-report-v1` JSON string using `JSONObject.NULL` for every
      * nullable property so both Android `org.json` and JVM `org.json:json` preserve explicit nulls.
      */
@@ -160,10 +190,15 @@ data class DiagnosticsReport(
             .putNullable("activeCandidateId", activeCandidateId)
         root.put("target", targetObj)
 
+        val errorCountsObj = JSONObject()
+        for ((errKey, errCount) in errorCounts) {
+            errorCountsObj.put(errKey, errCount)
+        }
         val summaryObj = JSONObject()
             .put("attempted", summary.attemptedCount)
             .put("succeeded", summary.succeededCount)
             .put("failed", summary.failedCount)
+            .put("errorCounts", errorCountsObj)
             .putNullable("medianFullResponseMs", summary.medianFullResponseMs)
             .putNullable("medianHeadersStartMs", summary.medianHeadersStartMs)
             .putNullable("minFullResponseMs", summary.minFullResponseMs)
@@ -180,6 +215,7 @@ data class DiagnosticsReport(
                 .putNullable("httpStatus", sample.httpStatusCode)
                 .putNullable("retryAfterSeconds", sample.retryAfterSeconds)
                 .putNullable("errorCategory", sample.errorCategory?.wireName)
+                .putNullable("errorCauseType", sample.errorCauseType)
                 .put("fullResponseElapsedMs", sample.fullResponseElapsedMs)
                 .putNullable("responseHeadersStartMs", sample.responseHeadersStartMs)
                 .putNullable("dnsDurationMs", sample.dnsDurationMs)
@@ -217,18 +253,45 @@ data class DiagnosticsReport(
     }
 
     /**
-     * Human-readable summary copied by `[ 📋 复制摘要 ]`.
+     * Human-readable summary copied by `[ 📋 复制摘要 ]` and attached as `Intent.EXTRA_TEXT` by
+     * `[ 分享报告 ]`. Mirrors the non-identifying fields of [toRedactedJsonString] (app version,
+     * target host/route, network flags, failure distribution & safe root-cause class names,
+     * latency stats, ingress colos, and optional user note) while never exposing raw IPs or
+     * country/ASN disclosures gated by the pre-share privacy sheet.
      */
-    fun toPlainTextSummary(): String {
+    fun toPlainTextSummary(optionalUserNote: String? = null): String {
         val colos = observedIngressColos.joinToString("/").ifEmpty { "—" }
+        val routeLabel = if (!activeCandidateId.isNullOrBlank()) {
+            "优选节点 $activeCandidateId (清单版本: ${manifestRevision ?: "—"})"
+        } else {
+            "默认系统 DNS"
+        }
+        val cleanNote = optionalUserNote?.trim()?.takeIf { it.isNotEmpty() }?.take(200)
         return buildString {
             appendLine("轻小说文库 · 网络连接诊断摘要 ($profileName)")
-            appendLine("网络环境: ${baselineNetwork.wireTransportLabel()} | VPN=${if (baselineNetwork.isVpnActive) "是" else "否"} | 计费=${if (baselineNetwork.isMetered) "是" else "否"}")
+            appendLine("检测时间: $utcStartedAtIso ($localTimezoneOffset)")
+            appendLine("应用版本: $appVersionName ($buildChannel) | Android API $androidApiLevel")
+            appendLine("目标主机: $targetHostname | 线路: $routeLabel")
+            appendLine(
+                "网络环境: ${baselineNetwork.wireTransportLabel()} | " +
+                    "VPN=${if (baselineNetwork.isVpnActive) "是" else "否"} | " +
+                    "代理=${if (observedProxyPresent) "是" else "否"} | " +
+                    "计费=${if (baselineNetwork.isMetered) "是" else "否"}",
+            )
             appendLine("成功 / 尝试: ${summary.succeededCount} / ${summary.attemptedCount} 次 (结束原因: ${stopReason.wireName})")
+            if (errorCounts.isNotEmpty()) {
+                val breakdown = errorCounts.entries.joinToString(", ") { (err, count) -> "$err ×$count" }
+                val causesSuffix = errorCauseTypes
+                    .takeIf { it.isNotEmpty() }
+                    ?.joinToString("/")
+                    ?.let { " (根因: $it)" }
+                    .orEmpty()
+                appendLine("失败分布: $breakdown$causesSuffix")
+            }
             appendLine("完整响应中位数: ${formatNullableMillisForUi(summary.medianFullResponseMs)} | 响应头中位数: ${formatNullableMillisForUi(summary.medianHeadersStartMs)}")
             appendLine("最快 / 最慢: ${formatNullableMillisForUi(summary.minFullResponseMs)} / ${formatNullableMillisForUi(summary.maxFullResponseMs)} | 入境节点: $colos")
-            if (!activeCandidateId.isNullOrBlank()) {
-                appendLine("当前优选节点 ID: $activeCandidateId (清单版本: ${manifestRevision ?: "—"})")
+            if (cleanNote != null) {
+                appendLine("用户备注: $cleanNote")
             }
         }.trimEnd()
     }
