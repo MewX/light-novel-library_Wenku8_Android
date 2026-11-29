@@ -55,6 +55,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -79,6 +80,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -110,6 +112,7 @@ import org.mewx.wenku8.data.repository.StorageAndCacheRepository
 import org.mewx.wenku8.reader.model.ReaderColumnMode
 import org.mewx.wenku8.ui.components.TooltipIconButton
 import org.mewx.wenku8.ui.navigation.DefaultHomeDestination
+import org.mewx.wenku8.ui.reader.resolveReaderFlowBodyTextStyle
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
 import java.io.File
@@ -821,8 +824,14 @@ private fun ReaderTypographySettingsBody(
                         modifier = Modifier.matchParentSize(),
                     )
                 }
+                val previewBodyStyle = resolveReaderFlowBodyTextStyle(
+                    baseStyle = LocalTextStyle.current,
+                    fontSizeSp = preferences.readerFontSizeSp,
+                    lineDistanceDp = preferences.readerLineDistanceDp,
+                    density = LocalDensity.current,
+                ).copy(fontFamily = previewFontFamily)
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(preferences.readerParagraphDistanceDp.dp),
+                    verticalArrangement = Arrangement.spacedBy(preferences.readerParagraphDistanceDp.coerceAtLeast(0).dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(
@@ -834,9 +843,7 @@ private fun ReaderTypographySettingsBody(
                     previewParagraphs.forEach { paragraph ->
                         Text(
                             text = paragraph,
-                            fontFamily = previewFontFamily,
-                            fontSize = preferences.readerFontSizeSp.sp,
-                            lineHeight = (preferences.readerFontSizeSp + preferences.readerLineDistanceDp).sp,
+                            style = previewBodyStyle,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                     }

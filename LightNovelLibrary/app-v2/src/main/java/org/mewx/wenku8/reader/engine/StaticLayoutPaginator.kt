@@ -1317,9 +1317,9 @@ class StaticLayoutPaginator(
     )
 
     companion object {
-        private const val BODY_GLYPH_HEIGHT_FACTOR = 1.22f
+        internal const val BODY_GLYPH_HEIGHT_FACTOR = 1.22f
         private const val TITLE_FONT_SCALE = 1.32f
-        private const val TITLE_GLYPH_HEIGHT_FACTOR = 1.30f
+        internal const val TITLE_GLYPH_HEIGHT_FACTOR = 1.30f
         private const val BASELINE_ASCENT_RATIO = 0.88f
         private const val MIN_INLINE_IMAGE_EM_MULTIPLIER = 7.0f
         private const val MIN_INLINE_IMAGE_VIEWPORT_FRACTION = 0.28f

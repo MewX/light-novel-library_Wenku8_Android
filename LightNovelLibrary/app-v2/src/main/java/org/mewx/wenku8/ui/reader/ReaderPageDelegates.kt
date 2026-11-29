@@ -128,6 +128,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -146,6 +147,7 @@ import org.mewx.wenku8.reader.engine.ReaderPage
 import org.mewx.wenku8.reader.engine.ReaderPageElement
 import org.mewx.wenku8.reader.engine.ReaderWindowSnapshot
 import org.mewx.wenku8.reader.engine.ReadingAnchor
+import org.mewx.wenku8.reader.engine.StaticLayoutPaginator
 import org.mewx.wenku8.reader.engine.VirtualPageResolution
 import org.mewx.wenku8.reader.model.ReaderPageTurnMode
 import org.mewx.wenku8.reader.model.ReaderPaperPreset
@@ -201,6 +203,91 @@ internal fun resolveReaderCaptionEdgeReservePx(density: Density): Float = with(d
     maxOf(
         READER_CAPTION_MIN_RESERVE_DP.toPx(),
         captionLineHeightPx + (READER_CAPTION_VERTICAL_PADDING * 2).toPx(),
+    )
+}
+
+/**
+ * Computes Compose `Text` `lineHeight` (`sp`) for flow-layout body paragraphs
+ * (`ContinuousScrollReaderDelegate` and Settings Typography Preview) so intra-paragraph vertical
+ * pitch matches [StaticLayoutPaginator]'s `fontSizePx * BODY_GLYPH_HEIGHT_FACTOR + lineDistancePx`
+ * 1:1 across all densities and font scales (`Issue #233`).
+ */
+internal fun resolveReaderFlowLineHeightSp(
+    fontSizeSp: Int,
+    lineDistanceDp: Int,
+    density: Density,
+): TextUnit = with(density) {
+    val safeFontSizePx = fontSizeSp.sp.toPx().coerceAtLeast(8f)
+    val baseLineHeightPx = safeFontSizePx * StaticLayoutPaginator.BODY_GLYPH_HEIGHT_FACTOR
+    val lineGapPx = lineDistanceDp.coerceAtLeast(0).dp.toPx()
+    (baseLineHeightPx + lineGapPx).toSp()
+}
+
+/**
+ * Resolves flow-layout body paragraph [TextStyle] using [LineHeightStyle.Alignment.Top],
+ * [LineHeightStyle.Trim.Both], and [LineHeightStyle.Mode.Minimum] (`Issue #233`):
+ * - Trailing `lineDistanceDp` after a paragraph's last line is trimmed off so container
+ *   `Arrangement.spacedBy(paragraphDistanceDp.dp)` replaces `lineDistanceDp` instead of stacking
+ *   additively on top of it (matching paged mode's `StaticLayoutPaginator`).
+ * - `Mode.Minimum` prevents `Mode.Fixed` from injecting extra boundary padding when `lineDistanceDp`
+ *   is `0` and natural CJK font metrics exceed `fontSizeSp`.
+ */
+internal fun resolveReaderFlowBodyTextStyle(
+    baseStyle: TextStyle,
+    fontSizeSp: Int,
+    lineDistanceDp: Int,
+    density: Density,
+): TextStyle = baseStyle.copy(
+    fontSize = fontSizeSp.sp,
+    lineHeight = resolveReaderFlowLineHeightSp(
+        fontSizeSp = fontSizeSp,
+        lineDistanceDp = lineDistanceDp,
+        density = density,
+    ),
+    lineHeightStyle = LineHeightStyle(
+        alignment = LineHeightStyle.Alignment.Top,
+        trim = LineHeightStyle.Trim.Both,
+        mode = LineHeightStyle.Mode.Minimum,
+    ),
+)
+
+/**
+ * Resolves flow-layout chapter heading [TextStyle] so large reader font sizes (`fontSizeSp + 4`)
+ * never inherit `MaterialTheme.typography.bodyLarge`'s `26.sp` `lineHeight`.
+ */
+internal fun resolveReaderFlowTitleTextStyle(
+    baseStyle: TextStyle,
+    fontSizeSp: Int,
+): TextStyle {
+    val titleSizeSp = (fontSizeSp + 4).coerceAtLeast(12)
+    return baseStyle.copy(
+        fontSize = titleSizeSp.sp,
+        lineHeight = (titleSizeSp * StaticLayoutPaginator.TITLE_GLYPH_HEIGHT_FACTOR).sp,
+        fontWeight = FontWeight.Bold,
+        lineHeightStyle = LineHeightStyle(
+            alignment = LineHeightStyle.Alignment.Center,
+            trim = LineHeightStyle.Trim.Both,
+            mode = LineHeightStyle.Mode.Minimum,
+        ),
+    )
+}
+
+/**
+ * Resolves `LazyColumn` content padding for `CONTINUOUS_SCROLL` (`上下卷轴`), honoring
+ * `pageEdgeDistanceDp` all the way down to `0.dp` (matching paged mode) while reserving
+ * [captionEdgeReserveDp] at the top and bottom for the running header and footer captions.
+ */
+internal fun resolveContinuousScrollContentPadding(
+    pageEdgeDistanceDp: Int,
+    captionEdgeReserveDp: Dp,
+): PaddingValues {
+    val edgeDp = pageEdgeDistanceDp.coerceAtLeast(0).dp
+    val verticalEdgeDp = captionEdgeReserveDp + edgeDp
+    return PaddingValues(
+        start = edgeDp,
+        end = edgeDp,
+        top = verticalEdgeDp,
+        bottom = verticalEdgeDp,
     )
 }
 
@@ -2691,6 +2778,18 @@ private fun ContinuousScrollReaderDelegate(
         "${currentSlot.chapter.volumeTitle} · ${currentSlot.chapter.chapterTitle}".trim(' ', '·')
     }
     val progressPercent = ((currentBlockPosAndProgress.second * 100f).roundToInt()).coerceIn(0, 100)
+    val density = LocalDensity.current
+    val captionEdgeReserveDp = with(density) { resolveReaderCaptionEdgeReservePx(this).toDp() }
+    val scrollTitleStyle = resolveReaderFlowTitleTextStyle(
+        baseStyle = LocalTextStyle.current,
+        fontSizeSp = fontSizeSp,
+    ).copy(fontFamily = customFontFamily)
+    val scrollBodyStyle = resolveReaderFlowBodyTextStyle(
+        baseStyle = LocalTextStyle.current,
+        fontSizeSp = fontSizeSp,
+        lineDistanceDp = lineDistanceDp,
+        density = density,
+    ).copy(fontFamily = customFontFamily)
 
     Box(
         contentAlignment = Alignment.TopCenter,
@@ -2703,13 +2802,11 @@ private fun ContinuousScrollReaderDelegate(
     ) {
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(
-                start = pageEdgeDistanceDp.coerceAtLeast(12).dp,
-                end = pageEdgeDistanceDp.coerceAtLeast(12).dp,
-                top = 30.dp,
-                bottom = 34.dp,
+            contentPadding = resolveContinuousScrollContentPadding(
+                pageEdgeDistanceDp = pageEdgeDistanceDp,
+                captionEdgeReserveDp = captionEdgeReserveDp,
             ),
-            verticalArrangement = Arrangement.spacedBy(paragraphDistanceDp.coerceAtLeast(6).dp),
+            verticalArrangement = Arrangement.spacedBy(paragraphDistanceDp.coerceAtLeast(0).dp),
             modifier = Modifier
                 .widthIn(max = CONTINUOUS_SCROLL_MAX_READABLE_WIDTH_DP)
                 .fillMaxSize()
@@ -2805,9 +2902,7 @@ private fun ContinuousScrollReaderDelegate(
                             Text(
                                 text = annotatedTitle,
                                 color = palette.primaryInkColor,
-                                fontSize = (fontSizeSp + 4).sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = customFontFamily,
+                                style = scrollTitleStyle,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(top = 8.dp, bottom = 8.dp)
@@ -2827,9 +2922,7 @@ private fun ContinuousScrollReaderDelegate(
                             Text(
                                 text = annotatedBody,
                                 color = palette.primaryInkColor,
-                                fontSize = fontSizeSp.sp,
-                                lineHeight = (fontSizeSp + lineDistanceDp).sp,
-                                fontFamily = customFontFamily,
+                                style = scrollBodyStyle,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .then(blockHighlightModifier),
