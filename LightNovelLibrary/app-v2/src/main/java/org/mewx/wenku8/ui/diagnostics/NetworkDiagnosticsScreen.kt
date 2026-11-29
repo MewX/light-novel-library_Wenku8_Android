@@ -1103,6 +1103,14 @@ private fun SampleTelemetryRow(sample: ProbeSampleResult) {
         sample.serverPayload?.ingressColo?.let { colo ->
             add(stringResource(R.string.diag_sample_colo_format, colo))
         }
+        if (!sample.succeeded) {
+            sample.dnsDurationMs?.let { add("DNS $it ms") }
+            sample.tcpConnectDurationMs?.let { add("TCP $it ms") }
+            sample.tlsHandshakeDurationMs?.let { add("TLS $it ms") }
+            if (sample.connectAttemptCount > 1) {
+                add(stringResource(R.string.diag_sample_connect_attempts_format, sample.connectAttemptCount))
+            }
+        }
     }
 
     Surface(

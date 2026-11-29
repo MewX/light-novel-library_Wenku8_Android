@@ -134,6 +134,7 @@
     <string name="diag_sample_badge_reused">连接已复用</string>
     <string name="diag_sample_badge_failed">失败</string>
     <string name="diag_sample_colo_format">入境节点 %1$s</string>
+    <string name="diag_sample_connect_attempts_format">连接尝试 %1$d 次</string>
 
     <string name="diag_lab_title">高级对比实验（单轴对比）</string>
     <string name="diag_lab_happy_eyeballs">Happy Eyeballs vs 顺序 DNS</string>

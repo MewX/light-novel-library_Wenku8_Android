@@ -76,7 +76,7 @@ object DiagnosticsReportShareHelper {
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = "application/json"
             putExtra(Intent.EXTRA_STREAM, contentUri)
-            putExtra(Intent.EXTRA_TEXT, report.toPlainTextSummary())
+            putExtra(Intent.EXTRA_TEXT, report.toPlainTextSummary(optionalUserNote = optionalUserNote))
             clipData = ClipData.newRawUri("", contentUri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }

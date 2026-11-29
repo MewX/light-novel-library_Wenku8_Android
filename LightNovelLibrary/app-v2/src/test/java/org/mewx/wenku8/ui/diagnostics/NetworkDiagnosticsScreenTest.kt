@@ -225,6 +225,12 @@ class NetworkDiagnosticsScreenTest {
         val innerSend = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
         assertNotNull(innerSend)
         assertEquals("application/json", innerSend!!.type)
+        assertEquals(
+            confirmedExport.first.toPlainTextSummary(optionalUserNote = confirmedExport.second),
+            innerSend.getStringExtra(Intent.EXTRA_TEXT),
+        )
+        assertTrue(innerSend.getStringExtra(Intent.EXTRA_TEXT)!!.contains("失败分布: read_timeout ×1"))
+        assertTrue(innerSend.getStringExtra(Intent.EXTRA_TEXT)!!.contains("用户备注: Shanghai Telecom Wi-Fi"))
         assertNotNull(innerSend.clipData)
         assertTrue((innerSend.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
         assertFalse((innerSend.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != 0)
@@ -235,6 +241,7 @@ class NetworkDiagnosticsScreenTest {
         val parsedJson = JSONObject(writtenFiles.first().readText())
         assertEquals("wenku8-network-report-v1", parsedJson.getString("schema"))
         assertEquals("Shanghai Telecom Wi-Fi", parsedJson.getString("userNote"))
+        assertEquals(1, parsedJson.getJSONObject("summary").getJSONObject("errorCounts").getInt("read_timeout"))
     }
 
     @Test
@@ -621,6 +628,115 @@ class NetworkDiagnosticsScreenTest {
         assertNotNull(exportedReport)
         val redactedJson = exportedReport!!.toRedactedJsonString("test-note")
         assertFalse(redactedJson.contains("162.159.135.99"))
+    }
+
+    @Test
+    fun failedSampleRowShowsStageTimingsAndShareTextMatchesSummary() {
+        val certFailureTransport = fakeProbeTransport { sampleIndex, _ ->
+            ProbeSampleResult(
+                sampleIndex = sampleIndex,
+                armId = "default",
+                candidateId = null,
+                succeeded = false,
+                httpStatusCode = null,
+                retryAfterSeconds = null,
+                errorCategory = ProbeErrorCategory.TLS_CERT_UNTRUSTED,
+                fullResponseElapsedMs = 867L,
+                responseHeadersStartMs = null,
+                dnsDurationMs = 18L,
+                tcpConnectDurationMs = 25L,
+                tlsHandshakeDurationMs = 42L,
+                connectionReused = false,
+                connectAttemptCount = 2,
+                observedProxyType = Proxy.Type.DIRECT,
+                localSocketFamily = IpAddressFamily.IPV4,
+                negotiatedProtocol = null,
+                responseBodyBytesRead = 0,
+                bodyComplete = false,
+                serverPayload = null,
+                observedEvents = listOf("callStart", "dnsStart", "dnsEnd(2)", "connectStart(DIRECT)", "secureConnectStart", "connectFailed"),
+                errorCauseType = "CertPathValidatorException",
+            )
+        }
+
+        val viewModel = createViewModel(
+            resolution = availableResolution,
+            probeTransport = certFailureTransport,
+            isApiSupported = false,
+        )
+
+        var exportedPair: Pair<DiagnosticsReport, String?>? = null
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme {
+                NetworkDiagnosticsScreen(
+                    viewModel = viewModel,
+                    autoOptimizeEnabled = false,
+                    onAutoOptimizeChanged = {},
+                    onNavigateBack = {},
+                    onExportReportOverride = { report, note -> exportedPair = report to note },
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag(NetworkDiagnosticsTestTags.START_QUICK_CHECK_BUTTON)
+            .performClick()
+        waitForTag(NetworkDiagnosticsTestTags.METRIC_SUCCESS_VALUE)
+
+        // Expand sample details and verify failed row surfaces granular TLS category + stage timings + attempt count
+        composeTestRule.onNodeWithTag(NetworkDiagnosticsTestTags.CONTENT_LIST)
+            .performScrollToKey("sample_details_header")
+        composeTestRule.onNodeWithTag(NetworkDiagnosticsTestTags.DETAILS_TOGGLE_ROW)
+            .performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(NetworkDiagnosticsTestTags.CONTENT_LIST)
+            .performScrollToKey("sample_1_default")
+
+        composeTestRule.onNodeWithTag(NetworkDiagnosticsTestTags.SAMPLE_ROW_PREFIX + "1")
+            .assertIsDisplayed()
+        composeTestRule.onAllNodes(
+            androidx.compose.ui.test.hasText("— · tls_cert_untrusted (867 ms)", substring = true),
+        )[0].assertIsDisplayed()
+        composeTestRule.onAllNodes(
+            androidx.compose.ui.test.hasText("ipv4/? · DNS 18 ms · TCP 25 ms · TLS 42 ms · 连接尝试 2 次"),
+        )[0].assertIsDisplayed()
+
+        // Verify share intent EXTRA_TEXT and JSON attachment are consistent with toPlainTextSummary
+        composeTestRule.onNodeWithTag(NetworkDiagnosticsTestTags.HEADER_SHARE_BUTTON)
+            .performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(NetworkDiagnosticsTestTags.PRE_SHARE_NOTE_INPUT)
+            .performTextReplacement("AdGuard + NextDNS")
+        composeTestRule.onNodeWithTag(NetworkDiagnosticsTestTags.PRE_SHARE_CONFIRM_BUTTON)
+            .performClick()
+        composeTestRule.waitForIdle()
+
+        val confirmed = exportedPair!!
+        val report = confirmed.first
+        val note = confirmed.second
+        val appContext = ApplicationProvider.getApplicationContext<Context>()
+
+        // Copy summary via sticky header copy button and verify it matches toPlainTextSummary()
+        composeTestRule.onNodeWithTag(NetworkDiagnosticsTestTags.HEADER_COPY_BUTTON)
+            .performClick()
+        composeTestRule.waitForIdle()
+        val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val copiedSummary = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+        assertEquals(report.toPlainTextSummary(), copiedSummary)
+        assertTrue(copiedSummary!!.contains("失败分布: tls_cert_untrusted ×10 (根因: CertPathValidatorException)"))
+
+        val sharedSummaryWithNote = report.toPlainTextSummary(optionalUserNote = note)
+        assertTrue(sharedSummaryWithNote.contains("失败分布: tls_cert_untrusted ×10 (根因: CertPathValidatorException)"))
+        assertTrue(sharedSummaryWithNote.contains("用户备注: AdGuard + NextDNS"))
+
+        val writtenFile = DiagnosticsReportShareHelper.writeReportJsonToCache(
+            cacheRootDir = tempFolder.newFolder("cert_diag_cache"),
+            report = report,
+            optionalUserNote = note,
+        )
+        val exportedJson = JSONObject(writtenFile.readText())
+        assertEquals(10, exportedJson.getJSONObject("summary").getJSONObject("errorCounts").getInt("tls_cert_untrusted"))
+        assertEquals("CertPathValidatorException", exportedJson.getJSONArray("samples").getJSONObject(0).getString("errorCauseType"))
+        assertEquals("AdGuard + NextDNS", exportedJson.getString("userNote"))
     }
 
     private fun waitForTag(tag: String, timeoutMillis: Long = 5_000L) {
