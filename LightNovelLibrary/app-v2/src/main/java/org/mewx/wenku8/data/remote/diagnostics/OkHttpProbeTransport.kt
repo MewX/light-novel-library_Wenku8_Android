@@ -33,7 +33,13 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
+import java.security.cert.CertPathBuilderException
+import java.security.cert.CertPathValidatorException
+import java.security.cert.CertificateException
+import java.security.cert.CertificateExpiredException
+import java.security.cert.CertificateNotYetValidException
 import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
@@ -41,6 +47,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlin.coroutines.resume
 
 /**
@@ -52,6 +59,9 @@ enum class ProbeErrorCategory(val wireName: String) {
     DNS_FAILED("dns_failed"),
     CONNECT_TIMEOUT("connect_timeout"),
     CONNECT_FAILED("connect_failed"),
+    TLS_CERT_UNTRUSTED("tls_cert_untrusted"),
+    TLS_HOSTNAME_MISMATCH("tls_hostname_mismatch"),
+    TLS_CERT_TIME("tls_cert_time"),
     TLS_FAILED("tls_failed"),
     READ_TIMEOUT("read_timeout"),
     HTTP_RATE_LIMITED("rate_limited"),
@@ -130,6 +140,7 @@ data class ProbeSampleResult(
     val bodyComplete: Boolean,
     val serverPayload: ParsedServerProbePayload?,
     val observedEvents: List<String>,
+    val errorCauseType: String? = null,
 )
 
 interface DiagnosticsProbeTransport {
@@ -172,7 +183,112 @@ class OkHttpProbeTransport(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val NONCE_HEX_REGEX = Regex("^[0-9a-f]{32}$")
         private val CF_RAY_COLO_REGEX = Regex("^[A-Z]{3}$")
+        private val SAFE_EXCEPTION_SIMPLE_NAME_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]{2,63}$")
+        private val SAFE_EXCEPTION_PACKAGE_PREFIXES = listOf(
+            "java.",
+            "javax.",
+            "android.",
+            "okhttp3.",
+            "org.mewx.wenku8.",
+        )
         private val secureRandom = SecureRandom()
+
+        internal fun collectCauseChain(root: Throwable, maxDepth: Int = 16): List<Throwable> {
+            val result = ArrayList<Throwable>(4)
+            val visited = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
+            var current: Throwable? = root
+            while (current != null && result.size < maxDepth && visited.add(current)) {
+                result.add(current)
+                current = current.cause
+            }
+            return result
+        }
+
+        internal fun classifySslException(causes: List<Throwable>): ProbeErrorCategory {
+            if (causes.any { it is SSLPeerUnverifiedException }) {
+                return ProbeErrorCategory.TLS_HOSTNAME_MISMATCH
+            }
+            val isCertTimeError = causes.any { cause ->
+                cause is CertificateExpiredException ||
+                    cause is CertificateNotYetValidException ||
+                    (
+                        cause is CertPathValidatorException &&
+                            (
+                                cause.reason == CertPathValidatorException.BasicReason.EXPIRED ||
+                                    cause.reason == CertPathValidatorException.BasicReason.NOT_YET_VALID
+                                )
+                        )
+            }
+            if (isCertTimeError) {
+                return ProbeErrorCategory.TLS_CERT_TIME
+            }
+            if (causes.any {
+                    it is CertPathValidatorException ||
+                        it is CertPathBuilderException ||
+                        it is CertificateException
+                }
+            ) {
+                return ProbeErrorCategory.TLS_CERT_UNTRUSTED
+            }
+            return ProbeErrorCategory.TLS_FAILED
+        }
+
+        /**
+         * Extracts a privacy-safe Java/Android exception simple class name (no message, IP, host,
+         * URL, or stack trace) from the deepest standard cause in [error]'s chain.
+         */
+        internal fun extractSafeRootCauseType(error: Throwable): String? {
+            val chain = collectCauseChain(error)
+            for (cause in chain.asReversed()) {
+                val clazz = cause.javaClass
+                val fqName = clazz.name
+                val simpleName = clazz.simpleName
+                if (SAFE_EXCEPTION_PACKAGE_PREFIXES.any { fqName.startsWith(it) } &&
+                    SAFE_EXCEPTION_SIMPLE_NAME_REGEX.matches(simpleName)
+                ) {
+                    return simpleName
+                }
+            }
+            for (cause in chain.asReversed()) {
+                val simpleName = cause.javaClass.simpleName
+                if ((simpleName.endsWith("Exception") || simpleName.endsWith("Error")) &&
+                    SAFE_EXCEPTION_SIMPLE_NAME_REGEX.matches(simpleName)
+                ) {
+                    return simpleName
+                }
+            }
+            return null
+        }
+
+        internal fun classifyProbeIoException(
+            error: IOException,
+            wasCanceled: Boolean,
+            sawRequestHeadersStart: Boolean,
+            sawConnectionAcquired: Boolean,
+        ): ProbeErrorCategory {
+            if (wasCanceled) return ProbeErrorCategory.CANCELLED
+            val rootCauses = collectCauseChain(error)
+            if (rootCauses.any { it is AddressFamilyUnavailableException }) {
+                return ProbeErrorCategory.ADDRESS_FAMILY_UNAVAILABLE
+            }
+            if (rootCauses.any { it is UnknownHostException }) {
+                return ProbeErrorCategory.DNS_FAILED
+            }
+            if (rootCauses.any { it is SSLException }) {
+                return classifySslException(rootCauses)
+            }
+            if (rootCauses.any { it is SocketTimeoutException || it is InterruptedIOException }) {
+                return if (sawRequestHeadersStart) {
+                    ProbeErrorCategory.READ_TIMEOUT
+                } else {
+                    ProbeErrorCategory.CONNECT_TIMEOUT
+                }
+            }
+            if (!sawConnectionAcquired) {
+                return ProbeErrorCategory.CONNECT_FAILED
+            }
+            return ProbeErrorCategory.IO_ERROR
+        }
 
         fun defaultSharedBaseOkHttpClient(): OkHttpClient {
             return OkHttpClient.Builder()
@@ -502,6 +618,11 @@ class OkHttpProbeTransport(
         } catch (ioError: IOException) {
             val fullElapsedMs = (monotonicClockMillis() - startedAtMs).coerceAtLeast(0L)
             val category = classifyProbeIoException(ioError, call.isCanceled(), recorder)
+            val rootCauseType = if (category == ProbeErrorCategory.CANCELLED) {
+                null
+            } else {
+                extractSafeRootCauseType(ioError)
+            }
             recorder.toResult(
                 sampleIndex = sampleIndex,
                 armId = armConfig.armId,
@@ -510,6 +631,7 @@ class OkHttpProbeTransport(
                 httpStatusCode = null,
                 retryAfterSeconds = null,
                 errorCategory = category,
+                errorCauseType = rootCauseType,
                 fullElapsedMs = fullElapsedMs,
                 negotiatedProtocol = recorder.negotiatedProtocol,
                 responseBodyBytesRead = 0,
@@ -674,6 +796,11 @@ class OkHttpProbeTransport(
         } catch (ioError: IOException) {
             val fullElapsedMs = (monotonicClockMillis() - startedAtMs).coerceAtLeast(0L)
             val category = classifyProbeIoException(ioError, call.isCanceled(), recorder)
+            val rootCauseType = if (category == ProbeErrorCategory.CANCELLED) {
+                null
+            } else {
+                extractSafeRootCauseType(ioError)
+            }
             recorder.toResult(
                 sampleIndex = sampleIndex,
                 armId = armConfig.armId,
@@ -682,6 +809,7 @@ class OkHttpProbeTransport(
                 httpStatusCode = null,
                 retryAfterSeconds = null,
                 errorCategory = category,
+                errorCauseType = rootCauseType,
                 fullElapsedMs = fullElapsedMs,
                 negotiatedProtocol = recorder.negotiatedProtocol,
                 responseBodyBytesRead = 0,
@@ -758,30 +886,12 @@ class OkHttpProbeTransport(
         error: IOException,
         wasCanceled: Boolean,
         recorder: ProbeEventRecorder,
-    ): ProbeErrorCategory {
-        if (wasCanceled) return ProbeErrorCategory.CANCELLED
-        val rootCauses = generateSequence<Throwable>(error) { it.cause }.toList()
-        if (rootCauses.any { it is AddressFamilyUnavailableException }) {
-            return ProbeErrorCategory.ADDRESS_FAMILY_UNAVAILABLE
-        }
-        if (rootCauses.any { it is UnknownHostException }) {
-            return ProbeErrorCategory.DNS_FAILED
-        }
-        if (rootCauses.any { it is SSLException }) {
-            return ProbeErrorCategory.TLS_FAILED
-        }
-        if (rootCauses.any { it is SocketTimeoutException || it is InterruptedIOException }) {
-            return if (recorder.sawRequestHeadersStart.get()) {
-                ProbeErrorCategory.READ_TIMEOUT
-            } else {
-                ProbeErrorCategory.CONNECT_TIMEOUT
-            }
-        }
-        if (!recorder.sawConnectionAcquired.get()) {
-            return ProbeErrorCategory.CONNECT_FAILED
-        }
-        return ProbeErrorCategory.IO_ERROR
-    }
+    ): ProbeErrorCategory = classifyProbeIoException(
+        error = error,
+        wasCanceled = wasCanceled,
+        sawRequestHeadersStart = recorder.sawRequestHeadersStart.get(),
+        sawConnectionAcquired = recorder.sawConnectionAcquired.get(),
+    )
 
     private suspend fun awaitOkHttpCall(call: Call): Response =
         suspendCancellableCoroutine { continuation ->
@@ -810,10 +920,11 @@ class OkHttpProbeTransport(
     private class ProbeEventRecorder(
         private val clockMillis: () -> Long,
     ) : EventListener() {
-        private var callStartAtMs: Long = 0L
-        private var dnsStartAtMs: Long? = null
-        private var connectStartAtMs: Long? = null
-        private var tlsStartAtMs: Long? = null
+        @Volatile private var callStartAtMs: Long = 0L
+        @Volatile private var dnsStartAtMs: Long? = null
+        @Volatile private var connectStartAtMs: Long? = null
+        @Volatile private var tlsStartAtMs: Long? = null
+        private val connectStartAtMsByAddress = ConcurrentHashMap<InetSocketAddress, Long>()
 
         @Volatile var dnsDurationMs: Long? = null
         @Volatile var tcpConnectDurationMs: Long? = null
@@ -854,8 +965,11 @@ class OkHttpProbeTransport(
             inetSocketAddress: InetSocketAddress,
             proxy: Proxy,
         ) {
+            val now = clockMillis()
             connectAttemptCount.incrementAndGet()
-            connectStartAtMs = clockMillis()
+            connectStartAtMs = now
+            connectStartAtMsByAddress[inetSocketAddress] = now
+            tlsStartAtMs = null
             if (proxy.type() != Proxy.Type.DIRECT) {
                 observedProxyType = proxy.type()
             }
@@ -864,7 +978,11 @@ class OkHttpProbeTransport(
         }
 
         override fun secureConnectStart(call: Call) {
-            tlsStartAtMs = clockMillis()
+            val now = clockMillis()
+            connectStartAtMs?.let { started ->
+                tcpConnectDurationMs = (now - started).coerceAtLeast(0L)
+            }
+            tlsStartAtMs = now
             events.add("secureConnectStart")
         }
 
@@ -881,8 +999,9 @@ class OkHttpProbeTransport(
             proxy: Proxy,
             protocol: Protocol?,
         ) {
-            connectStartAtMs?.let { started ->
-                val totalConnect = (clockMillis() - started).coerceAtLeast(0L)
+            val started = connectStartAtMsByAddress.remove(inetSocketAddress) ?: connectStartAtMs
+            started?.let { startTs ->
+                val totalConnect = (clockMillis() - startTs).coerceAtLeast(0L)
                 val tlsPart = tlsHandshakeDurationMs ?: 0L
                 tcpConnectDurationMs = (totalConnect - tlsPart).coerceAtLeast(0L)
             }
@@ -900,6 +1019,13 @@ class OkHttpProbeTransport(
             protocol: Protocol?,
             ioe: IOException,
         ) {
+            val now = clockMillis()
+            connectStartAtMsByAddress.remove(inetSocketAddress)
+            tlsStartAtMs?.let { started ->
+                if (tlsHandshakeDurationMs == null) {
+                    tlsHandshakeDurationMs = (now - started).coerceAtLeast(0L)
+                }
+            }
             if (proxy.type() != Proxy.Type.DIRECT) {
                 observedProxyType = proxy.type()
             }
@@ -954,6 +1080,7 @@ class OkHttpProbeTransport(
             responseBodyBytesRead: Int,
             bodyComplete: Boolean,
             serverPayload: ParsedServerProbePayload?,
+            errorCauseType: String? = null,
         ): ProbeSampleResult {
             val reused = sawConnectionAcquired.get() && connectAttemptCount.get() == 0
             val snapshotEvents = synchronized(events) { events.toList() }
@@ -979,6 +1106,7 @@ class OkHttpProbeTransport(
                 bodyComplete = bodyComplete,
                 serverPayload = serverPayload,
                 observedEvents = snapshotEvents,
+                errorCauseType = errorCauseType,
             )
         }
     }
