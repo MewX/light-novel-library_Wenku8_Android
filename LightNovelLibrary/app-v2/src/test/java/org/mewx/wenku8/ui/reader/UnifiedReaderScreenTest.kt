@@ -21,6 +21,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -37,7 +38,11 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
@@ -94,6 +99,7 @@ import org.mewx.wenku8.reader.model.ReaderPaperPreset
 import org.mewx.wenku8.ui.detail.ReaderLaunchRequest
 import org.mewx.wenku8.ui.theme.Wenku8ExpressiveTheme
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
+import org.mewx.wenku8.ui.theme.Wenku8TypographyAndShapes
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
@@ -3519,6 +3525,244 @@ class UnifiedReaderScreenTest {
             "4 hours before ON_RESUME must not be counted; only the 25s after ON_RESUME should be recorded",
             25,
             sessions[0].durationSeconds,
+        )
+    }
+
+    @Test
+    fun readerCaptionTextStyle_overridesBodyLargeLineHeight_andEdgeReserveScalesWithFontScale() {
+        val bodyLarge = Wenku8TypographyAndShapes.EditorialTypography.bodyLarge
+        assertEquals(26.sp, bodyLarge.lineHeight)
+
+        val captionStyle = resolveReaderCaptionTextStyle(bodyLarge)
+        assertEquals(READER_CAPTION_FONT_SIZE, captionStyle.fontSize)
+        assertEquals(READER_CAPTION_LINE_HEIGHT, captionStyle.lineHeight)
+        assertEquals(FontWeight.Normal, captionStyle.fontWeight)
+        assertEquals(
+            LineHeightStyle(
+                alignment = LineHeightStyle.Alignment.Center,
+                trim = LineHeightStyle.Trim.Both,
+                mode = LineHeightStyle.Mode.Minimum,
+            ),
+            captionStyle.lineHeightStyle,
+        )
+
+        val normalDensity = Density(density = 3f, fontScale = 1.0f)
+        val normalReservePx = resolveReaderCaptionEdgeReservePx(normalDensity)
+        assertEquals(
+            "1.0x fontScale caption reserve should equal ~25.05dp (~75.15px at 3x density)",
+            75.15f,
+            normalReservePx,
+            0.5f,
+        )
+
+        val largeFontDensity = Density(density = 3f, fontScale = 1.5f)
+        val largeFontReservePx = resolveReaderCaptionEdgeReservePx(largeFontDensity)
+        assertTrue(
+            "1.5x fontScale caption reserve ($largeFontReservePx) must grow above 1.0x ($normalReservePx)",
+            largeFontReservePx > normalReservePx + 20f,
+        )
+    }
+
+    @Test
+    fun pagedReaderCaptions_useCompactHeightInsideExpressiveTheme_withoutBodyLargeBloat() {
+        seedTwoChapterNovel()
+        var testFontScale by mutableStateOf(1.0f)
+        composeTestRule.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(density = baseDensity.density, fontScale = testFontScale),
+            ) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    UnifiedReaderScreen(
+                        launchRequest = ReaderLaunchRequest(
+                            aid = 1587,
+                            vid = 701,
+                            cid = 7011,
+                            novelTitle = "信息栏高度回归测试",
+                            volumeTitle = "第一卷",
+                            chapterTitle = "第一章 序幕",
+                        ),
+                        database = database,
+                        catalogGateway = fakeGateway,
+                        novelTocSyncRepository = tocSyncRepository,
+                        preferences = Wenku8UserPreferences(
+                            readerPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
+                            readerColumnMode = ReaderColumnMode.SINGLE,
+                            readerPageEdgeDistanceDp = 0,
+                        ),
+                        onReaderTypographyChanged = { _, _, _, _ -> },
+                        onNavigateBack = {},
+                        lineBreaker = DeterministicCellLineBreaker,
+                        ioDispatcher = Dispatchers.Main.immediate,
+                        computeDispatcher = Dispatchers.Main.immediate,
+                    )
+                }
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.READER_HEADER_CAPTION)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+
+        val viewportBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER)
+            .getUnclippedBoundsInRoot()
+        val headerBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION)
+            .getUnclippedBoundsInRoot()
+        val footerBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_FOOTER_CAPTION)
+            .getUnclippedBoundsInRoot()
+        val clockBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL)
+            .getUnclippedBoundsInRoot()
+
+        val headerHeightDp = (headerBounds.bottom - headerBounds.top).value
+        val footerHeightDp = (footerBounds.bottom - footerBounds.top).value
+        val clockHeightDp = (clockBounds.bottom - clockBounds.top).value
+        val bottomGapBelowClockDp = (viewportBounds.bottom - clockBounds.bottom).value
+        val expectedReserveDp = with(Density(density = 1f, fontScale = 1.0f)) {
+            resolveReaderCaptionEdgeReservePx(this).toDp().value
+        }
+
+        assertTrue(
+            "Header caption height (${headerHeightDp}dp) must fit within compact reserve (${expectedReserveDp}dp, not bodyLarge 38dp)",
+            headerHeightDp <= expectedReserveDp + 1f,
+        )
+        assertTrue(
+            "Footer caption height (${footerHeightDp}dp) must fit within compact reserve (${expectedReserveDp}dp, not bodyLarge 38dp)",
+            footerHeightDp <= expectedReserveDp + 1f,
+        )
+        assertTrue(
+            "Clock text height must not inherit bodyLarge 26sp lineHeight; got ${clockHeightDp}dp",
+            clockHeightDp <= 18f,
+        )
+        assertTrue(
+            "Clock text must sit near the bottom edge (<= 6dp, not ~14dp); got ${bottomGapBelowClockDp}dp",
+            bottomGapBelowClockDp <= 6.5f,
+        )
+
+        // Verify caption height stays within reserved edge height at 1.5x system font scale too.
+        composeTestRule.runOnIdle { testFontScale = 1.5f }
+        composeTestRule.waitForIdle()
+        val scaledReserveDp = with(Density(density = 1f, fontScale = 1.5f)) {
+            resolveReaderCaptionEdgeReservePx(this).toDp().value
+        }
+        val scaledHeaderBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION)
+            .getUnclippedBoundsInRoot()
+        val scaledFooterBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_FOOTER_CAPTION)
+            .getUnclippedBoundsInRoot()
+        assertTrue(
+            "Scaled header height (${(scaledHeaderBounds.bottom - scaledHeaderBounds.top).value}dp) " +
+                "must fit within reserved edge (${scaledReserveDp}dp)",
+            (scaledHeaderBounds.bottom - scaledHeaderBounds.top).value <= scaledReserveDp + 1f,
+        )
+        assertTrue(
+            "Scaled footer height (${(scaledFooterBounds.bottom - scaledFooterBounds.top).value}dp) " +
+                "must fit within reserved edge (${scaledReserveDp}dp)",
+            (scaledFooterBounds.bottom - scaledFooterBounds.top).value <= scaledReserveDp + 1f,
+        )
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w1024dp-h640dp")
+    fun dualColumnAndContinuousScrollCaptions_useCompactHeightInsideExpressiveTheme() {
+        seedTwoChapterNovel()
+        var pageTurnMode by mutableStateOf(ReaderPageTurnMode.COVER_SLIDE)
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                UnifiedReaderScreen(
+                    launchRequest = ReaderLaunchRequest(
+                        aid = 1587,
+                        vid = 701,
+                        cid = 7011,
+                        novelTitle = "双栏与卷轴信息栏高度测试",
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一章 序幕",
+                    ),
+                    database = database,
+                    catalogGateway = fakeGateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    preferences = Wenku8UserPreferences(
+                        readerPageTurnMode = pageTurnMode,
+                        readerColumnMode = ReaderColumnMode.DUAL,
+                        readerPageEdgeDistanceDp = 0,
+                    ),
+                    onReaderTypographyChanged = { _, _, _, _ -> },
+                    onNavigateBack = {},
+                    lineBreaker = DeterministicCellLineBreaker,
+                    ioDispatcher = Dispatchers.Main.immediate,
+                    computeDispatcher = Dispatchers.Main.immediate,
+                )
+            }
+        }
+
+        val expectedReserveDp = with(Density(density = 1f, fontScale = 1.0f)) {
+            resolveReaderCaptionEdgeReservePx(this).toDp().value
+        }
+
+        // 1. Dual-column spread captions
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.DUAL_COLUMN_SPINE_DIVIDER)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        val dualHeader = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION)
+            .getUnclippedBoundsInRoot()
+        val dualFooter = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_FOOTER_CAPTION)
+            .getUnclippedBoundsInRoot()
+        val dualClock = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL)
+            .getUnclippedBoundsInRoot()
+        assertTrue(
+            "Dual-column header caption must fit within compact reserve (${expectedReserveDp}dp); got ${(dualHeader.bottom - dualHeader.top).value}dp",
+            (dualHeader.bottom - dualHeader.top).value <= expectedReserveDp + 1f,
+        )
+        assertTrue(
+            "Dual-column footer caption must fit within compact reserve (${expectedReserveDp}dp); got ${(dualFooter.bottom - dualFooter.top).value}dp",
+            (dualFooter.bottom - dualFooter.top).value <= expectedReserveDp + 1f,
+        )
+        assertTrue(
+            "Dual-column clock text must not inherit 26sp lineHeight; got ${(dualClock.bottom - dualClock.top).value}dp",
+            (dualClock.bottom - dualClock.top).value <= 18f,
+        )
+
+        // 2. Continuous-scroll captions
+        composeTestRule.runOnIdle { pageTurnMode = ReaderPageTurnMode.CONTINUOUS_SCROLL }
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        val scrollHeader = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION)
+            .getUnclippedBoundsInRoot()
+        val scrollFooter = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_FOOTER_CAPTION)
+            .getUnclippedBoundsInRoot()
+        val scrollClock = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL)
+            .getUnclippedBoundsInRoot()
+        assertTrue(
+            "Continuous-scroll header caption must fit within compact reserve (${expectedReserveDp}dp); got ${(scrollHeader.bottom - scrollHeader.top).value}dp",
+            (scrollHeader.bottom - scrollHeader.top).value <= expectedReserveDp + 1f,
+        )
+        assertTrue(
+            "Continuous-scroll footer caption must fit within compact reserve (${expectedReserveDp}dp); got ${(scrollFooter.bottom - scrollFooter.top).value}dp",
+            (scrollFooter.bottom - scrollFooter.top).value <= expectedReserveDp + 1f,
+        )
+        assertTrue(
+            "Continuous-scroll clock text must not inherit 26sp lineHeight; got ${(scrollClock.bottom - scrollClock.top).value}dp",
+            (scrollClock.bottom - scrollClock.top).value <= 18f,
         )
     }
 }

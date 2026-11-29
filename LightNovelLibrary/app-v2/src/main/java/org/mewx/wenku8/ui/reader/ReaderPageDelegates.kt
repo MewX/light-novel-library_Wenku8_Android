@@ -61,6 +61,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -115,12 +116,15 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -157,6 +161,48 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
+
+internal val READER_CAPTION_FONT_SIZE = 11.sp
+internal val READER_CAPTION_LINE_HEIGHT = 15.sp
+internal val READER_CAPTION_HORIZONTAL_PADDING = 16.dp
+internal val READER_CAPTION_VERTICAL_PADDING = 4.dp
+internal val READER_CAPTION_MIN_RESERVE_DP = 25.dp
+
+/**
+ * Compact, single-line running header & footer caption [TextStyle] for reader pages (`Issue #233`).
+ *
+ * Explicitly overrides `lineHeight` (`15.sp`) and trims excess leading so `11.sp` captions never
+ * inherit `MaterialTheme.typography.bodyLarge`'s `26.sp` line height (which previously added ~23px
+ * of invisible vertical padding above the header and below the footer).
+ */
+internal fun resolveReaderCaptionTextStyle(baseStyle: TextStyle): TextStyle =
+    baseStyle.copy(
+        fontSize = READER_CAPTION_FONT_SIZE,
+        lineHeight = READER_CAPTION_LINE_HEIGHT,
+        fontWeight = FontWeight.Normal,
+        lineHeightStyle = LineHeightStyle(
+            alignment = LineHeightStyle.Alignment.Center,
+            trim = LineHeightStyle.Trim.Both,
+            mode = LineHeightStyle.Mode.Minimum,
+        ),
+    )
+
+/**
+ * Vertical inset (`px`) reserved at the top and bottom of the cutout-safe reader viewport for the
+ * running header and footer captions, synchronized 1:1 with [resolveReaderCaptionTextStyle] and
+ * [READER_CAPTION_VERTICAL_PADDING] across all display densities and system font scales (including
+ * taller CJK fallback glyph metrics around `~1.55x` font size).
+ */
+internal fun resolveReaderCaptionEdgeReservePx(density: Density): Float = with(density) {
+    val captionLineHeightPx = maxOf(
+        READER_CAPTION_LINE_HEIGHT.toPx(),
+        READER_CAPTION_FONT_SIZE.toPx() * 1.55f,
+    )
+    maxOf(
+        READER_CAPTION_MIN_RESERVE_DP.toPx(),
+        captionLineHeightPx + (READER_CAPTION_VERTICAL_PADDING * 2).toPx(),
+    )
+}
 
 /**
  * Injectable wall-clock provider for deterministic unit testing of [rememberSystemClockText].
@@ -2031,6 +2077,17 @@ private fun ReaderCanvasPage(
 
         // Running header & footer captions (suppressed on full-bleed dedicated Artbook plates).
         if (!page.isFullBleedArtbookPage) {
+            val captionStyle = resolveReaderCaptionTextStyle(LocalTextStyle.current)
+            val headerTagModifier = if (isActiveViewportPage) {
+                Modifier.testTag(ReaderTestTags.READER_HEADER_CAPTION)
+            } else {
+                Modifier
+            }
+            val footerTagModifier = if (isActiveViewportPage) {
+                Modifier.testTag(ReaderTestTags.READER_FOOTER_CAPTION)
+            } else {
+                Modifier
+            }
             if (page.isDualColumnSpread) {
                 val leftHeader = if (isRtlBunkobon) {
                     chapterTitle
@@ -2046,13 +2103,17 @@ private fun ReaderCanvasPage(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                        .then(headerTagModifier)
+                        .padding(
+                            horizontal = READER_CAPTION_HORIZONTAL_PADDING,
+                            vertical = READER_CAPTION_VERTICAL_PADDING,
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = leftHeader,
                         color = palette.secondaryInkColor,
-                        fontSize = 11.sp,
+                        style = captionStyle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -2061,7 +2122,7 @@ private fun ReaderCanvasPage(
                     Text(
                         text = rightHeader,
                         color = palette.secondaryInkColor,
-                        fontSize = 11.sp,
+                        style = captionStyle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.End,
@@ -2093,14 +2154,18 @@ private fun ReaderCanvasPage(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                        .then(footerTagModifier)
+                        .padding(
+                            horizontal = READER_CAPTION_HORIZONTAL_PADDING,
+                            vertical = READER_CAPTION_VERTICAL_PADDING,
+                        ),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = leftFooterText,
                         color = palette.secondaryInkColor,
-                        fontSize = 11.sp,
+                        style = captionStyle,
                     )
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2109,12 +2174,12 @@ private fun ReaderCanvasPage(
                         Text(
                             text = rightPageNumText,
                             color = palette.secondaryInkColor,
-                            fontSize = 11.sp,
+                            style = captionStyle,
                         )
                         Text(
                             text = clockLabel,
                             color = palette.secondaryInkColor,
-                            fontSize = 11.sp,
+                            style = captionStyle,
                             modifier = if (isActiveViewportPage) {
                                 Modifier.testTag(ReaderTestTags.READER_CLOCK_LABEL)
                             } else {
@@ -2127,29 +2192,38 @@ private fun ReaderCanvasPage(
                 Text(
                     text = chapterTitle,
                     color = palette.secondaryInkColor,
-                    fontSize = 11.sp,
+                    style = captionStyle,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                        .then(headerTagModifier)
+                        .padding(
+                            horizontal = READER_CAPTION_HORIZONTAL_PADDING,
+                            vertical = READER_CAPTION_VERTICAL_PADDING,
+                        ),
                 )
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                        .then(footerTagModifier)
+                        .padding(
+                            horizontal = READER_CAPTION_HORIZONTAL_PADDING,
+                            vertical = READER_CAPTION_VERTICAL_PADDING,
+                        ),
                     horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = "${page.pageIndexInChapter + 1} / ${page.totalPagesInChapter} ($progressPercent%)",
                         color = palette.secondaryInkColor,
-                        fontSize = 11.sp,
+                        style = captionStyle,
                     )
                     Text(
                         text = clockLabel,
                         color = palette.secondaryInkColor,
-                        fontSize = 11.sp,
+                        style = captionStyle,
                         modifier = if (isActiveViewportPage) {
                             Modifier.testTag(ReaderTestTags.READER_CLOCK_LABEL)
                         } else {
@@ -2808,23 +2882,28 @@ private fun ContinuousScrollReaderDelegate(
         }
 
         // Running header & footer captions matching paged Bunkobon modes.
+        val scrollCaptionStyle = resolveReaderCaptionTextStyle(LocalTextStyle.current)
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .background(palette.backgroundColor.copy(alpha = 0.86f))
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .testTag(ReaderTestTags.READER_HEADER_CAPTION),
         ) {
             Text(
                 text = chapterHeaderTitle,
                 color = palette.secondaryInkColor,
-                fontSize = 11.sp,
+                style = scrollCaptionStyle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .widthIn(max = CONTINUOUS_SCROLL_MAX_READABLE_WIDTH_DP)
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .padding(
+                        horizontal = READER_CAPTION_HORIZONTAL_PADDING,
+                        vertical = READER_CAPTION_VERTICAL_PADDING,
+                    ),
             )
         }
         Box(
@@ -2832,24 +2911,29 @@ private fun ContinuousScrollReaderDelegate(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .background(palette.backgroundColor.copy(alpha = 0.86f))
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .testTag(ReaderTestTags.READER_FOOTER_CAPTION),
         ) {
             Row(
                 modifier = Modifier
                     .widthIn(max = CONTINUOUS_SCROLL_MAX_READABLE_WIDTH_DP)
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .padding(
+                        horizontal = READER_CAPTION_HORIZONTAL_PADDING,
+                        vertical = READER_CAPTION_VERTICAL_PADDING,
+                    ),
                 horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = "阅读进度 $progressPercent%",
                     color = palette.secondaryInkColor,
-                    fontSize = 11.sp,
+                    style = scrollCaptionStyle,
                 )
                 Text(
                     text = clockLabel,
                     color = palette.secondaryInkColor,
-                    fontSize = 11.sp,
+                    style = scrollCaptionStyle,
                     modifier = Modifier.testTag(ReaderTestTags.READER_CLOCK_LABEL),
                 )
             }
