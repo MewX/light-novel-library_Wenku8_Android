@@ -194,6 +194,7 @@ import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
 import java.io.File
+import java.time.LocalDate
 import kotlin.math.roundToInt
 
 /** Semantic UI test tags for Robolectric & instrumented tests on `UnifiedReaderScreen` (`P5.2`). */
@@ -347,6 +348,132 @@ private data class ActiveFocalHighlightState(
     val endCharExclusive: Int = -1,
 )
 
+internal data class FlushableReadingSession(
+    val cid: Int,
+    val durationSeconds: Int,
+    val charactersRead: Int,
+)
+
+/**
+ * Pure, deterministic foreground reading session stopwatch for [UnifiedReaderScreen].
+ *
+ * Accumulates elapsed monotonic time strictly while the host lifecycle is `RESUMED` so
+ * backgrounding the app, switching tasks, locking the screen, or background Activity recreation
+ * never inflates `reading_sessions.duration_seconds` (#232).
+ */
+internal class ReaderSessionDurationTracker(
+    initialCid: Int,
+    initiallyResumed: Boolean,
+    initialElapsedMs: Long,
+) {
+    var activeCid: Int = initialCid
+        private set
+
+    private var activeSegmentStartElapsedMs: Long? =
+        if (initiallyResumed) initialElapsedMs else null
+    private var accumulatedActiveMs: Long = 0L
+    private var accumulatedChars: Int = 0
+    private val visitedPagesInChapter = HashSet<Long>()
+
+    val isRunning: Boolean
+        get() = activeSegmentStartElapsedMs != null
+
+    fun onResumed(nowElapsedMs: Long) {
+        if (activeSegmentStartElapsedMs == null) {
+            activeSegmentStartElapsedMs = nowElapsedMs
+        }
+    }
+
+    fun onPaused(nowElapsedMs: Long) {
+        val startedAt = activeSegmentStartElapsedMs ?: return
+        accumulatedActiveMs += (nowElapsedMs - startedAt).coerceAtLeast(0L)
+        activeSegmentStartElapsedMs = null
+    }
+
+    fun recordPageVisited(cid: Int, pageIndexInChapter: Int, characterCountOnPage: Int) {
+        if (cid <= 0 || characterCountOnPage <= 0) return
+        val pageVisitKey = (cid.toLong() shl 32) or (pageIndexInChapter.toLong() and 0xFFFFFFFFL)
+        if (visitedPagesInChapter.add(pageVisitKey)) {
+            accumulatedChars += characterCountOnPage
+        }
+    }
+
+    /**
+     * Switches the tracked chapter to [nextCid]. When [nextCid] differs from [activeCid], flushes
+     * any non-trivial foreground reading accumulated for the previous chapter and resets the
+     * per-chapter visited-page deduplication set.
+     */
+    fun onChapterChanged(nextCid: Int, nowElapsedMs: Long): FlushableReadingSession? {
+        if (nextCid <= 0 || nextCid == activeCid) return null
+        val flushed = consumeFlushable(
+            nowElapsedMs = nowElapsedMs,
+            clearVisitedPages = true,
+            preserveSubSecondRemainder = false,
+            stopRunning = false,
+        )
+        activeCid = nextCid
+        return flushed
+    }
+
+    /**
+     * Consumes accumulated foreground reading duration and character count for [activeCid].
+     *
+     * - While running (foreground chapter switch or reader exit), folds the in-flight segment up to
+     *   [nowElapsedMs] and restarts the active segment unless [stopRunning] is `true`.
+     * - While paused (e.g. `ON_STOP` after `ON_PAUSE`, or `onDispose` while backgrounded), only
+     *   previously accumulated foreground time is flushed and the stopwatch remains paused so
+     *   background time is never added.
+     * - Passing [clearVisitedPages] `false` on `ON_STOP` preserves per-chapter page deduplication
+     *   across app switches so returning and flipping back a page never double-counts characters.
+     */
+    fun consumeFlushable(
+        nowElapsedMs: Long,
+        clearVisitedPages: Boolean,
+        preserveSubSecondRemainder: Boolean = false,
+        stopRunning: Boolean = false,
+    ): FlushableReadingSession? {
+        val cidToFlush = activeCid
+        val startedAt = activeSegmentStartElapsedMs
+        if (startedAt != null) {
+            accumulatedActiveMs += (nowElapsedMs - startedAt).coerceAtLeast(0L)
+            activeSegmentStartElapsedMs = if (stopRunning) null else nowElapsedMs
+        }
+
+        if (clearVisitedPages) {
+            visitedPagesInChapter.clear()
+        }
+
+        if (cidToFlush <= 0) {
+            accumulatedActiveMs = 0L
+            accumulatedChars = 0
+            return null
+        }
+
+        val elapsedSec = (accumulatedActiveMs / 1000L).toInt().coerceAtLeast(0)
+        val chars = accumulatedChars
+
+        if (elapsedSec < 1 && chars <= 0) {
+            if (!preserveSubSecondRemainder) {
+                accumulatedActiveMs = 0L
+            }
+            return null
+        }
+
+        accumulatedChars = 0
+        accumulatedActiveMs = if (preserveSubSecondRemainder && elapsedSec >= 1) {
+            accumulatedActiveMs % 1000L
+        } else {
+            0L
+        }
+
+        return FlushableReadingSession(
+            cid = cidToFlush,
+            durationSeconds = elapsedSec.coerceAtLeast(1),
+            charactersRead = chars,
+        )
+    }
+}
+
 /**
  * Implemented by [org.mewx.wenku8.MainActivity] so hardware `KEYCODE_VOLUME_UP` / `DOWN` events
  * reach [UnifiedReaderScreen] reliably even when no Compose node holds explicit focus.
@@ -445,6 +572,8 @@ fun UnifiedReaderScreen(
     lineBreaker: ParagraphLineBreaker = AndroidStaticLayoutLineBreaker,
     speechEngineAdapter: SpeechEngineAdapter? = null,
     artbookImageFileResolver: (suspend (String) -> File?)? = null,
+    monotonicClockElapsedMs: () -> Long = SystemClock::elapsedRealtime,
+    localEpochDayProvider: () -> Long = { LocalDate.now().toEpochDay() },
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
     modifier: Modifier = Modifier,
@@ -452,11 +581,14 @@ fun UnifiedReaderScreen(
     val context = LocalContext.current
     val density = LocalDensity.current
     val isEinkMode = LocalEinkMode.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val focusRequester = remember { FocusRequester() }
 
     val latestAppLang by rememberUpdatedState(preferences.appLanguage)
+    val latestMonotonicClock by rememberUpdatedState(monotonicClockElapsedMs)
+    val latestLocalEpochDay by rememberUpdatedState(localEpochDayProvider)
 
     // Scoped FLAG_KEEP_SCREEN_ON while inside Reader if enabled by user.
     DisposableEffect(context, preferences.readerKeepScreenOn) {
@@ -632,35 +764,28 @@ fun UnifiedReaderScreen(
     }.collectAsStateWithLifecycle(initialValue = emptyList())
 
     // Reading session telemetry (`READING_SESSIONS` table for Profile streak & heatmap).
-    var sessionCid by remember {
-        mutableIntStateOf(if (savedLiveCid > 0) savedLiveCid else launchRequest.cid)
+    // Strictly pauses on `ON_PAUSE`, persists foreground reading on `ON_STOP` / chapter change /
+    // exit, and resumes on `ON_RESUME` so background or screen-off time is never counted (#232).
+    val sessionTracker = remember(launchRequest.aid) {
+        ReaderSessionDurationTracker(
+            initialCid = if (savedLiveCid > 0) savedLiveCid else launchRequest.cid,
+            initiallyResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+            initialElapsedMs = latestMonotonicClock(),
+        )
     }
-    var sessionStartedElapsedMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    val visitedPagesForSession = remember { HashSet<Long>() }
-    var accumulatedSessionChars by remember { mutableIntStateOf(0) }
 
-    suspend fun flushReadingSessionIfNonTrivial(completedCid: Int) {
-        if (completedCid <= 0) return
-        val nowElapsed = SystemClock.elapsedRealtime()
-        val elapsedSec = ((nowElapsed - sessionStartedElapsedMs) / 1000L).toInt().coerceAtLeast(0)
-        val chars = accumulatedSessionChars
-        sessionStartedElapsedMs = nowElapsed
-        visitedPagesForSession.clear()
-        accumulatedSessionChars = 0
-
-        if (elapsedSec >= 1 || chars > 0) {
-            val epochDay = System.currentTimeMillis() / MILLIS_PER_DAY
-            withContext(ioDispatcher) {
-                database.readingSessionDao().insertSession(
-                    ReadingSessionEntity(
-                        aid = launchRequest.aid,
-                        cid = completedCid,
-                        dateEpochDay = epochDay,
-                        durationSeconds = elapsedSec.coerceAtLeast(1),
-                        charactersRead = chars,
-                    ),
-                )
-            }
+    suspend fun persistFlushedReadingSession(flushed: FlushableReadingSession) {
+        val epochDay = latestLocalEpochDay()
+        withContext(NonCancellable + ioDispatcher) {
+            database.readingSessionDao().insertSession(
+                ReadingSessionEntity(
+                    aid = launchRequest.aid,
+                    cid = flushed.cid,
+                    dateEpochDay = epochDay,
+                    durationSeconds = flushed.durationSeconds,
+                    charactersRead = flushed.charactersRead,
+                ),
+            )
         }
     }
 
@@ -704,12 +829,62 @@ fun UnifiedReaderScreen(
         }
     }
 
-    // Flush active reading session cleanly and refresh placed Home-Screen Widgets when exiting.
-    DisposableEffect(launchRequest.aid) {
+    // Pause reading timer on `ON_PAUSE`, persist foreground segment on `ON_STOP`, and resume on
+    // `ON_RESUME` so background / lock-screen time is excluded while foreground reading survives
+    // background process death.
+    DisposableEffect(sessionTracker, lifecycleOwner) {
+        val nowElapsed = latestMonotonicClock()
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            sessionTracker.onResumed(nowElapsed)
+        } else {
+            sessionTracker.onPaused(nowElapsed)
+        }
+        val sessionLifecycleObserver = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    sessionTracker.onResumed(latestMonotonicClock())
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    sessionTracker.onPaused(latestMonotonicClock())
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    val stopElapsed = latestMonotonicClock()
+                    sessionTracker.onPaused(stopElapsed)
+                    val flushed = sessionTracker.consumeFlushable(
+                        nowElapsedMs = stopElapsed,
+                        clearVisitedPages = false,
+                        preserveSubSecondRemainder = true,
+                        stopRunning = true,
+                    )
+                    coroutineScope.launch(NonCancellable) {
+                        if (flushed != null) {
+                            persistFlushedReadingSession(flushed)
+                        }
+                        ContinueReadingWidgetUpdater.requestUpdate(context)
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(sessionLifecycleObserver)
         onDispose {
-            val closingCid = sessionCid
+            lifecycleOwner.lifecycle.removeObserver(sessionLifecycleObserver)
+        }
+    }
+
+    // Flush remaining foreground reading session cleanly and refresh Home-Screen Widgets on exit.
+    DisposableEffect(launchRequest.aid, sessionTracker) {
+        onDispose {
+            val flushed = sessionTracker.consumeFlushable(
+                nowElapsedMs = latestMonotonicClock(),
+                clearVisitedPages = true,
+                preserveSubSecondRemainder = false,
+                stopRunning = true,
+            )
             coroutineScope.launch(NonCancellable) {
-                flushReadingSessionIfNonTrivial(closingCid)
+                if (flushed != null) {
+                    persistFlushedReadingSession(flushed)
+                }
                 ContinueReadingWidgetUpdater.requestUpdate(context)
             }
         }
@@ -723,20 +898,23 @@ fun UnifiedReaderScreen(
         preferences.readerPageTurnMode,
     ) {
         val activeChapter = snapshot.activeChapter ?: return@LaunchedEffect
-        if (activeChapter.cid != sessionCid) {
-            flushReadingSessionIfNonTrivial(sessionCid)
-            sessionCid = activeChapter.cid
+        val flushedPreviousChapter = sessionTracker.onChapterChanged(
+            nextCid = activeChapter.cid,
+            nowElapsedMs = latestMonotonicClock(),
+        )
+        if (flushedPreviousChapter != null) {
+            persistFlushedReadingSession(flushedPreviousChapter)
         }
         org.mewx.wenku8.util.CrashReporter.setKey(
             org.mewx.wenku8.util.CrashReporter.Keys.CHAPTER_CID,
             activeChapter.cid,
         )
         val activePage = snapshot.activeReaderPage ?: return@LaunchedEffect
-        val pageVisitKey = (activeChapter.cid.toLong() shl 32) or
-            (activePage.pageIndexInChapter.toLong() and 0xFFFFFFFFL)
-        if (visitedPagesForSession.add(pageVisitKey)) {
-            accumulatedSessionChars += activePage.characterCountOnPage
-        }
+        sessionTracker.recordPageVisited(
+            cid = activeChapter.cid,
+            pageIndexInChapter = activePage.pageIndexInChapter,
+            characterCountOnPage = activePage.characterCountOnPage,
+        )
         if (preferences.readerPageTurnMode != ReaderPageTurnMode.CONTINUOUS_SCROLL) {
             persistReadingProgress(
                 chapter = activeChapter,
@@ -960,7 +1138,6 @@ fun UnifiedReaderScreen(
     }
 
     val view = LocalView.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val surfaceBgLuminance = (
         0.299f * MaterialTheme.colorScheme.surfaceContainer.red +
             0.587f * MaterialTheme.colorScheme.surfaceContainer.green +
@@ -4165,5 +4342,3 @@ private fun Context.findHostActivity(): Activity? {
     }
     return null
 }
-
-private const val MILLIS_PER_DAY = 86_400_000L

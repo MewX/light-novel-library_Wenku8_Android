@@ -40,6 +40,10 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import kotlin.coroutines.CoroutineContext
@@ -3071,6 +3075,464 @@ class UnifiedReaderScreenTest {
         composeTestRule.onNodeWithTag(ReaderTestTags.HUD_NEXT_CHAPTER_BUTTON)
             .assertIsDisplayed()
             .assertIsEnabled()
+    }
+
+    @Test
+    fun readerSessionDurationTracker_pausesInBackgroundExcludesSleepHoursAndDedupsChapterPages() {
+        val tracker = ReaderSessionDurationTracker(
+            initialCid = 101,
+            initiallyResumed = true,
+            initialElapsedMs = 1_000L,
+        )
+        assertTrue(tracker.isRunning)
+        assertEquals(101, tracker.activeCid)
+
+        tracker.recordPageVisited(cid = 101, pageIndexInChapter = 0, characterCountOnPage = 400)
+        // Duplicate visit on same page must not double-count characters
+        tracker.recordPageVisited(cid = 101, pageIndexInChapter = 0, characterCountOnPage = 400)
+        // Invalid cid / zero-char page ignored
+        tracker.recordPageVisited(cid = 0, pageIndexInChapter = 1, characterCountOnPage = 200)
+        tracker.recordPageVisited(cid = 101, pageIndexInChapter = 1, characterCountOnPage = 0)
+
+        // Read 10.4s in foreground, then ON_PAUSE -> ON_STOP
+        tracker.onPaused(nowElapsedMs = 11_400L)
+        assertFalse(tracker.isRunning)
+        // Redundant pause is a no-op
+        tracker.onPaused(nowElapsedMs = 11_420L)
+
+        val stopFlush = tracker.consumeFlushable(
+            nowElapsedMs = 11_450L,
+            clearVisitedPages = false,
+            preserveSubSecondRemainder = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            FlushableReadingSession(cid = 101, durationSeconds = 10, charactersRead = 400),
+            stopFlush,
+        )
+        assertFalse(tracker.isRunning)
+
+        // 8 hours pass in background/deep sleep; flushing while paused must emit nothing
+        val afterEightHoursMs = 11_450L + 8L * 3_600_000L
+        assertNull(
+            tracker.consumeFlushable(
+                nowElapsedMs = afterEightHoursMs,
+                clearVisitedPages = false,
+                preserveSubSecondRemainder = true,
+                stopRunning = true,
+            ),
+        )
+
+        // Return to foreground: flipping back to page 0 must NOT double-count, new page 1 DOES count
+        tracker.onResumed(nowElapsedMs = afterEightHoursMs)
+        assertTrue(tracker.isRunning)
+        // Redundant resume while already running keeps the original start timestamp
+        tracker.onResumed(nowElapsedMs = afterEightHoursMs + 500L)
+        tracker.recordPageVisited(cid = 101, pageIndexInChapter = 0, characterCountOnPage = 400)
+        tracker.recordPageVisited(cid = 101, pageIndexInChapter = 1, characterCountOnPage = 350)
+
+        // Read 5.8s more (+ 400ms preserved remainder = 6.2s -> 6s) and exit reader
+        val exitFlush = tracker.consumeFlushable(
+            nowElapsedMs = afterEightHoursMs + 5_800L,
+            clearVisitedPages = true,
+            preserveSubSecondRemainder = false,
+            stopRunning = true,
+        )
+        assertEquals(
+            FlushableReadingSession(cid = 101, durationSeconds = 6, charactersRead = 350),
+            exitFlush,
+        )
+        assertFalse(tracker.isRunning)
+    }
+
+    @Test
+    fun readerSessionDurationTracker_briefPauseWithoutStop_excludesOverlayTimeAndMergesForeground() {
+        val tracker = ReaderSessionDurationTracker(
+            initialCid = 201,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        tracker.recordPageVisited(cid = 201, pageIndexInChapter = 0, characterCountOnPage = 300)
+
+        // 5s foreground -> 30s translucent overlay (ON_PAUSE without ON_STOP) -> 10s foreground
+        tracker.onPaused(nowElapsedMs = 5_000L)
+        tracker.onResumed(nowElapsedMs = 35_000L)
+        tracker.recordPageVisited(cid = 201, pageIndexInChapter = 1, characterCountOnPage = 250)
+
+        // Switching to chapter 202 flushes a single 15s segment and resets page deduplication
+        val chapterSwitchFlush = tracker.onChapterChanged(nextCid = 202, nowElapsedMs = 45_000L)
+        assertEquals(
+            FlushableReadingSession(cid = 201, durationSeconds = 15, charactersRead = 550),
+            chapterSwitchFlush,
+        )
+        assertEquals(202, tracker.activeCid)
+        assertTrue(tracker.isRunning)
+
+        // Same-chapter and invalid-cid calls are no-ops
+        assertNull(tracker.onChapterChanged(nextCid = 202, nowElapsedMs = 46_000L))
+        assertNull(tracker.onChapterChanged(nextCid = 0, nowElapsedMs = 46_000L))
+
+        tracker.recordPageVisited(cid = 202, pageIndexInChapter = 0, characterCountOnPage = 500)
+        val finalFlush = tracker.consumeFlushable(
+            nowElapsedMs = 52_000L,
+            clearVisitedPages = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            FlushableReadingSession(cid = 202, durationSeconds = 7, charactersRead = 500),
+            finalFlush,
+        )
+    }
+
+    @Test
+    fun readerSessionDurationTracker_startedNotResumedAndEdgeCases_neverLeakUnresumedTime() {
+        // Recreated in background (not RESUMED): 2 hours pass before user opens app
+        val bgTracker = ReaderSessionDurationTracker(
+            initialCid = 301,
+            initiallyResumed = false,
+            initialElapsedMs = 1_000L,
+        )
+        assertFalse(bgTracker.isRunning)
+        val twoHoursLater = 1_000L + 2L * 3_600_000L
+        assertNull(
+            bgTracker.consumeFlushable(
+                nowElapsedMs = twoHoursLater,
+                clearVisitedPages = false,
+                preserveSubSecondRemainder = true,
+                stopRunning = true,
+            ),
+        )
+        bgTracker.onResumed(nowElapsedMs = twoHoursLater)
+        bgTracker.onPaused(nowElapsedMs = twoHoursLater + 12_000L)
+        assertEquals(
+            FlushableReadingSession(cid = 301, durationSeconds = 12, charactersRead = 0),
+            bgTracker.consumeFlushable(
+                nowElapsedMs = twoHoursLater + 12_050L,
+                clearVisitedPages = true,
+                stopRunning = true,
+            ),
+        )
+
+        // Sub-second with chars rounds up to 1s and does NOT leave a remainder behind
+        val shortWithChars = ReaderSessionDurationTracker(
+            initialCid = 302,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        shortWithChars.recordPageVisited(cid = 302, pageIndexInChapter = 0, characterCountOnPage = 280)
+        shortWithChars.onPaused(nowElapsedMs = 400L)
+        assertEquals(
+            FlushableReadingSession(cid = 302, durationSeconds = 1, charactersRead = 280),
+            shortWithChars.consumeFlushable(
+                nowElapsedMs = 450L,
+                clearVisitedPages = false,
+                preserveSubSecondRemainder = true,
+                stopRunning = true,
+            ),
+        )
+        assertNull(
+            shortWithChars.consumeFlushable(
+                nowElapsedMs = 100_000L,
+                clearVisitedPages = true,
+                stopRunning = true,
+            ),
+        )
+
+        // Sub-second with 0 chars preserves remainder across ON_STOP, accumulates after resume,
+        // and drops cleanly if disposed without returning
+        val subSecondZeroChars = ReaderSessionDurationTracker(
+            initialCid = 303,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        subSecondZeroChars.onPaused(nowElapsedMs = 400L)
+        assertNull(
+            subSecondZeroChars.consumeFlushable(
+                nowElapsedMs = 450L,
+                clearVisitedPages = false,
+                preserveSubSecondRemainder = true,
+                stopRunning = true,
+            ),
+        )
+        subSecondZeroChars.onResumed(nowElapsedMs = 50_000L)
+        assertEquals(
+            FlushableReadingSession(cid = 303, durationSeconds = 1, charactersRead = 0),
+            subSecondZeroChars.consumeFlushable(
+                nowElapsedMs = 50_700L,
+                clearVisitedPages = true,
+                stopRunning = true,
+            ),
+        )
+
+        // Initial cid = 0 discards pre-load loading time when real chapter arrives
+        val zeroCidTracker = ReaderSessionDurationTracker(
+            initialCid = 0,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        assertNull(zeroCidTracker.onChapterChanged(nextCid = 304, nowElapsedMs = 5_000L))
+        assertEquals(304, zeroCidTracker.activeCid)
+        assertEquals(
+            FlushableReadingSession(cid = 304, durationSeconds = 3, charactersRead = 0),
+            zeroCidTracker.consumeFlushable(
+                nowElapsedMs = 8_000L,
+                clearVisitedPages = true,
+                stopRunning = true,
+            ),
+        )
+    }
+
+    @Test
+    fun unifiedReaderScreen_backgroundingExcludesBackgroundHoursAndFlushesForegroundOnStop() {
+        runBlocking {
+            seedDualColumnChapter(aid = 2601, vid = 961, cid = 9611, novelTitle = "后台时长隔离测试")
+        }
+        val lifecycleOwner = ControlledLifecycleOwner(Lifecycle.State.RESUMED)
+        var fakeElapsedMs = 10_000L
+        var fakeLocalEpochDay = 20_500L
+        var showReader by mutableStateOf(true)
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    if (showReader) {
+                        UnifiedReaderScreen(
+                            launchRequest = ReaderLaunchRequest(
+                                aid = 2601,
+                                vid = 961,
+                                cid = 9611,
+                                novelTitle = "后台时长隔离测试",
+                                volumeTitle = "第一卷",
+                                chapterTitle = "第一章 双栏序幕",
+                            ),
+                            database = database,
+                            catalogGateway = fakeGateway,
+                            novelTocSyncRepository = tocSyncRepository,
+                            preferences = Wenku8UserPreferences(
+                                readerPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
+                            ),
+                            onReaderTypographyChanged = { _, _, _, _ -> },
+                            onNavigateBack = {},
+                            lineBreaker = DeterministicCellLineBreaker,
+                            monotonicClockElapsedMs = { fakeElapsedMs },
+                            localEpochDayProvider = { fakeLocalEpochDay },
+                            ioDispatcher = Dispatchers.Main.immediate,
+                            computeDispatcher = Dispatchers.Main.immediate,
+                        )
+                    }
+                }
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule.onAllNodesWithTag(ReaderTestTags.VIEWPORT_CONTAINER).fetchSemanticsNodes().isNotEmpty() &&
+                runBlocking { database.readingProgressDao().getProgressForNovel(2601)?.cid == 9611 }
+        }
+
+        // 1. Read 45s in foreground, then put app in background (ON_PAUSE -> ON_STOP)
+        fakeElapsedMs += 45_000L
+        composeTestRule.runOnIdle {
+            lifecycleOwner.handleEvent(Lifecycle.Event.ON_PAUSE)
+            fakeElapsedMs += 200L
+            lifecycleOwner.handleEvent(Lifecycle.Event.ON_STOP)
+        }
+        composeTestRule.waitForIdle()
+
+        val sessionsAfterStop = runBlocking { database.readingSessionDao().getAllSessions() }
+        assertEquals("ON_STOP must persist foreground reading before process can be killed", 1, sessionsAfterStop.size)
+        assertEquals(2601, sessionsAfterStop[0].aid)
+        assertEquals(9611, sessionsAfterStop[0].cid)
+        assertEquals(20_500L, sessionsAfterStop[0].dateEpochDay)
+        assertEquals(45, sessionsAfterStop[0].durationSeconds)
+        assertTrue("Expected visited first page characters > 0", sessionsAfterStop[0].charactersRead > 0)
+        val firstPageChars = sessionsAfterStop[0].charactersRead
+
+        // 2. App stays in background for 6 hours (including overnight date rollover to 20_501)
+        fakeElapsedMs += 6L * 3_600_000L
+        fakeLocalEpochDay = 20_501L
+        composeTestRule.waitForIdle()
+        assertEquals(1, runBlocking { database.readingSessionDao().getAllSessions() }.size)
+
+        // 3. Return to foreground (ON_START -> ON_RESUME), read 20s, flip 1 page, read 15s, then exit
+        composeTestRule.runOnIdle {
+            lifecycleOwner.handleEvent(Lifecycle.Event.ON_START)
+            fakeElapsedMs += 500L
+            lifecycleOwner.handleEvent(Lifecycle.Event.ON_RESUME)
+        }
+        composeTestRule.waitForIdle()
+
+        fakeElapsedMs += 20_000L
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput {
+            click(Offset(width * 0.9f, height * 0.5f))
+        }
+        composeTestRule.waitForIdle()
+        // Flip back to page 0 briefly to prove page 0 characters are NOT double-counted across ON_STOP
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput {
+            click(Offset(width * 0.1f, height * 0.5f))
+        }
+        composeTestRule.waitForIdle()
+
+        fakeElapsedMs += 15_000L
+        composeTestRule.runOnIdle { showReader = false }
+        composeTestRule.waitForIdle()
+
+        val allSessions = runBlocking { database.readingSessionDao().getAllSessions() }
+        assertEquals(2, allSessions.size)
+        assertEquals(45, allSessions[0].durationSeconds)
+        assertEquals(35, allSessions[1].durationSeconds)
+        assertEquals(20_501L, allSessions[1].dateEpochDay)
+        assertEquals(
+            "Total duration must strictly equal foreground time (45 + 35 = 80s), excluding 6h background",
+            80,
+            allSessions.sumOf { it.durationSeconds },
+        )
+        assertTrue(
+            "Second session should record newly visited page 2 chars without recounting page 0",
+            allSessions[1].charactersRead in 1 until (firstPageChars * 2),
+        )
+    }
+
+    @Test
+    fun unifiedReaderScreen_disposedWhileBackgrounded_doesNotRecordBackgroundDurationOrDuplicateRow() {
+        runBlocking {
+            seedDualColumnChapter(aid = 2602, vid = 962, cid = 9621, novelTitle = "后台销毁去重测试")
+        }
+        val lifecycleOwner = ControlledLifecycleOwner(Lifecycle.State.RESUMED)
+        var fakeElapsedMs = 5_000L
+        var showReader by mutableStateOf(true)
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    if (showReader) {
+                        UnifiedReaderScreen(
+                            launchRequest = ReaderLaunchRequest(
+                                aid = 2602,
+                                vid = 962,
+                                cid = 9621,
+                                novelTitle = "后台销毁去重测试",
+                                volumeTitle = "第一卷",
+                                chapterTitle = "第一章 双栏序幕",
+                            ),
+                            database = database,
+                            catalogGateway = fakeGateway,
+                            novelTocSyncRepository = tocSyncRepository,
+                            preferences = Wenku8UserPreferences(
+                                readerPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
+                            ),
+                            onReaderTypographyChanged = { _, _, _, _ -> },
+                            onNavigateBack = {},
+                            lineBreaker = DeterministicCellLineBreaker,
+                            monotonicClockElapsedMs = { fakeElapsedMs },
+                            localEpochDayProvider = { 20_502L },
+                            ioDispatcher = Dispatchers.Main.immediate,
+                            computeDispatcher = Dispatchers.Main.immediate,
+                        )
+                    }
+                }
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule.onAllNodesWithTag(ReaderTestTags.VIEWPORT_CONTAINER).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Read 30s, background the app (flushes 30s on ON_STOP)
+        fakeElapsedMs += 30_000L
+        composeTestRule.runOnIdle {
+            lifecycleOwner.handleEvent(Lifecycle.Event.ON_PAUSE)
+            lifecycleOwner.handleEvent(Lifecycle.Event.ON_STOP)
+        }
+        composeTestRule.waitForIdle()
+
+        // 10 hours later while STILL in background, Activity/composition is destroyed
+        fakeElapsedMs += 10L * 3_600_000L
+        composeTestRule.runOnIdle { showReader = false }
+        composeTestRule.waitForIdle()
+
+        val sessions = runBlocking { database.readingSessionDao().getAllSessions() }
+        assertEquals("Disposing while backgrounded must not insert background duration or a duplicate row", 1, sessions.size)
+        assertEquals(30, sessions[0].durationSeconds)
+    }
+
+    @Test
+    fun unifiedReaderScreen_composedWhileNotResumed_ignoresUnresumedTimeUntilOnResume() {
+        runBlocking {
+            seedDualColumnChapter(aid = 2603, vid = 963, cid = 9631, novelTitle = "后台重建不误计时测试")
+        }
+        // Emulate Activity recreated while in background (CREATED/STARTED, not RESUMED)
+        val lifecycleOwner = ControlledLifecycleOwner(Lifecycle.State.STARTED)
+        var fakeElapsedMs = 2_000L
+        var showReader by mutableStateOf(true)
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    if (showReader) {
+                        UnifiedReaderScreen(
+                            launchRequest = ReaderLaunchRequest(
+                                aid = 2603,
+                                vid = 963,
+                                cid = 9631,
+                                novelTitle = "后台重建不误计时测试",
+                                volumeTitle = "第一卷",
+                                chapterTitle = "第一章 双栏序幕",
+                            ),
+                            database = database,
+                            catalogGateway = fakeGateway,
+                            novelTocSyncRepository = tocSyncRepository,
+                            preferences = Wenku8UserPreferences(
+                                readerPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
+                            ),
+                            onReaderTypographyChanged = { _, _, _, _ -> },
+                            onNavigateBack = {},
+                            lineBreaker = DeterministicCellLineBreaker,
+                            monotonicClockElapsedMs = { fakeElapsedMs },
+                            localEpochDayProvider = { 20_503L },
+                            ioDispatcher = Dispatchers.Main.immediate,
+                            computeDispatcher = Dispatchers.Main.immediate,
+                        )
+                    }
+                }
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule.onAllNodesWithTag(ReaderTestTags.VIEWPORT_CONTAINER).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // 4 hours pass before Activity reaches RESUMED
+        fakeElapsedMs += 4L * 3_600_000L
+        composeTestRule.runOnIdle {
+            lifecycleOwner.handleEvent(Lifecycle.Event.ON_RESUME)
+        }
+        composeTestRule.waitForIdle()
+
+        // User actually reads for 25s, then exits
+        fakeElapsedMs += 25_000L
+        composeTestRule.runOnIdle { showReader = false }
+        composeTestRule.waitForIdle()
+
+        val sessions = runBlocking { database.readingSessionDao().getAllSessions() }
+        assertEquals(1, sessions.size)
+        assertEquals(
+            "4 hours before ON_RESUME must not be counted; only the 25s after ON_RESUME should be recorded",
+            25,
+            sessions[0].durationSeconds,
+        )
+    }
+}
+
+private class ControlledLifecycleOwner(initialState: Lifecycle.State) : LifecycleOwner {
+    private val registry = LifecycleRegistry(this).apply {
+        currentState = initialState
+    }
+
+    override val lifecycle: Lifecycle
+        get() = registry
+
+    fun handleEvent(event: Lifecycle.Event) {
+        registry.handleLifecycleEvent(event)
     }
 }
 
