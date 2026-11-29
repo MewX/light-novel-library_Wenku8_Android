@@ -262,6 +262,8 @@ object ReaderTestTags {
     const val TTS_TIMER_CHIP = "reader_tts_timer_chip"
     const val TTS_FIX_ENGINE_BUTTON = "reader_tts_fix_engine_button"
     const val TTS_INSTALL_GOOGLE_BUTTON = "reader_tts_install_google_button"
+    const val READER_HEADER_CAPTION = "reader_header_caption"
+    const val READER_FOOTER_CAPTION = "reader_footer_caption"
     const val READER_CLOCK_LABEL = "reader_clock_label"
     const val TTS_HIGHLIGHTED_BLOCK_PREFIX = "reader_tts_highlight_block_"
     const val FOCAL_HIGHLIGHTED_BLOCK_PREFIX = "reader_focal_highlight_block_"
@@ -1299,6 +1301,8 @@ fun UnifiedReaderScreen(
         val currentLayoutConfig = remember(
             viewportWidthPx,
             viewportHeightPx,
+            density.density,
+            density.fontScale,
             liveFontSizeSp,
             liveLineDistanceDp,
             liveParagraphDistanceDp,
@@ -1308,10 +1312,7 @@ fun UnifiedReaderScreen(
             spreadGeometry,
         ) {
             with(density) {
-                val dynamicEdgeReservePx = maxOf(
-                    26.dp.toPx(),
-                    11.sp.toPx() * 1.4f + 10.dp.toPx(),
-                )
+                val dynamicEdgeReservePx = resolveReaderCaptionEdgeReservePx(this)
                 ReaderLayoutConfig(
                     viewportWidthPx = viewportWidthPx,
                     viewportHeightPx = viewportHeightPx,
