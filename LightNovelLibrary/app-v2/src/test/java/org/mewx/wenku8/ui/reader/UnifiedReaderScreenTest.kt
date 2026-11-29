@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
@@ -41,7 +42,9 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -2837,6 +2840,256 @@ class UnifiedReaderScreenTest {
             "Returning to portrait must contain landscape anchor without resetting to start (landscape=${landscapeProgress.paragraphIndex}, restored=${restoredPortraitProgress.paragraphIndex})",
             restoredPortraitProgress.paragraphIndex in 1..landscapeProgress.paragraphIndex,
         )
+    }
+
+    @Test
+    fun initialOpen_whenViewportResizesMidAsyncRemoteFetch_doesNotCancelFetchOrStrandBlankScreen() {
+        runBlocking {
+            database.novelDao().upsertNovel(
+                NovelEntity(
+                    aid = 2503,
+                    title = "异步加载与视口变化测试",
+                    author = "测试作者",
+                    inBookshelf = true,
+                    metaSyncedAtMs = 1_000L,
+                ),
+            )
+            tocSyncRepository.syncNovelIndexAtomically(
+                aid = 2503,
+                language = Wenku8API.AppLanguage.SC,
+                requestStartedAtMs = 2_000L,
+                parsedVolumes = listOf(
+                    ParsedVolumeToc(
+                        vid = 953,
+                        volumeTitle = "第一卷",
+                        chapters = listOf(
+                            ParsedChapterToc(cid = 9531, chapterTitle = "第一章 远端加载"),
+                            ParsedChapterToc(cid = 9532, chapterTitle = "第二章 续篇"),
+                        ),
+                    ),
+                ),
+            )
+        }
+
+        val chapterGate = CompletableDeferred<String>()
+        fakeGateway.gatedChapterResponses[9531] = chapterGate
+
+        var boxW by mutableStateOf(412.dp)
+        var boxH by mutableStateOf(820.dp)
+        composeTestRule.setContent {
+            Box(modifier = Modifier.size(width = boxW, height = boxH)) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    UnifiedReaderScreen(
+                        launchRequest = ReaderLaunchRequest(
+                            aid = 2503,
+                            vid = 953,
+                            cid = 9531,
+                            novelTitle = "异步加载与视口变化测试",
+                            volumeTitle = "第一卷",
+                            chapterTitle = "第一章 远端加载",
+                        ),
+                        database = database,
+                        catalogGateway = fakeGateway,
+                        novelTocSyncRepository = tocSyncRepository,
+                        preferences = Wenku8UserPreferences(
+                            readerPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
+                        ),
+                        onReaderTypographyChanged = { _, _, _, _ -> },
+                        onNavigateBack = {},
+                        lineBreaker = DeterministicCellLineBreaker,
+                        ioDispatcher = Dispatchers.Main.immediate,
+                        computeDispatcher = Dispatchers.Main.immediate,
+                    )
+                }
+            }
+        }
+
+        // Wait until remote fetch has started and Loading slot is visible.
+        composeTestRule.waitUntil(5_000) {
+            fakeGateway.fetchCountByCid[9531] == 1 &&
+                composeTestRule.onAllNodesWithTag(ReaderTestTags.LOADING_SLOT).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Simulate async system-bar hide / displayCutout / rotation layout changes while openChapter
+        // is still suspended on network I/O (Issue #235). None of these may cancel the open or
+        // trigger duplicate network requests.
+        composeTestRule.runOnIdle { boxH = 860.dp }
+        composeTestRule.waitForIdle()
+        composeTestRule.runOnIdle { boxH = 892.dp }
+        composeTestRule.waitForIdle()
+        composeTestRule.runOnIdle {
+            boxW = 892.dp
+            boxH = 412.dp
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.runOnIdle {
+            boxW = 412.dp
+            boxH = 892.dp
+        }
+        composeTestRule.waitForIdle()
+
+        assertEquals(
+            "Viewport/layout config updates must not cancel and restart an in-flight chapter fetch",
+            1,
+            fakeGateway.fetchCountByCid[9531],
+        )
+
+        val remoteBody = buildString {
+            appendLine("第一卷 第一章 远端加载")
+            repeat(30) { idx ->
+                appendLine("　　这是第${idx + 1}段远端章节正文，用于验证首帧视口变化后正文稳定渲染且不会停留在空白羊皮纸。")
+            }
+        }
+        composeTestRule.runOnIdle { chapterGate.complete(remoteBody) }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag("${ReaderTestTags.PAGE_CANVAS_PREFIX}CURRENT_0")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("${ReaderTestTags.PAGE_CANVAS_PREFIX}CURRENT_0").assertIsDisplayed()
+        assertEquals(1, fakeGateway.fetchCountByCid[9531])
+
+        // Open HUD and confirm chapter metadata & Next Chapter control are live (not stuck at 1/1).
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput { click(center) }
+        composeTestRule.onNodeWithTag(ReaderTestTags.HUD_NEXT_CHAPTER_BUTTON)
+            .assertIsDisplayed()
+            .assertIsEnabled()
+    }
+
+    @Test
+    fun initialOpen_cachedChapterWithAsyncIo_whenViewportResizesBeforeFirstEmission_stillRendersContent() {
+        runBlocking {
+            database.novelDao().upsertNovel(
+                NovelEntity(
+                    aid = 2504,
+                    title = "本地缓存首帧竞态回归测试",
+                    author = "测试作者",
+                    inBookshelf = true,
+                    metaSyncedAtMs = 1_000L,
+                ),
+            )
+            tocSyncRepository.syncNovelIndexAtomically(
+                aid = 2504,
+                language = Wenku8API.AppLanguage.SC,
+                requestStartedAtMs = 2_000L,
+                parsedVolumes = listOf(
+                    ParsedVolumeToc(
+                        vid = 954,
+                        volumeTitle = "第一卷",
+                        chapters = listOf(
+                            ParsedChapterToc(cid = 9541, chapterTitle = "第一章 本地缓存"),
+                            ParsedChapterToc(cid = 9542, chapterTitle = "第二章 后续章节"),
+                        ),
+                    ),
+                ),
+            )
+            val cachedBody = buildString {
+                appendLine("第一卷 第一章 本地缓存")
+                repeat(30) { idx ->
+                    appendLine("　　这是本地缓存第${idx + 1}段正文，用于复现 v2.1.0 首帧系统栏隐藏触发的永久白屏问题。")
+                }
+            }
+            database.chapterContentDao().upsertChapterContent(
+                ChapterContentEntity(
+                    cid = 9541,
+                    aid = 2504,
+                    contentLang = Wenku8API.AppLanguage.SC.name,
+                    contentText = cachedBody,
+                    byteLength = cachedBody.toByteArray().size,
+                    sha256Checksum = "sha_9541",
+                    downloadedAtMs = 1_700_000_000_000L,
+                ),
+            )
+        }
+
+        val queuedIoDispatcher = ManualQueueCoroutineDispatcher()
+        var boxH by mutableStateOf(820.dp)
+        composeTestRule.setContent {
+            Box(modifier = Modifier.size(width = 412.dp, height = boxH)) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    UnifiedReaderScreen(
+                        launchRequest = ReaderLaunchRequest(
+                            aid = 2504,
+                            vid = 954,
+                            cid = 9541,
+                            novelTitle = "本地缓存首帧竞态回归测试",
+                            volumeTitle = "第一卷",
+                            chapterTitle = "第一章 本地缓存",
+                        ),
+                        database = database,
+                        catalogGateway = fakeGateway,
+                        novelTocSyncRepository = tocSyncRepository,
+                        preferences = Wenku8UserPreferences(
+                            readerPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
+                        ),
+                        onReaderTypographyChanged = { _, _, _, _ -> },
+                        onNavigateBack = {},
+                        lineBreaker = DeterministicCellLineBreaker,
+                        ioDispatcher = queuedIoDispatcher,
+                        computeDispatcher = Dispatchers.Main.immediate,
+                    )
+                }
+            }
+        }
+
+        // Initial IO (getProgressForNovel / TOC load) is still suspended with currentSlot == null.
+        composeTestRule.waitForIdle()
+        assertTrue(
+            "Expected initial reader IO work to be queued before first snapshot emission",
+            queuedIoDispatcher.pendingCount() > 0,
+        )
+        composeTestRule
+            .onAllNodesWithTag("${ReaderTestTags.PAGE_CANVAS_PREFIX}CURRENT_0")
+            .assertCountEquals(0)
+
+        // Resize viewport twice before IO returns (exact v2.1.0 Frame-0 -> Frame-1 race from #235).
+        composeTestRule.runOnIdle { boxH = 860.dp }
+        composeTestRule.waitForIdle()
+        composeTestRule.runOnIdle { boxH = 892.dp }
+        composeTestRule.waitForIdle()
+
+        // Drain all queued IO steps as openChapter advances through DB queries.
+        var drainRounds = 0
+        while (queuedIoDispatcher.pendingCount() > 0 && drainRounds < 32) {
+            composeTestRule.runOnIdle { queuedIoDispatcher.drainAll() }
+            composeTestRule.waitForIdle()
+            drainRounds += 1
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag("${ReaderTestTags.PAGE_CANVAS_PREFIX}CURRENT_0")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("${ReaderTestTags.PAGE_CANVAS_PREFIX}CURRENT_0").assertIsDisplayed()
+
+        // Verify HUD shows live chapter navigation rather than the stranded 1/1 state.
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput { click(center) }
+        composeTestRule.onNodeWithTag(ReaderTestTags.HUD_NEXT_CHAPTER_BUTTON)
+            .assertIsDisplayed()
+            .assertIsEnabled()
+    }
+}
+
+private class ManualQueueCoroutineDispatcher : CoroutineDispatcher() {
+    private val queue = ArrayDeque<Runnable>()
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+        synchronized(queue) {
+            queue.addLast(block)
+        }
+    }
+
+    fun pendingCount(): Int = synchronized(queue) { queue.size }
+
+    fun drainAll() {
+        while (true) {
+            val next = synchronized(queue) { queue.removeFirstOrNull() } ?: break
+            next.run()
+        }
     }
 }
 
