@@ -1180,101 +1180,108 @@ fun UnifiedReaderScreen(
             )
         }
 
+        val latestLayoutConfig by rememberUpdatedState(currentLayoutConfig)
+
         // Open requested chapter on initial mount (or restored live chapter/anchor after Activity
-        // recreation); re-paginate in memory on subsequent layout config changes!
-        var didInitialOpen by remember(launchRequest.aid, launchRequest.cid) { mutableStateOf(false) }
-        LaunchedEffect(launchRequest.aid, launchRequest.cid, currentLayoutConfig) {
-            if (!didInitialOpen) {
-                val restoringFromSavedState = savedLiveCid > 0
-                val targetCid = if (restoringFromSavedState) savedLiveCid else launchRequest.cid
-                val targetVid = if (restoringFromSavedState && savedLiveVid > 0) {
-                    savedLiveVid
-                } else {
-                    launchRequest.vid
-                }
-                val targetVolumeTitle = if (restoringFromSavedState && savedLiveVolumeTitle.isNotBlank()) {
-                    savedLiveVolumeTitle
-                } else {
-                    launchRequest.volumeTitle
-                }
-                val targetChapterTitle = if (restoringFromSavedState && savedLiveChapterTitle.isNotBlank()) {
-                    savedLiveChapterTitle
-                } else {
-                    launchRequest.chapterTitle
-                }
-                val resolvedInitialAnchor = if (restoringFromSavedState) {
-                    ReadingAnchor(
-                        paragraphIndex = savedLiveParagraphIndex.coerceAtLeast(0),
-                        charOffset = savedLiveCharOffset.coerceAtLeast(0),
-                        progressPermille = savedLiveProgressPermille.coerceIn(0, 1000),
-                    )
-                } else if (launchRequest.initialParagraphIndex >= 0) {
-                    ReadingAnchor(
-                        paragraphIndex = launchRequest.initialParagraphIndex,
-                        charOffset = launchRequest.initialCharOffset.coerceAtLeast(0),
-                    )
-                } else {
-                    val saved = withContext(ioDispatcher) {
+        // recreation) keyed strictly on chapter identity — NEVER on `currentLayoutConfig` — so
+        // async immersive bar hides, display-cutout updates, rotations, or typography changes can
+        // never cancel an in-flight open and leave the reader stranded on a blank viewport (#235).
+        LaunchedEffect(windowBuffer, launchRequest.aid, launchRequest.cid) {
+            val restoringFromSavedState = savedLiveCid > 0
+            val targetCid = if (restoringFromSavedState) savedLiveCid else launchRequest.cid
+            val targetVid = if (restoringFromSavedState && savedLiveVid > 0) {
+                savedLiveVid
+            } else {
+                launchRequest.vid
+            }
+            val targetVolumeTitle = if (restoringFromSavedState && savedLiveVolumeTitle.isNotBlank()) {
+                savedLiveVolumeTitle
+            } else {
+                launchRequest.volumeTitle
+            }
+            val targetChapterTitle = if (restoringFromSavedState && savedLiveChapterTitle.isNotBlank()) {
+                savedLiveChapterTitle
+            } else {
+                launchRequest.chapterTitle
+            }
+            val resolvedInitialAnchor = if (restoringFromSavedState) {
+                ReadingAnchor(
+                    paragraphIndex = savedLiveParagraphIndex.coerceAtLeast(0),
+                    charOffset = savedLiveCharOffset.coerceAtLeast(0),
+                    progressPermille = savedLiveProgressPermille.coerceIn(0, 1000),
+                )
+            } else if (launchRequest.initialParagraphIndex >= 0) {
+                ReadingAnchor(
+                    paragraphIndex = launchRequest.initialParagraphIndex,
+                    charOffset = launchRequest.initialCharOffset.coerceAtLeast(0),
+                )
+            } else {
+                val saved = try {
+                    withContext(ioDispatcher) {
                         database.readingProgressDao().getProgressForNovel(launchRequest.aid)
                     }
-                    if (saved != null && saved.cid == launchRequest.cid) {
-                        ReadingAnchor(
-                            paragraphIndex = saved.paragraphIndex,
-                            charOffset = saved.charOffset,
-                            progressPermille = saved.progressPermille,
-                        )
-                    } else {
-                        ReadingAnchor()
-                    }
-                }
-                continuousScrollAnchor = resolvedInitialAnchor
-                if (resolvedInitialAnchor.paragraphIndex > 0) {
-                    dispatchContinuousScrollJump(
-                        cid = targetCid,
-                        paragraphIndex = resolvedInitialAnchor.paragraphIndex,
-                        animated = false,
-                    )
-                }
-                try {
-                    windowBuffer.openChapter(
-                        cid = targetCid,
-                        initialAnchor = resolvedInitialAnchor,
-                        layoutConfig = currentLayoutConfig,
-                        fallbackVid = targetVid,
-                        fallbackVolumeTitle = targetVolumeTitle,
-                        fallbackChapterTitle = targetChapterTitle,
-                    )
-                    didInitialOpen = true
                 } catch (ce: CancellationException) {
-                    didInitialOpen = false
                     throw ce
-                }
-            } else {
-                // Preserve any live/in-flight paged target (e.g. fast Page 1 -> Page 2 flip while
-                // immersive system bars asynchronously hide and expand viewportHeightPx).
-                val livePagedAnchor = if (preferences.readerPageTurnMode != ReaderPageTurnMode.CONTINUOUS_SCROLL) {
-                    val stepTarget = (inFlightStepRef[0] ?: interruptedStepRef[0])
-                        ?.takeIf { it.coordinateRevision == snapshot.coordinateRevision }
-                        ?.targetVirtualPage
-                    val candidateVirtual = stepTarget
-                        ?: if (syncedSnapshotTracker.revision == snapshot.coordinateRevision) {
-                            if (pagerState.isScrollInProgress) pagerState.targetPage else pagerState.currentPage
-                        } else {
-                            null
-                        }
-                    candidateVirtual
-                        ?.let { snapshot.resolveVirtualPage(it) }
-                        ?.takeIf { it.role == WindowSlotRole.CURRENT }
-                        ?.page
-                        ?.startAnchor
-                } else {
+                } catch (_: Throwable) {
                     null
                 }
-                windowBuffer.updateLayoutConfig(
-                    newConfig = currentLayoutConfig,
-                    lockedAnchorOverride = dragLockedAnchor ?: livePagedAnchor,
+                if (saved != null && saved.cid == launchRequest.cid) {
+                    ReadingAnchor(
+                        paragraphIndex = saved.paragraphIndex,
+                        charOffset = saved.charOffset,
+                        progressPermille = saved.progressPermille,
+                    )
+                } else {
+                    ReadingAnchor()
+                }
+            }
+            continuousScrollAnchor = resolvedInitialAnchor
+            if (resolvedInitialAnchor.paragraphIndex > 0) {
+                dispatchContinuousScrollJump(
+                    cid = targetCid,
+                    paragraphIndex = resolvedInitialAnchor.paragraphIndex,
+                    animated = false,
                 )
             }
+            windowBuffer.openChapter(
+                cid = targetCid,
+                initialAnchor = resolvedInitialAnchor,
+                layoutConfig = latestLayoutConfig,
+                fallbackVid = targetVid,
+                fallbackVolumeTitle = targetVolumeTitle,
+                fallbackChapterTitle = targetChapterTitle,
+            )
+        }
+
+        // Re-paginate in memory whenever `currentLayoutConfig` changes; if an initial `openChapter`
+        // is still in flight, `ChapterWindowBuffer.updateLayoutConfig` records the newest config
+        // without cancelling IO so `openChapter` converges directly onto the latest viewport (#235).
+        LaunchedEffect(windowBuffer, currentLayoutConfig) {
+            val snap = latestWindowSnapshot
+            // Preserve any live/in-flight paged target (e.g. fast Page 1 -> Page 2 flip while
+            // immersive system bars asynchronously hide and expand viewportHeightPx).
+            val livePagedAnchor = if (preferences.readerPageTurnMode != ReaderPageTurnMode.CONTINUOUS_SCROLL) {
+                val stepTarget = (inFlightStepRef[0] ?: interruptedStepRef[0])
+                    ?.takeIf { it.coordinateRevision == snap.coordinateRevision }
+                    ?.targetVirtualPage
+                val candidateVirtual = stepTarget
+                    ?: if (syncedSnapshotTracker.revision == snap.coordinateRevision) {
+                        if (pagerState.isScrollInProgress) pagerState.targetPage else pagerState.currentPage
+                    } else {
+                        null
+                    }
+                candidateVirtual
+                    ?.let { snap.resolveVirtualPage(it) }
+                    ?.takeIf { it.role == WindowSlotRole.CURRENT }
+                    ?.page
+                    ?.startAnchor
+            } else {
+                null
+            }
+            windowBuffer.updateLayoutConfig(
+                newConfig = currentLayoutConfig,
+                lockedAnchorOverride = dragLockedAnchor ?: livePagedAnchor,
+            )
         }
 
         val curLoadedSlotForSync = snapshot.currentSlot as? ChapterWindowSlot.Loaded
@@ -1653,7 +1660,7 @@ fun UnifiedReaderScreen(
                     windowBuffer.openChapter(
                         cid = targetCid,
                         initialAnchor = targetAnchor,
-                        layoutConfig = currentLayoutConfig,
+                        layoutConfig = latestLayoutConfig,
                         fallbackVid = meta?.vid ?: launchRequest.vid,
                         fallbackVolumeTitle = meta?.volumeTitle ?: launchRequest.volumeTitle,
                         fallbackChapterTitle = meta?.chapterTitle ?: launchRequest.chapterTitle,
@@ -1867,7 +1874,7 @@ fun UnifiedReaderScreen(
                 windowBuffer.openChapter(
                     cid = nextCid,
                     initialAnchor = ReadingAnchor(),
-                    layoutConfig = currentLayoutConfig,
+                    layoutConfig = latestLayoutConfig,
                     fallbackVid = meta?.vid ?: launchRequest.vid,
                     fallbackVolumeTitle = meta?.volumeTitle ?: launchRequest.volumeTitle,
                     fallbackChapterTitle = meta?.chapterTitle ?: launchRequest.chapterTitle,
@@ -2667,7 +2674,7 @@ fun UnifiedReaderScreen(
                                     windowBuffer.openChapter(
                                         cid = targetUndo.cid,
                                         initialAnchor = targetUndo.anchor,
-                                        layoutConfig = currentLayoutConfig,
+                                        layoutConfig = latestLayoutConfig,
                                         fallbackVid = meta?.vid ?: launchRequest.vid,
                                         fallbackVolumeTitle = meta?.volumeTitle ?: launchRequest.volumeTitle,
                                         fallbackChapterTitle = meta?.chapterTitle ?: launchRequest.chapterTitle,
