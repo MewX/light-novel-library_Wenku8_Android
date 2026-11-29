@@ -2,10 +2,14 @@ package org.mewx.wenku8.reader.engine
 
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -1006,6 +1010,233 @@ class ReaderEngineV2Test {
         }
     }
 
+    @Test
+    fun openChapter_convergesToLatestLayoutConfigWhenUpdateArrivesDuringAsyncFetch() = runBlocking {
+        val aid = 4501
+        database.novelDao().upsertNovel(
+            NovelEntity(aid = aid, title = "异步布局变更竞态测试", metaSyncedAtMs = 1_000L),
+        )
+        tocSyncRepository.syncNovelIndexAtomically(
+            aid = aid,
+            language = Wenku8API.AppLanguage.SC,
+            requestStartedAtMs = 2_000L,
+            parsedVolumes = listOf(
+                ParsedVolumeToc(
+                    vid = 510,
+                    volumeTitle = "第一卷",
+                    chapters = listOf(
+                        ParsedChapterToc(cid = 5101, chapterTitle = "序章 异步加载"),
+                        ParsedChapterToc(cid = 5102, chapterTitle = "第一章 后续"),
+                    ),
+                ),
+            ),
+        )
+
+        val chapterGate = CompletableDeferred<String>()
+        fakeGateway.gatedChapters[5101] = chapterGate
+
+        val buffer = ChapterWindowBuffer(
+            aid = aid,
+            appLanguageProvider = { Wenku8API.AppLanguage.SC },
+            tocDao = database.tocDao(),
+            chapterContentDao = database.chapterContentDao(),
+            catalogGateway = fakeGateway,
+            novelTocSyncRepository = tocSyncRepository,
+            paginator = StaticLayoutPaginator(lineBreaker = DeterministicCellLineBreaker),
+            scope = testScope,
+            ioDispatcher = Dispatchers.Unconfined,
+            computeDispatcher = Dispatchers.Unconfined,
+        )
+
+        val initialConfig = ReaderLayoutConfig(
+            viewportWidthPx = 380,
+            viewportHeightPx = 640,
+            fontSizePx = 20f,
+            lineDistancePx = 10f,
+            paragraphDistancePx = 16f,
+            pageEdgeDistancePx = 20f,
+        )
+        val expandedConfig = initialConfig.copy(viewportHeightPx = 880)
+
+        val openDeferred = async(start = CoroutineStart.UNDISPATCHED) {
+            buffer.openChapter(cid = 5101, layoutConfig = initialConfig)
+        }
+
+        // While remote fetch is suspended, Loading must already be visible (never blank null slot)
+        assertTrue(buffer.snapshotFlow.value.currentSlot is ChapterWindowSlot.Loading)
+        assertEquals(listOf(5101), fakeGateway.requestedCids)
+
+        // Simulate immersive system bars hiding and expanding viewportHeightPx mid-fetch
+        buffer.updateLayoutConfig(expandedConfig)
+        assertEquals(expandedConfig, buffer.snapshotFlow.value.layoutConfig)
+        assertTrue(buffer.snapshotFlow.value.currentSlot is ChapterWindowSlot.Loading)
+
+        // Release network response: openChapter must paginate directly with expandedConfig without re-fetching
+        chapterGate.complete(buildMultiPageChapter("第一卷", "序章 异步加载", paragraphCount = 16))
+        val opened = openDeferred.await()
+
+        assertEquals(listOf(5101), fakeGateway.requestedCids)
+        val loadedSlot = opened.currentSlot as? ChapterWindowSlot.Loaded
+        assertNotNull("Expected currentSlot to be Loaded after async fetch", loadedSlot)
+        assertEquals(expandedConfig, opened.layoutConfig)
+        assertEquals(expandedConfig, loadedSlot!!.layout.config)
+
+        // A redundant updateLayoutConfig with the exact same already-aligned config is a no-op
+        val revisionBeforeNoOp = opened.coordinateRevision
+        val afterNoOp = buffer.updateLayoutConfig(expandedConfig)
+        assertEquals(revisionBeforeNoOp, afterNoOp.coordinateRevision)
+
+        buffer.close()
+    }
+
+    @Test
+    fun openChapter_emitsLoadingBeforeRemoteTocSyncAndConvergesOnLayoutUpdate() = runBlocking {
+        val aid = 4502
+        val tocGate = CompletableDeferred<List<ParsedVolumeToc>>()
+        fakeGateway.gatedVolumeTocs[aid] = tocGate
+        fakeGateway.remoteChapters[5201] = buildMultiPageChapter("第一卷", "第一章 远端目录", paragraphCount = 10)
+
+        val buffer = ChapterWindowBuffer(
+            aid = aid,
+            appLanguageProvider = { Wenku8API.AppLanguage.SC },
+            tocDao = database.tocDao(),
+            chapterContentDao = database.chapterContentDao(),
+            catalogGateway = fakeGateway,
+            novelTocSyncRepository = tocSyncRepository,
+            paginator = StaticLayoutPaginator(lineBreaker = DeterministicCellLineBreaker),
+            scope = testScope,
+            ioDispatcher = Dispatchers.Unconfined,
+            computeDispatcher = Dispatchers.Unconfined,
+        )
+
+        val initialConfig = ReaderLayoutConfig(
+            viewportWidthPx = 380,
+            viewportHeightPx = 640,
+            fontSizePx = 20f,
+            lineDistancePx = 10f,
+            paragraphDistancePx = 16f,
+            pageEdgeDistancePx = 20f,
+        )
+        val updatedConfig = initialConfig.copy(viewportHeightPx = 920)
+
+        val openDeferred = async(start = CoroutineStart.UNDISPATCHED) {
+            buffer.openChapter(
+                cid = 5201,
+                layoutConfig = initialConfig,
+                fallbackVid = 520,
+                fallbackVolumeTitle = "第一卷",
+                fallbackChapterTitle = "第一章 远端目录",
+            )
+        }
+
+        // Must emit Loading immediately before blocking on remote TOC fetch (never blank null)
+        assertTrue(buffer.snapshotFlow.value.currentSlot is ChapterWindowSlot.Loading)
+
+        // Viewport updates while TOC fetch is still in flight
+        buffer.updateLayoutConfig(updatedConfig)
+
+        // Release TOC fetch (with NovelEntity present so FK sync succeeds)
+        database.novelDao().upsertNovel(NovelEntity(aid = aid, title = "远端目录测试", metaSyncedAtMs = 1_000L))
+        tocGate.complete(
+            listOf(
+                ParsedVolumeToc(
+                    vid = 520,
+                    volumeTitle = "第一卷",
+                    chapters = listOf(
+                        ParsedChapterToc(cid = 5201, chapterTitle = "第一章 远端目录"),
+                        ParsedChapterToc(cid = 5202, chapterTitle = "第二章"),
+                    ),
+                ),
+            ),
+        )
+        val opened = openDeferred.await()
+
+        val loadedSlot = opened.currentSlot as? ChapterWindowSlot.Loaded
+        assertNotNull(loadedSlot)
+        assertEquals(updatedConfig, opened.layoutConfig)
+        assertEquals(updatedConfig, loadedSlot!!.layout.config)
+        assertEquals(2, opened.orderedToc.size)
+        assertEquals(5202, opened.nextSlot?.chapter?.cid)
+
+        buffer.close()
+    }
+
+    @Test
+    fun openChapter_catchesUpInMemoryWhenLayoutConfigChangesMidPagination() = runBlocking {
+        val aid = 4503
+        database.novelDao().upsertNovel(
+            NovelEntity(aid = aid, title = "排版中途尺寸变更测试", metaSyncedAtMs = 1_000L),
+        )
+        tocSyncRepository.syncNovelIndexAtomically(
+            aid = aid,
+            language = Wenku8API.AppLanguage.SC,
+            requestStartedAtMs = 2_000L,
+            parsedVolumes = listOf(
+                ParsedVolumeToc(
+                    vid = 530,
+                    volumeTitle = "第一卷",
+                    chapters = listOf(
+                        ParsedChapterToc(cid = 5301, chapterTitle = "第一章 本地缓存"),
+                    ),
+                ),
+            ),
+        )
+        val body = buildMultiPageChapter("第一卷", "第一章 本地缓存", paragraphCount = 14)
+        database.chapterContentDao().upsertChapterContent(
+            ChapterContentEntity(
+                cid = 5301,
+                aid = aid,
+                contentLang = Wenku8API.AppLanguage.SC.name,
+                contentText = body,
+                byteLength = body.toByteArray().size,
+                sha256Checksum = DigestUtils.sha256Hex(body),
+                downloadedAtMs = 3_000L,
+            ),
+        )
+
+        val initialConfig = ReaderLayoutConfig(
+            viewportWidthPx = 380,
+            viewportHeightPx = 640,
+            fontSizePx = 20f,
+            lineDistancePx = 10f,
+            paragraphDistancePx = 16f,
+            pageEdgeDistancePx = 20f,
+        )
+        val updatedConfig = initialConfig.copy(viewportHeightPx = 900)
+
+        lateinit var buffer: ChapterWindowBuffer
+        var triggeredUpdate = false
+        val interceptingLineBreaker = ParagraphLineBreaker { text, fontSizePx, maxWidthPx, typeface ->
+            if (!triggeredUpdate) {
+                triggeredUpdate = true
+                // Simulate a layoutConfig update landing synchronously while paginate() is running
+                testScope.launch { buffer.updateLayoutConfig(updatedConfig) }
+            }
+            DeterministicCellLineBreaker.measureAndBreak(text, fontSizePx, maxWidthPx, typeface)
+        }
+
+        buffer = ChapterWindowBuffer(
+            aid = aid,
+            appLanguageProvider = { Wenku8API.AppLanguage.SC },
+            tocDao = database.tocDao(),
+            chapterContentDao = database.chapterContentDao(),
+            catalogGateway = fakeGateway,
+            novelTocSyncRepository = tocSyncRepository,
+            paginator = StaticLayoutPaginator(lineBreaker = interceptingLineBreaker),
+            scope = testScope,
+            ioDispatcher = Dispatchers.Unconfined,
+            computeDispatcher = Dispatchers.Unconfined,
+        )
+
+        val opened = buffer.openChapter(cid = 5301, layoutConfig = initialConfig)
+        val loadedSlot = opened.currentSlot as? ChapterWindowSlot.Loaded
+        assertNotNull(loadedSlot)
+        assertEquals(updatedConfig, opened.layoutConfig)
+        assertEquals(updatedConfig, loadedSlot!!.layout.config)
+
+        buffer.close()
+    }
+
     private fun buildMultiPageChapter(
         volumeTitle: String,
         chapterTitle: String,
@@ -1022,6 +1253,8 @@ private class FakeReaderEngineGateway : WenkuCatalogGateway {
     override val isApiConfigured: Boolean = true
     val chapterResults = HashMap<Int, WenkuApiResult<String>>()
     val remoteChapters = HashMap<Int, String>()
+    val gatedChapters = HashMap<Int, CompletableDeferred<String>>()
+    val gatedVolumeTocs = HashMap<Int, CompletableDeferred<List<ParsedVolumeToc>>>()
     val requestedCids = ArrayList<Int>()
 
     override fun resolveCoverUrl(aid: Int): String = ""
@@ -1058,7 +1291,10 @@ private class FakeReaderEngineGateway : WenkuCatalogGateway {
     override suspend fun fetchNovelVolumeToc(
         aid: Int,
         appLanguage: Wenku8API.AppLanguage,
-    ): WenkuApiResult<List<ParsedVolumeToc>> = WenkuApiResult.ApiNotConfigured
+    ): WenkuApiResult<List<ParsedVolumeToc>> {
+        val gate = gatedVolumeTocs[aid] ?: return WenkuApiResult.ApiNotConfigured
+        return WenkuApiResult.Success(gate.await())
+    }
 
     override suspend fun fetchChapterContent(
         aid: Int,
@@ -1066,6 +1302,9 @@ private class FakeReaderEngineGateway : WenkuCatalogGateway {
         appLanguage: Wenku8API.AppLanguage,
     ): WenkuApiResult<String> {
         requestedCids.add(cid)
+        gatedChapters[cid]?.let { gate ->
+            return WenkuApiResult.Success(gate.await())
+        }
         chapterResults[cid]?.let { return it }
         val content = remoteChapters[cid]
         return if (content != null) {

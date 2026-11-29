@@ -243,6 +243,9 @@ class ChapterWindowBuffer(
     private val astCache = LinkedHashMap<Int, ChapterAst>()
     private val activeSlotJobs = HashMap<Int, Job>()
     private val inFlightAstLoads = HashMap<Int, Deferred<Result<ChapterAst>>>()
+    private var openChapterGeneration: Long = 0L
+    private var externalLayoutConfigEpoch: Long = 0L
+    private var latestExternalLayoutConfig: ReaderLayoutConfig? = null
 
     private val _snapshotFlow = MutableStateFlow(ReaderWindowSnapshot(aid = aid))
     val snapshotFlow: StateFlow<ReaderWindowSnapshot> = _snapshotFlow.asStateFlow()
@@ -261,11 +264,55 @@ class ChapterWindowBuffer(
     ): ReaderWindowSnapshot {
         cancelAllBackgroundSlotJobs()
 
-        val orderedToc = resolveOrderedToc(
+        val (myGeneration, initialConfigEpoch) = stateMutex.withLock {
+            openChapterGeneration += 1L
+            if (latestExternalLayoutConfig != layoutConfig) {
+                latestExternalLayoutConfig = layoutConfig
+                externalLayoutConfigEpoch += 1L
+            }
+            openChapterGeneration to externalLayoutConfigEpoch
+        }
+        var activeConfig = layoutConfig
+        var activeConfigEpoch = initialConfigEpoch
+
+        suspend fun refreshActiveConfig(): ReaderLayoutConfig = stateMutex.withLock {
+            if (externalLayoutConfigEpoch != activeConfigEpoch && latestExternalLayoutConfig != null) {
+                activeConfig = latestExternalLayoutConfig!!
+                activeConfigEpoch = externalLayoutConfigEpoch
+            }
+            activeConfig
+        }
+
+        val fallbackMeta = buildFallbackChapterMeta(
             targetCid = cid,
             fallbackVid = fallbackVid,
             fallbackVolumeTitle = fallbackVolumeTitle,
             fallbackChapterTitle = fallbackChapterTitle,
+        )
+
+        val orderedToc = resolveOrderedToc(
+            fallbackMeta = fallbackMeta,
+            onBeforeRemoteFetch = {
+                stateMutex.withLock {
+                    if (openChapterGeneration == myGeneration && _snapshotFlow.value.currentSlot == null) {
+                        if (externalLayoutConfigEpoch != activeConfigEpoch && latestExternalLayoutConfig != null) {
+                            activeConfig = latestExternalLayoutConfig!!
+                            activeConfigEpoch = externalLayoutConfigEpoch
+                        }
+                        _snapshotFlow.value = ReaderWindowSnapshot(
+                            aid = aid,
+                            orderedToc = listOf(fallbackMeta),
+                            currentTocIndex = 0,
+                            prevSlot = null,
+                            currentSlot = ChapterWindowSlot.Loading(fallbackMeta),
+                            nextSlot = null,
+                            layoutConfig = activeConfig,
+                            activeVirtualPageIndex = 0,
+                            coordinateRevision = _snapshotFlow.value.coordinateRevision + 1L,
+                        )
+                    }
+                }
+            },
         )
         val targetIndex = orderedToc.indexOfFirst { it.cid == cid }.coerceAtLeast(0)
         val currentMeta = orderedToc[targetIndex]
@@ -276,8 +323,14 @@ class ChapterWindowBuffer(
         // single atomic emission without flashing an intermediate Loading skeleton.
         val cachedCurrentAst = stateMutex.withLock { astCache[currentMeta.cid] }
         val preloadedCurrentText = if (cachedCurrentAst == null) {
-            withContext(ioDispatcher) { chapterContentDao.loadChapterTextSafely(currentMeta.cid) }
-                ?.takeIf { it.isNotBlank() }
+            try {
+                withContext(ioDispatcher) { chapterContentDao.loadChapterTextSafely(currentMeta.cid) }
+                    ?.takeIf { it.isNotBlank() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                null
+            }
         } else {
             null
         }
@@ -285,6 +338,11 @@ class ChapterWindowBuffer(
 
         if (needsRemoteFetchForCurrent) {
             stateMutex.withLock {
+                if (openChapterGeneration != myGeneration) return _snapshotFlow.value
+                if (externalLayoutConfigEpoch != activeConfigEpoch && latestExternalLayoutConfig != null) {
+                    activeConfig = latestExternalLayoutConfig!!
+                    activeConfigEpoch = externalLayoutConfigEpoch
+                }
                 val prevSlotInitial = prevMeta?.let { ChapterWindowSlot.Unloaded(it) }
                 val nextSlotInitial = nextMeta?.let { ChapterWindowSlot.Unloaded(it) }
                 val prevCount = prevSlotInitial?.virtualPageCount ?: 0
@@ -295,38 +353,42 @@ class ChapterWindowBuffer(
                     prevSlot = prevSlotInitial,
                     currentSlot = ChapterWindowSlot.Loading(currentMeta),
                     nextSlot = nextSlotInitial,
-                    layoutConfig = layoutConfig,
+                    layoutConfig = activeConfig,
                     activeVirtualPageIndex = prevCount,
                     coordinateRevision = _snapshotFlow.value.coordinateRevision + 1L,
                 )
             }
         }
 
-        val loadedCurrentSlot = loadAndPaginateSlot(
+        var loadedCurrentSlot = loadAndPaginateSlot(
             chapterMeta = currentMeta,
-            config = layoutConfig,
+            config = refreshActiveConfig(),
             preloadedLocalText = preloadedCurrentText,
+            configForPaginationProvider = { refreshActiveConfig() },
         )
-        val initialPageInCurrent = (loadedCurrentSlot as? ChapterWindowSlot.Loaded)
-            ?.layout
-            ?.resolvePageIndexForAnchor(initialAnchor)
-            ?: 0
 
         // If `prevMeta` is already in memory or cached in local SQLite, paginate it right away
         // (zero network wait!) so `prevSlot` starts `Loaded` without a second coordinate shift.
-        val preloadedPrevSlot: ChapterWindowSlot? = if (prevMeta != null) {
+        var preloadedPrevSlot: ChapterWindowSlot? = if (prevMeta != null) {
             val cachedPrevAst = stateMutex.withLock { astCache[prevMeta.cid] }
             val localPrevText = if (cachedPrevAst == null) {
-                withContext(ioDispatcher) { chapterContentDao.loadChapterTextSafely(prevMeta.cid) }
-                    ?.takeIf { it.isNotBlank() }
+                try {
+                    withContext(ioDispatcher) { chapterContentDao.loadChapterTextSafely(prevMeta.cid) }
+                        ?.takeIf { it.isNotBlank() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    null
+                }
             } else {
                 null
             }
             if (cachedPrevAst != null || localPrevText != null) {
                 loadAndPaginateSlot(
                     chapterMeta = prevMeta,
-                    config = layoutConfig,
+                    config = refreshActiveConfig(),
                     preloadedLocalText = localPrevText,
+                    configForPaginationProvider = { refreshActiveConfig() },
                 )
             } else {
                 null
@@ -335,32 +397,77 @@ class ChapterWindowBuffer(
             null
         }
 
-        val postLoadSnapshot = stateMutex.withLock {
-            val prevSlot = preloadedPrevSlot ?: prevMeta?.let { ChapterWindowSlot.Loading(it) }
-            val nextSlot = nextMeta?.let { ChapterWindowSlot.Unloaded(it) }
-            val prevCount = prevSlot?.virtualPageCount ?: 0
-            val nextRevision = _snapshotFlow.value.coordinateRevision + 1L
-            val updated = ReaderWindowSnapshot(
-                aid = aid,
-                orderedToc = orderedToc,
-                currentTocIndex = targetIndex,
-                prevSlot = prevSlot,
-                currentSlot = loadedCurrentSlot,
-                nextSlot = nextSlot,
-                layoutConfig = layoutConfig,
-                activeVirtualPageIndex = prevCount + initialPageInCurrent,
-                coordinateRevision = nextRevision,
-            )
-            _snapshotFlow.value = updated
-            pruneAstCacheLocked(centerTocIndex = targetIndex, orderedToc = orderedToc)
-            updated
+        // If `updateLayoutConfig` delivered a newer viewport/typography config while `currentMeta`
+        // or `prevMeta` was paginating (e.g. immersive bars hiding asynchronously right after mount),
+        // re-paginate purely in memory from the parsed AST so the published layout always matches.
+        var postLoadSnapshot: ReaderWindowSnapshot? = null
+        while (postLoadSnapshot == null) {
+            val configToCatchUp: ReaderLayoutConfig? = stateMutex.withLock {
+                if (openChapterGeneration != myGeneration) {
+                    return _snapshotFlow.value
+                }
+                if (externalLayoutConfigEpoch != activeConfigEpoch && latestExternalLayoutConfig != null) {
+                    activeConfig = latestExternalLayoutConfig!!
+                    activeConfigEpoch = externalLayoutConfigEpoch
+                }
+                val currentSlotNow = loadedCurrentSlot
+                val prevSlotNow = preloadedPrevSlot
+                val currentMismatch = currentSlotNow is ChapterWindowSlot.Loaded &&
+                    currentSlotNow.layout.config != activeConfig
+                val prevMismatch = prevSlotNow is ChapterWindowSlot.Loaded &&
+                    prevSlotNow.layout.config != activeConfig
+                if (currentMismatch || prevMismatch) {
+                    activeConfig
+                } else {
+                    val initialPageInCurrent = (loadedCurrentSlot as? ChapterWindowSlot.Loaded)
+                        ?.layout
+                        ?.resolvePageIndexForAnchor(initialAnchor)
+                        ?: 0
+                    val prevSlot = preloadedPrevSlot ?: prevMeta?.let { ChapterWindowSlot.Loading(it) }
+                    val nextSlot = nextMeta?.let { ChapterWindowSlot.Unloaded(it) }
+                    val prevCount = prevSlot?.virtualPageCount ?: 0
+                    val nextRevision = _snapshotFlow.value.coordinateRevision + 1L
+                    val updated = ReaderWindowSnapshot(
+                        aid = aid,
+                        orderedToc = orderedToc,
+                        currentTocIndex = targetIndex,
+                        prevSlot = prevSlot,
+                        currentSlot = loadedCurrentSlot,
+                        nextSlot = nextSlot,
+                        layoutConfig = activeConfig,
+                        activeVirtualPageIndex = prevCount + initialPageInCurrent,
+                        coordinateRevision = nextRevision,
+                    )
+                    _snapshotFlow.value = updated
+                    pruneAstCacheLocked(centerTocIndex = targetIndex, orderedToc = orderedToc)
+                    postLoadSnapshot = updated
+                    null
+                }
+            }
+            if (configToCatchUp != null) {
+                val curLoaded = loadedCurrentSlot as? ChapterWindowSlot.Loaded
+                if (curLoaded != null && curLoaded.layout.config != configToCatchUp) {
+                    val repaginated = withContext(computeDispatcher) {
+                        paginator.paginate(ast = curLoaded.layout.ast, config = configToCatchUp)
+                    }
+                    loadedCurrentSlot = ChapterWindowSlot.Loaded(currentMeta, repaginated)
+                }
+                val prevLoaded = preloadedPrevSlot as? ChapterWindowSlot.Loaded
+                if (prevMeta != null && prevLoaded != null && prevLoaded.layout.config != configToCatchUp) {
+                    val repaginatedPrev = withContext(computeDispatcher) {
+                        paginator.paginate(ast = prevLoaded.layout.ast, config = configToCatchUp)
+                    }
+                    preloadedPrevSlot = ChapterWindowSlot.Loaded(prevMeta, repaginatedPrev)
+                }
+            }
         }
 
+        val published = postLoadSnapshot
         if (prevMeta != null && preloadedPrevSlot == null) {
-            scheduleNeighborSlotLoad(prevMeta, layoutConfig)
+            scheduleNeighborSlotLoad(prevMeta, activeConfig)
         }
-        if (nextMeta != null && postLoadSnapshot.currentChapterProgressRatio >= PREFETCH_THRESHOLD_RATIO) {
-            scheduleNeighborSlotLoad(nextMeta, layoutConfig)
+        if (nextMeta != null && published.currentChapterProgressRatio >= PREFETCH_THRESHOLD_RATIO) {
+            scheduleNeighborSlotLoad(nextMeta, activeConfig)
         }
 
         return _snapshotFlow.value
@@ -488,29 +595,61 @@ class ChapterWindowBuffer(
         }
 
         synchronousCurrentLoadNeeded?.let { (chapterMeta, config, landOnLastPage) ->
-            val loaded = loadAndPaginateSlot(chapterMeta, config)
-            stateMutex.withLock {
-                val curSnap = _snapshotFlow.value
-                if (curSnap.currentSlot?.chapter?.cid == chapterMeta.cid) {
-                    val targetLocalPage = if (landOnLastPage && loaded is ChapterWindowSlot.Loaded) {
-                        (loaded.layout.pages.size - 1).coerceAtLeast(0)
+            var loaded = loadAndPaginateSlot(
+                chapterMeta = chapterMeta,
+                config = config,
+                configForPaginationProvider = {
+                    stateMutex.withLock { latestExternalLayoutConfig ?: _snapshotFlow.value.layoutConfig ?: config }
+                },
+            )
+            var published = false
+            while (!published) {
+                val catchUpConfig: ReaderLayoutConfig? = stateMutex.withLock {
+                    val curSnap = _snapshotFlow.value
+                    if (curSnap.currentSlot?.chapter?.cid != chapterMeta.cid) {
+                        published = true
+                        null
                     } else {
-                        0
+                        val latestCfg = latestExternalLayoutConfig ?: curSnap.layoutConfig ?: config
+                        val loadedNow = loaded
+                        if (loadedNow is ChapterWindowSlot.Loaded &&
+                            loadedNow.layout.config != latestCfg
+                        ) {
+                            latestCfg
+                        } else {
+                            val targetLocalPage = if (landOnLastPage && loadedNow is ChapterWindowSlot.Loaded) {
+                                (loadedNow.layout.pages.size - 1).coerceAtLeast(0)
+                            } else {
+                                0
+                            }
+                            val updated = curSnap.copy(
+                                currentSlot = loaded,
+                                layoutConfig = latestCfg,
+                                activeVirtualPageIndex = curSnap.prevPageCount + targetLocalPage,
+                                coordinateRevision = curSnap.coordinateRevision + 1L,
+                            )
+                            _snapshotFlow.value = updated
+                            val nextSlot = updated.nextSlot
+                            if (nextSlot is ChapterWindowSlot.Unloaded &&
+                                updated.currentChapterProgressRatio >= PREFETCH_THRESHOLD_RATIO
+                            ) {
+                                _snapshotFlow.value = updated.copy(
+                                    nextSlot = ChapterWindowSlot.Loading(nextSlot.chapter),
+                                )
+                                scheduleNeighborSlotLoad(nextSlot.chapter, latestCfg)
+                            }
+                            published = true
+                            null
+                        }
                     }
-                    val updated = curSnap.copy(
-                        currentSlot = loaded,
-                        activeVirtualPageIndex = curSnap.prevPageCount + targetLocalPage,
-                        coordinateRevision = curSnap.coordinateRevision + 1L,
-                    )
-                    _snapshotFlow.value = updated
-                    val nextSlot = updated.nextSlot
-                    if (nextSlot is ChapterWindowSlot.Unloaded &&
-                        updated.currentChapterProgressRatio >= PREFETCH_THRESHOLD_RATIO
-                    ) {
-                        _snapshotFlow.value = updated.copy(
-                            nextSlot = ChapterWindowSlot.Loading(nextSlot.chapter),
-                        )
-                        scheduleNeighborSlotLoad(nextSlot.chapter, config)
+                }
+                if (catchUpConfig != null) {
+                    val loadedCast = loaded as? ChapterWindowSlot.Loaded
+                    if (loadedCast != null) {
+                        val repaginated = withContext(computeDispatcher) {
+                            paginator.paginate(loadedCast.layout.ast, catchUpConfig)
+                        }
+                        loaded = ChapterWindowSlot.Loaded(chapterMeta, repaginated)
                     }
                 }
             }
@@ -566,26 +705,44 @@ class ChapterWindowBuffer(
         newConfig: ReaderLayoutConfig,
         lockedAnchorOverride: ReadingAnchor? = null,
     ): ReaderWindowSnapshot {
-        val (prevAst, currentAst, nextAst, anchorToPreserve, snapBefore) = stateMutex.withLock {
+        val lockedResult: Pair<Pair<ReflowInputs, Long>?, ReaderWindowSnapshot?> = stateMutex.withLock {
+            if (latestExternalLayoutConfig != newConfig) {
+                latestExternalLayoutConfig = newConfig
+                externalLayoutConfigEpoch += 1L
+            }
+            val epoch = externalLayoutConfigEpoch
             val snap = _snapshotFlow.value
+            val hasAnyLoadedSlot = snap.prevSlot is ChapterWindowSlot.Loaded ||
+                snap.currentSlot is ChapterWindowSlot.Loaded ||
+                snap.nextSlot is ChapterWindowSlot.Loaded
+            if (snap.currentSlot == null || !hasAnyLoadedSlot) {
+                if (snap.layoutConfig != newConfig) {
+                    _snapshotFlow.value = snap.copy(layoutConfig = newConfig)
+                }
+                return@withLock null to _snapshotFlow.value
+            }
+            val alreadyAlignedWithConfig =
+                snap.layoutConfig == newConfig &&
+                    (snap.prevSlot !is ChapterWindowSlot.Loaded || snap.prevSlot.layout.config == newConfig) &&
+                    (snap.currentSlot !is ChapterWindowSlot.Loaded || snap.currentSlot.layout.config == newConfig) &&
+                    (snap.nextSlot !is ChapterWindowSlot.Loaded || snap.nextSlot.layout.config == newConfig)
+            if (alreadyAlignedWithConfig) {
+                return@withLock null to snap
+            }
             val anchor = lockedAnchorOverride
                 ?: snap.activeReaderPage?.startAnchor
                 ?: ReadingAnchor()
             val pAst = (snap.prevSlot as? ChapterWindowSlot.Loaded)?.layout?.ast
                 ?: snap.prevSlot?.chapter?.cid?.let { astCache[it] }
             val cAst = (snap.currentSlot as? ChapterWindowSlot.Loaded)?.layout?.ast
-                ?: snap.currentSlot?.chapter?.cid?.let { astCache[it] }
+                ?: astCache[snap.currentSlot.chapter.cid]
             val nAst = (snap.nextSlot as? ChapterWindowSlot.Loaded)?.layout?.ast
                 ?: snap.nextSlot?.chapter?.cid?.let { astCache[it] }
-            ReflowInputs(pAst, cAst, nAst, anchor, snap)
+            (ReflowInputs(pAst, cAst, nAst, anchor, snap) to epoch) to null
         }
-
-        if (snapBefore.currentSlot == null) {
-            stateMutex.withLock {
-                _snapshotFlow.value = _snapshotFlow.value.copy(layoutConfig = newConfig)
-            }
-            return _snapshotFlow.value
-        }
+        lockedResult.second?.let { return it }
+        val (reflowInputs, capturedEpoch) = lockedResult.first!!
+        val (prevAst, currentAst, nextAst, anchorToPreserve, snapBefore) = reflowInputs
 
         val repaginatedPrev = prevAst?.let {
             withContext(computeDispatcher) { paginator.paginate(it, newConfig) }
@@ -599,6 +756,12 @@ class ChapterWindowBuffer(
 
         return stateMutex.withLock {
             val latest = _snapshotFlow.value
+            if (externalLayoutConfigEpoch != capturedEpoch) {
+                return@withLock latest
+            }
+            if (latest.currentSlot?.chapter?.cid != snapBefore.currentSlot?.chapter?.cid) {
+                return@withLock latest
+            }
             val updatedPrev = when (val p = latest.prevSlot) {
                 is ChapterWindowSlot.Loaded -> if (repaginatedPrev != null && repaginatedPrev.ast.cid == p.chapter.cid) {
                     ChapterWindowSlot.Loaded(p.chapter, repaginatedPrev)
@@ -723,15 +886,47 @@ class ChapterWindowBuffer(
         }
 
         if (isCurrent) {
-            val reloaded = loadAndPaginateSlot(targetMeta, config)
-            stateMutex.withLock {
-                val latest = _snapshotFlow.value
-                if (latest.currentSlot?.chapter?.cid == cid) {
-                    _snapshotFlow.value = latest.copy(
-                        currentSlot = reloaded,
-                        activeVirtualPageIndex = latest.prevPageCount,
-                        coordinateRevision = latest.coordinateRevision + 1L,
-                    )
+            var reloaded = loadAndPaginateSlot(
+                chapterMeta = targetMeta,
+                config = config,
+                configForPaginationProvider = {
+                    stateMutex.withLock { latestExternalLayoutConfig ?: _snapshotFlow.value.layoutConfig ?: config }
+                },
+            )
+            var published = false
+            while (!published) {
+                val catchUpConfig: ReaderLayoutConfig? = stateMutex.withLock {
+                    val latest = _snapshotFlow.value
+                    if (latest.currentSlot?.chapter?.cid != cid) {
+                        published = true
+                        null
+                    } else {
+                        val latestCfg = latestExternalLayoutConfig ?: latest.layoutConfig ?: config
+                        val reloadedNow = reloaded
+                        if (reloadedNow is ChapterWindowSlot.Loaded &&
+                            reloadedNow.layout.config != latestCfg
+                        ) {
+                            latestCfg
+                        } else {
+                            _snapshotFlow.value = latest.copy(
+                                currentSlot = reloaded,
+                                layoutConfig = latestCfg,
+                                activeVirtualPageIndex = latest.prevPageCount,
+                                coordinateRevision = latest.coordinateRevision + 1L,
+                            )
+                            published = true
+                            null
+                        }
+                    }
+                }
+                if (catchUpConfig != null) {
+                    val loadedCast = reloaded as? ChapterWindowSlot.Loaded
+                    if (loadedCast != null) {
+                        val repaginated = withContext(computeDispatcher) {
+                            paginator.paginate(loadedCast.layout.ast, catchUpConfig)
+                        }
+                        reloaded = ChapterWindowSlot.Loaded(targetMeta, repaginated)
+                    }
                 }
             }
         } else {
@@ -754,40 +949,64 @@ class ChapterWindowBuffer(
         }
 
         val job = scope.launch {
-            val loadedSlot = loadAndPaginateSlot(chapterMeta, config)
-            stateMutex.withLock {
-                val latest = _snapshotFlow.value
-                val latestConfig = latest.layoutConfig ?: config
-                val finalSlot = if (loadedSlot is ChapterWindowSlot.Loaded && latestConfig != config) {
-                    val repaginated = withContext(computeDispatcher) {
-                        paginator.paginate(loadedSlot.layout.ast, latestConfig)
+            var finalSlot = loadAndPaginateSlot(
+                chapterMeta = chapterMeta,
+                config = config,
+                configForPaginationProvider = {
+                    stateMutex.withLock { latestExternalLayoutConfig ?: _snapshotFlow.value.layoutConfig ?: config }
+                },
+            )
+            var published = false
+            while (!published) {
+                val catchUpConfig: ReaderLayoutConfig? = stateMutex.withLock {
+                    val latest = _snapshotFlow.value
+                    val isStillNeighbor = latest.prevSlot?.chapter?.cid == cid || latest.nextSlot?.chapter?.cid == cid
+                    if (!isStillNeighbor) {
+                        published = true
+                        null
+                    } else {
+                        val latestConfig = latestExternalLayoutConfig ?: latest.layoutConfig ?: config
+                        val finalSlotNow = finalSlot
+                        if (finalSlotNow is ChapterWindowSlot.Loaded &&
+                            finalSlotNow.layout.config != latestConfig
+                        ) {
+                            latestConfig
+                        } else {
+                            when {
+                                latest.prevSlot?.chapter?.cid == cid -> {
+                                    val oldPrevPages = latest.prevPageCount
+                                    val newPrevPages = finalSlot.virtualPageCount
+                                    val deltaPrev = newPrevPages - oldPrevPages
+                                    _snapshotFlow.value = latest.copy(
+                                        prevSlot = finalSlot,
+                                        activeVirtualPageIndex = (latest.activeVirtualPageIndex + deltaPrev)
+                                            .coerceAtLeast(0),
+                                        coordinateRevision = if (deltaPrev != 0) {
+                                            latest.coordinateRevision + 1L
+                                        } else {
+                                            latest.coordinateRevision
+                                        },
+                                    )
+                                }
+
+                                latest.nextSlot?.chapter?.cid == cid -> {
+                                    _snapshotFlow.value = latest.copy(
+                                        nextSlot = finalSlot,
+                                    )
+                                }
+                            }
+                            published = true
+                            null
+                        }
                     }
-                    ChapterWindowSlot.Loaded(chapterMeta, repaginated)
-                } else {
-                    loadedSlot
                 }
-
-                when {
-                    latest.prevSlot?.chapter?.cid == cid -> {
-                        val oldPrevPages = latest.prevPageCount
-                        val newPrevPages = finalSlot.virtualPageCount
-                        val deltaPrev = newPrevPages - oldPrevPages
-                        _snapshotFlow.value = latest.copy(
-                            prevSlot = finalSlot,
-                            activeVirtualPageIndex = (latest.activeVirtualPageIndex + deltaPrev)
-                                .coerceAtLeast(0),
-                            coordinateRevision = if (deltaPrev != 0) {
-                                latest.coordinateRevision + 1L
-                            } else {
-                                latest.coordinateRevision
-                            },
-                        )
-                    }
-
-                    latest.nextSlot?.chapter?.cid == cid -> {
-                        _snapshotFlow.value = latest.copy(
-                            nextSlot = finalSlot,
-                        )
+                if (catchUpConfig != null) {
+                    val loadedCast = finalSlot as? ChapterWindowSlot.Loaded
+                    if (loadedCast != null) {
+                        val repaginated = withContext(computeDispatcher) {
+                            paginator.paginate(loadedCast.layout.ast, catchUpConfig)
+                        }
+                        finalSlot = ChapterWindowSlot.Loaded(chapterMeta, repaginated)
                     }
                 }
             }
@@ -799,6 +1018,7 @@ class ChapterWindowBuffer(
         chapterMeta: OrderedChapterWithVolume,
         config: ReaderLayoutConfig,
         preloadedLocalText: String? = null,
+        configForPaginationProvider: (suspend () -> ReaderLayoutConfig)? = null,
     ): ChapterWindowSlot {
         return try {
             val cachedAst = stateMutex.withLock { astCache[chapterMeta.cid] }
@@ -820,8 +1040,9 @@ class ChapterWindowBuffer(
                 }
             }
 
+            val paginationConfig = configForPaginationProvider?.invoke() ?: config
             val paginatedLayout = withContext(computeDispatcher) {
-                paginator.paginate(ast = ast, config = config)
+                paginator.paginate(ast = ast, config = paginationConfig)
             }
             ChapterWindowSlot.Loaded(
                 chapter = chapterMeta,
@@ -988,44 +1209,64 @@ class ChapterWindowBuffer(
         }
     }
 
-    private suspend fun resolveOrderedToc(
+    private fun buildFallbackChapterMeta(
         targetCid: Int,
         fallbackVid: Int,
         fallbackVolumeTitle: String,
         fallbackChapterTitle: String,
-    ): List<OrderedChapterWithVolume> = withContext(ioDispatcher) {
-        var toc = tocDao.getOrderedChaptersWithVolume(aid)
+    ): OrderedChapterWithVolume {
+        val cleanChapterTitle = fallbackChapterTitle.ifBlank { "章节 #$targetCid" }
+        return OrderedChapterWithVolume(
+            aid = aid,
+            vid = fallbackVid,
+            volumeOrder = 0,
+            volumeTitle = fallbackVolumeTitle,
+            cid = targetCid,
+            chapterOrder = 0,
+            chapterTitle = cleanChapterTitle,
+            isIllustrationChapter = ChapterEntity.isIllustrationChapterTitle(cleanChapterTitle),
+        )
+    }
+
+    private suspend fun resolveOrderedToc(
+        fallbackMeta: OrderedChapterWithVolume,
+        onBeforeRemoteFetch: (suspend () -> Unit)? = null,
+    ): List<OrderedChapterWithVolume> {
+        var toc = try {
+            withContext(ioDispatcher) { tocDao.getOrderedChaptersWithVolume(aid) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            emptyList()
+        }
         if (toc.isEmpty() && novelTocSyncRepository != null) {
-            val startedAtMs = wallClockMs()
-            val remoteToc = catalogGateway.fetchNovelVolumeToc(aid, appLanguageProvider())
-            if (remoteToc is WenkuApiResult.Success && remoteToc.data.isNotEmpty()) {
-                novelTocSyncRepository.syncNovelIndexAtomically(
-                    aid = aid,
-                    language = appLanguageProvider(),
-                    requestStartedAtMs = startedAtMs,
-                    parsedVolumes = remoteToc.data,
-                )
-                toc = tocDao.getOrderedChaptersWithVolume(aid)
+            onBeforeRemoteFetch?.invoke()
+            try {
+                withContext(ioDispatcher) {
+                    val startedAtMs = wallClockMs()
+                    val remoteToc = catalogGateway.fetchNovelVolumeToc(aid, appLanguageProvider())
+                    if (remoteToc is WenkuApiResult.Success && remoteToc.data.isNotEmpty()) {
+                        novelTocSyncRepository.syncNovelIndexAtomically(
+                            aid = aid,
+                            language = appLanguageProvider(),
+                            requestStartedAtMs = startedAtMs,
+                            parsedVolumes = remoteToc.data,
+                        )
+                        toc = tocDao.getOrderedChaptersWithVolume(aid)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                // Fall back to the single-chapter metadata stub so the reader still opens cleanly.
             }
         }
 
         if (toc.isNotEmpty()) {
-            return@withContext toc
+            return toc
         }
 
-        val cleanChapterTitle = fallbackChapterTitle.ifBlank { "章节 #$targetCid" }
-        listOf(
-            OrderedChapterWithVolume(
-                aid = aid,
-                vid = fallbackVid,
-                volumeOrder = 0,
-                volumeTitle = fallbackVolumeTitle,
-                cid = targetCid,
-                chapterOrder = 0,
-                chapterTitle = cleanChapterTitle,
-                isIllustrationChapter = ChapterEntity.isIllustrationChapterTitle(cleanChapterTitle),
-            ),
-        )
+        return listOf(fallbackMeta)
     }
 
     private fun pruneAstCacheLocked(
