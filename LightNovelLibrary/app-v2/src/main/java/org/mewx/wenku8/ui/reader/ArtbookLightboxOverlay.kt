@@ -20,8 +20,12 @@ import android.provider.MediaStore
 import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
@@ -93,6 +97,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -100,19 +105,25 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect as ComposeRect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -128,7 +139,9 @@ import androidx.core.content.FileProvider
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -150,6 +163,8 @@ import org.mewx.wenku8.data.remote.transport.MirrorAttemptTrace
 import org.mewx.wenku8.ui.components.TooltipIconButton
 import org.mewx.wenku8.ui.components.horizontalScrollFadeEdge
 import org.mewx.wenku8.ui.theme.LocalEinkMode
+import org.mewx.wenku8.ui.theme.WENKU8_SHARED_SPRING_DAMPING
+import org.mewx.wenku8.ui.theme.WENKU8_SHARED_SPRING_STIFFNESS
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -166,10 +181,12 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sign
 
 /** Semantic UI test tags for Robolectric & instrumented Compose tests on [ArtbookLightboxOverlay]. */
 object ArtbookTestTags {
     const val OVERLAY = "artbook_lightbox_overlay"
+    const val HERO_FLIGHT_CANVAS = "artbook_hero_flight_canvas"
     const val PAGER = "artbook_lightbox_pager"
     const val CANVAS_PREFIX = "artbook_canvas_"
     const val TOP_BAR = "artbook_top_bar"
@@ -1057,6 +1074,44 @@ object ArtbookImageFileResolver {
  *   (automatically stitching 2-page spreads or applying rotation when needed!).
  * - **Vertical drag-to-dismiss** when unzoomed (`zoomScale <= 1.02f`).
  */
+private enum class ArtbookOverlayTransitionPhase {
+    ENTERING,
+    OPEN,
+    DISMISSING,
+}
+
+private enum class ArtbookDismissTransitionMode {
+    NONE,
+    REVERSE_ENTER,
+    HERO_RETURN,
+    FALLBACK_FADE,
+}
+
+private data class ActiveArtbookViewportSnapshot(
+    val entryIndex: Int,
+    val previewBitmap: Bitmap?,
+    val intrinsicWidth: Int,
+    val intrinsicHeight: Int,
+    val zoomScale: Float,
+    val panOffset: Offset,
+)
+
+private data class ArtbookExitHeroFlightSpec(
+    val bitmap: Bitmap,
+    val startRect: ComposeRect,
+    val returnAnchor: ArtbookSourceAnchor,
+    val startBackdropAlpha: Float,
+    val startChromeAlpha: Float,
+)
+
+private data class ArtbookExitFallbackSpec(
+    val startBackdropAlpha: Float,
+    val startChromeAlpha: Float,
+    val startDragScale: Float,
+    val startVerticalOffsetPx: Float,
+    val dragContinuationPx: Float,
+)
+
 @OptIn(
     ExperimentalMaterial3Api::class,
     ExperimentalMaterial3ExpressiveApi::class,
@@ -1079,6 +1134,10 @@ fun ArtbookLightboxOverlay(
     assetSearchRoots: List<File>? = null,
     imageFileResolver: (suspend (String) -> File?)? = null,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    sourceAnchor: ArtbookSourceAnchor? = null,
+    returnAnchorProvider: ((imageIndex: Int, imageUrl: String) -> ArtbookSourceAnchor?)? = null,
+    onActiveHiddenImageChanged: ((imageIndex: Int?, imageUrl: String?) -> Unit)? = null,
+    skipEnterExitAnimation: Boolean = false,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1089,6 +1148,9 @@ fun ArtbookLightboxOverlay(
     val isEinkMode = LocalEinkMode.current
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val latestReturnAnchorProvider by rememberUpdatedState(returnAnchorProvider)
+    val latestOnActiveHiddenImageChanged by rememberUpdatedState(onActiveHiddenImageChanged)
     val effectiveAssetRoots = remember(context, assetSearchRoots) {
         assetSearchRoots ?: (context.applicationContext as? Wenku8V2Application)
             ?.appContainer
@@ -1227,10 +1289,47 @@ fun ArtbookLightboxOverlay(
     }
 
     var currentPageZoom by remember { mutableFloatStateOf(1f) }
-    var verticalDismissOffsetPx by remember { mutableFloatStateOf(0f) }
+    val verticalDismissOffset = remember { Animatable(0f) }
+    var isVerticalDragActive by remember { mutableStateOf(false) }
+    var verticalReboundJob by remember { mutableStateOf<Job?>(null) }
     val dismissThresholdPx = with(density) { 128.dp.toPx() }
 
-    BackHandler(onBack = onDismiss)
+    val disableMotion = isEinkMode || skipEnterExitAnimation
+    val initialClampedIndex = initialImageIndex.coerceIn(0, imageUrls.lastIndex)
+    val initialImageUrl = imageUrls[initialClampedIndex]
+    val initialCachedBitmap = remember(context, initialImageUrl, sourceAnchor) {
+        resolveMemoryCachedArtbookBitmap(
+            context = context,
+            imageUrl = initialImageUrl,
+            coverAid = sourceAnchor?.coverAid,
+            anchorBitmap = sourceAnchor?.cachedBitmap,
+        )
+    }
+    val canRunEnterHero = !disableMotion &&
+        sourceAnchor != null &&
+        sourceAnchor.hasValidGeometry &&
+        initialCachedBitmap != null
+
+    var transitionPhase by remember {
+        mutableStateOf(
+            if (disableMotion) {
+                ArtbookOverlayTransitionPhase.OPEN
+            } else {
+                ArtbookOverlayTransitionPhase.ENTERING
+            },
+        )
+    }
+    var dismissMode by remember { mutableStateOf(ArtbookDismissTransitionMode.NONE) }
+    val openProgress = remember { Animatable(if (disableMotion) 1f else 0f) }
+    val exitProgress = remember { Animatable(0f) }
+    var exitHeroSpec by remember { mutableStateOf<ArtbookExitHeroFlightSpec?>(null) }
+    var exitFallbackSpec by remember { mutableStateOf<ArtbookExitFallbackSpec?>(null) }
+    var hasInvokedDismiss by remember { mutableStateOf(false) }
+    var enterAnimationJob by remember { mutableStateOf<Job?>(null) }
+
+    var overlayTopLeftInWindow by remember { mutableStateOf(Offset.Zero) }
+    val overlayViewportSizeRef = remember { floatArrayOf(1f, 1f) }
+    val activeViewportSnapshotRef = remember { arrayOfNulls<ActiveArtbookViewportSnapshot>(1) }
 
     val spatialRotationSpec = if (isEinkMode) {
         snap<Float>()
@@ -1243,9 +1342,6 @@ fun ArtbookLightboxOverlay(
         label = "artbookRotationDeg",
     )
 
-    val dismissProgress = (abs(verticalDismissOffsetPx) / (dismissThresholdPx * 2.2f)).coerceIn(0f, 0.65f)
-    val backdropAlpha = if (isEinkMode) 1f else (1.0f - dismissProgress).coerceIn(0.32f, 1.0f)
-
     val currentEntry = entries.getOrNull(pagerState.currentPage) ?: entries.first()
     val pageIndicatorLabel = when (currentEntry) {
         is ArtbookEntry.Single -> "${currentEntry.primaryImageIndex + 1} / ${imageUrls.size}"
@@ -1256,47 +1352,442 @@ fun ArtbookLightboxOverlay(
         }
     }
 
-    Box(
+    fun finishDismissOnce() {
+        if (!hasInvokedDismiss) {
+            hasInvokedDismiss = true
+            latestOnActiveHiddenImageChanged?.invoke(null, null)
+            latestOnDismiss()
+        }
+    }
+
+    fun computeOpenDragDismissFraction(): Float {
+        return (abs(verticalDismissOffset.value) / (dismissThresholdPx * 2.2f)).coerceIn(0f, 0.65f)
+    }
+
+    fun computeCurrentBackdropAlpha(): Float {
+        if (isEinkMode) return 1f
+        return when (transitionPhase) {
+            ArtbookOverlayTransitionPhase.ENTERING -> openProgress.value.coerceIn(0f, 1f)
+            ArtbookOverlayTransitionPhase.OPEN -> (1.0f - computeOpenDragDismissFraction()).coerceIn(0.32f, 1.0f)
+            ArtbookOverlayTransitionPhase.DISMISSING -> when (dismissMode) {
+                ArtbookDismissTransitionMode.REVERSE_ENTER -> openProgress.value.coerceIn(0f, 1f)
+                ArtbookDismissTransitionMode.HERO_RETURN -> {
+                    val startAlpha = exitHeroSpec?.startBackdropAlpha ?: 1f
+                    (startAlpha * (1f - exitProgress.value.coerceIn(0f, 1f))).coerceIn(0f, 1f)
+                }
+                ArtbookDismissTransitionMode.FALLBACK_FADE -> {
+                    val startAlpha = exitFallbackSpec?.startBackdropAlpha ?: 1f
+                    (startAlpha * (1f - exitProgress.value.coerceIn(0f, 1f))).coerceIn(0f, 1f)
+                }
+                ArtbookDismissTransitionMode.NONE -> 0f
+            }
+        }
+    }
+
+    fun computeCurrentChromeAlpha(): Float {
+        if (isEinkMode) return 1f
+        return when (transitionPhase) {
+            ArtbookOverlayTransitionPhase.ENTERING -> {
+                if (canRunEnterHero) {
+                    ((openProgress.value - 0.30f) / 0.70f).coerceIn(0f, 1f)
+                } else {
+                    openProgress.value.coerceIn(0f, 1f)
+                }
+            }
+            ArtbookOverlayTransitionPhase.OPEN -> {
+                (1f - computeOpenDragDismissFraction() * 2.2f).coerceIn(0f, 1f)
+            }
+            ArtbookOverlayTransitionPhase.DISMISSING -> when (dismissMode) {
+                ArtbookDismissTransitionMode.REVERSE_ENTER -> {
+                    if (canRunEnterHero) {
+                        ((openProgress.value - 0.30f) / 0.70f).coerceIn(0f, 1f)
+                    } else {
+                        openProgress.value.coerceIn(0f, 1f)
+                    }
+                }
+                ArtbookDismissTransitionMode.HERO_RETURN -> {
+                    val startAlpha = exitHeroSpec?.startChromeAlpha ?: 1f
+                    (startAlpha * (1f - exitProgress.value * 3f)).coerceIn(0f, 1f)
+                }
+                ArtbookDismissTransitionMode.FALLBACK_FADE -> {
+                    val startAlpha = exitFallbackSpec?.startChromeAlpha ?: 1f
+                    (startAlpha * (1f - exitProgress.value * 2.5f)).coerceIn(0f, 1f)
+                }
+                ArtbookDismissTransitionMode.NONE -> 0f
+            }
+        }
+    }
+
+    fun requestDismiss(fromVerticalDrag: Boolean = false) {
+        if (transitionPhase == ArtbookOverlayTransitionPhase.DISMISSING || hasInvokedDismiss) return
+        verticalReboundJob?.cancel()
+        verticalReboundJob = null
+        isVerticalDragActive = false
+
+        if (disableMotion) {
+            transitionPhase = ArtbookOverlayTransitionPhase.DISMISSING
+            dismissMode = ArtbookDismissTransitionMode.NONE
+            finishDismissOnce()
+            return
+        }
+
+        if (transitionPhase == ArtbookOverlayTransitionPhase.ENTERING) {
+            enterAnimationJob?.cancel()
+            enterAnimationJob = null
+            transitionPhase = ArtbookOverlayTransitionPhase.DISMISSING
+            dismissMode = ArtbookDismissTransitionMode.REVERSE_ENTER
+            coroutineScope.launch {
+                val reverseSpec = if (canRunEnterHero) {
+                    spring<Float>(
+                        dampingRatio = 0.90f,
+                        stiffness = 440f,
+                        visibilityThreshold = 0.001f,
+                    )
+                } else {
+                    tween(durationMillis = 170, easing = FastOutSlowInEasing)
+                }
+                openProgress.animateTo(0f, animationSpec = reverseSpec)
+                finishDismissOnce()
+            }
+            return
+        }
+
+        val viewportW = overlayViewportSizeRef[0].coerceAtLeast(1f)
+        val viewportH = overlayViewportSizeRef[1].coerceAtLeast(1f)
+        val normalizedQuarter = ((rotationQuarterTurns % 4) + 4) % 4
+        val dragOffsetPx = verticalDismissOffset.value
+        val dragFraction = computeOpenDragDismissFraction()
+        val dragScale = 1f - (dragFraction * 0.12f)
+        val startBackdropAlpha = computeCurrentBackdropAlpha()
+        val startChromeAlpha = computeCurrentChromeAlpha()
+
+        val activeSnapshot = activeViewportSnapshotRef[0]?.takeIf { it.entryIndex == pagerState.currentPage }
+        val candidateReturnAnchor = if (currentEntry is ArtbookEntry.Single && normalizedQuarter == 0) {
+            val resolved = latestReturnAnchorProvider?.invoke(
+                currentEntry.primaryImageIndex,
+                currentEntry.imageUrl,
+            ) ?: sourceAnchor?.takeIf {
+                it.imageIndex == currentEntry.primaryImageIndex &&
+                    (it.imageUrl.isBlank() || it.imageUrl == currentEntry.imageUrl)
+            }
+            resolved?.takeIf {
+                ArtbookHeroTransitionMath.isAnchorVisibleInOverlay(
+                    anchor = it,
+                    overlayTopLeftInWindow = overlayTopLeftInWindow,
+                    viewportWidthPx = viewportW,
+                    viewportHeightPx = viewportH,
+                )
+            }
+        } else {
+            null
+        }
+
+        val exitBitmap = if (candidateReturnAnchor != null && currentEntry is ArtbookEntry.Single) {
+            activeSnapshot?.previewBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+                ?: resolveMemoryCachedArtbookBitmap(
+                    context = context,
+                    imageUrl = currentEntry.imageUrl,
+                    coverAid = candidateReturnAnchor.coverAid,
+                    anchorBitmap = candidateReturnAnchor.cachedBitmap,
+                )
+        } else {
+            null
+        }
+
+        if (candidateReturnAnchor != null && exitBitmap != null) {
+            val imgW = activeSnapshot?.intrinsicWidth?.takeIf { it > 0 }?.toFloat()
+                ?: exitBitmap.width.toFloat()
+            val imgH = activeSnapshot?.intrinsicHeight?.takeIf { it > 0 }?.toFloat()
+                ?: exitBitmap.height.toFloat()
+            val fittedRect = ArtbookHeroTransitionMath.computeTargetFittedRect(
+                viewportWidthPx = viewportW,
+                viewportHeightPx = viewportH,
+                imageWidthPx = imgW,
+                imageHeightPx = imgH,
+            )
+            val startRect = ArtbookHeroTransitionMath.computeDisplayedImageRect(
+                fittedRect = fittedRect,
+                viewportWidthPx = viewportW,
+                viewportHeightPx = viewportH,
+                zoomScale = activeSnapshot?.zoomScale ?: 1f,
+                panOffset = activeSnapshot?.panOffset ?: Offset.Zero,
+                verticalDragOffsetPx = dragOffsetPx,
+                dragScale = dragScale,
+            )
+            exitHeroSpec = ArtbookExitHeroFlightSpec(
+                bitmap = exitBitmap,
+                startRect = startRect,
+                returnAnchor = candidateReturnAnchor,
+                startBackdropAlpha = startBackdropAlpha,
+                startChromeAlpha = startChromeAlpha,
+            )
+            exitFallbackSpec = null
+            dismissMode = ArtbookDismissTransitionMode.HERO_RETURN
+            transitionPhase = ArtbookOverlayTransitionPhase.DISMISSING
+            coroutineScope.launch {
+                exitProgress.snapTo(0f)
+                exitProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = 0.90f,
+                        stiffness = 440f,
+                        visibilityThreshold = 0.001f,
+                    ),
+                )
+                finishDismissOnce()
+            }
+        } else {
+            val continuationPx = if (fromVerticalDrag && dragOffsetPx != 0f) {
+                sign(dragOffsetPx) * with(density) { 48.dp.toPx() }
+            } else {
+                0f
+            }
+            exitHeroSpec = null
+            exitFallbackSpec = ArtbookExitFallbackSpec(
+                startBackdropAlpha = startBackdropAlpha,
+                startChromeAlpha = startChromeAlpha,
+                startDragScale = dragScale,
+                startVerticalOffsetPx = dragOffsetPx,
+                dragContinuationPx = continuationPx,
+            )
+            dismissMode = ArtbookDismissTransitionMode.FALLBACK_FADE
+            transitionPhase = ArtbookOverlayTransitionPhase.DISMISSING
+            coroutineScope.launch {
+                exitProgress.snapTo(0f)
+                exitProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+                )
+                finishDismissOnce()
+            }
+        }
+    }
+
+    LaunchedEffect(disableMotion) {
+        if (disableMotion) {
+            openProgress.snapTo(1f)
+            if (transitionPhase == ArtbookOverlayTransitionPhase.ENTERING) {
+                transitionPhase = ArtbookOverlayTransitionPhase.OPEN
+            }
+        } else if (transitionPhase == ArtbookOverlayTransitionPhase.ENTERING) {
+            val job = launch {
+                val enterSpec = if (canRunEnterHero) {
+                    spring<Float>(
+                        dampingRatio = WENKU8_SHARED_SPRING_DAMPING,
+                        stiffness = WENKU8_SHARED_SPRING_STIFFNESS,
+                        visibilityThreshold = 0.001f,
+                    )
+                } else {
+                    tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                }
+                openProgress.animateTo(1f, animationSpec = enterSpec)
+                if (transitionPhase == ArtbookOverlayTransitionPhase.ENTERING) {
+                    transitionPhase = ArtbookOverlayTransitionPhase.OPEN
+                }
+            }
+            enterAnimationJob = job
+            job.join()
+        }
+    }
+
+    val normalizedQuarterForHidden = ((rotationQuarterTurns % 4) + 4) % 4
+    LaunchedEffect(
+        transitionPhase,
+        dismissMode,
+        exitHeroSpec,
+        canRunEnterHero,
+        sourceAnchor,
+        currentEntry,
+        normalizedQuarterForHidden,
+        disableMotion,
+    ) {
+        if (disableMotion) {
+            latestOnActiveHiddenImageChanged?.invoke(null, null)
+            return@LaunchedEffect
+        }
+        when (transitionPhase) {
+            ArtbookOverlayTransitionPhase.ENTERING -> {
+                if (canRunEnterHero) {
+                    latestOnActiveHiddenImageChanged?.invoke(sourceAnchor.imageIndex, sourceAnchor.imageUrl)
+                } else {
+                    latestOnActiveHiddenImageChanged?.invoke(null, null)
+                }
+            }
+            ArtbookOverlayTransitionPhase.OPEN -> {
+                if (currentEntry is ArtbookEntry.Single && normalizedQuarterForHidden == 0) {
+                    latestOnActiveHiddenImageChanged?.invoke(currentEntry.primaryImageIndex, currentEntry.imageUrl)
+                } else {
+                    latestOnActiveHiddenImageChanged?.invoke(null, null)
+                }
+            }
+            ArtbookOverlayTransitionPhase.DISMISSING -> {
+                when (dismissMode) {
+                    ArtbookDismissTransitionMode.REVERSE_ENTER -> {
+                        if (canRunEnterHero) {
+                            latestOnActiveHiddenImageChanged?.invoke(sourceAnchor.imageIndex, sourceAnchor.imageUrl)
+                        } else {
+                            latestOnActiveHiddenImageChanged?.invoke(null, null)
+                        }
+                    }
+                    ArtbookDismissTransitionMode.HERO_RETURN -> {
+                        val anchor = exitHeroSpec?.returnAnchor
+                        latestOnActiveHiddenImageChanged?.invoke(anchor?.imageIndex, anchor?.imageUrl)
+                    }
+                    ArtbookDismissTransitionMode.FALLBACK_FADE,
+                    ArtbookDismissTransitionMode.NONE,
+                    -> {
+                        latestOnActiveHiddenImageChanged?.invoke(null, null)
+                    }
+                }
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            latestOnActiveHiddenImageChanged?.invoke(null, null)
+        }
+    }
+
+    BackHandler(onBack = { requestDismiss() })
+
+    val isMotionInteractive = transitionPhase == ArtbookOverlayTransitionPhase.OPEN
+    val showEnterHeroFlight = canRunEnterHero && (
+        transitionPhase == ArtbookOverlayTransitionPhase.ENTERING ||
+            (transitionPhase == ArtbookOverlayTransitionPhase.DISMISSING &&
+                dismissMode == ArtbookDismissTransitionMode.REVERSE_ENTER)
+        )
+    val activeExitHeroSpec = exitHeroSpec?.takeIf {
+        transitionPhase == ArtbookOverlayTransitionPhase.DISMISSING &&
+            dismissMode == ArtbookDismissTransitionMode.HERO_RETURN
+    }
+    val hidePagerForHeroFlight = showEnterHeroFlight || activeExitHeroSpec != null
+
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF0A0C10).copy(alpha = backdropAlpha))
-            .pointerInput(currentPageZoom) {
-                if (currentPageZoom <= 1.02f) {
+            .onGloballyPositioned { coords ->
+                overlayTopLeftInWindow = coords.positionInWindow()
+            }
+            .drawBehind {
+                drawRect(Color(0xFF0A0C10).copy(alpha = computeCurrentBackdropAlpha()))
+            }
+            .pointerInput(currentPageZoom, isMotionInteractive) {
+                if (isMotionInteractive && currentPageZoom <= 1.02f) {
                     detectVerticalDragGestures(
+                        onDragStart = {
+                            verticalReboundJob?.cancel()
+                            verticalReboundJob = null
+                            isVerticalDragActive = true
+                        },
                         onVerticalDrag = { change, dragAmount ->
                             change.consume()
-                            verticalDismissOffsetPx += dragAmount
+                            coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                verticalDismissOffset.snapTo(verticalDismissOffset.value + dragAmount)
+                            }
                         },
                         onDragEnd = {
-                            if (abs(verticalDismissOffsetPx) >= dismissThresholdPx) {
-                                onDismiss()
+                            isVerticalDragActive = false
+                            if (abs(verticalDismissOffset.value) >= dismissThresholdPx) {
+                                requestDismiss(fromVerticalDrag = true)
                             } else {
-                                verticalDismissOffsetPx = 0f
+                                verticalReboundJob = coroutineScope.launch {
+                                    if (isEinkMode) {
+                                        verticalDismissOffset.snapTo(0f)
+                                    } else {
+                                        verticalDismissOffset.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = spring(
+                                                dampingRatio = 0.85f,
+                                                stiffness = 460f,
+                                                visibilityThreshold = 0.5f,
+                                            ),
+                                        )
+                                    }
+                                }
                             }
                         },
                         onDragCancel = {
-                            verticalDismissOffsetPx = 0f
+                            isVerticalDragActive = false
+                            verticalReboundJob = coroutineScope.launch {
+                                if (isEinkMode) {
+                                    verticalDismissOffset.snapTo(0f)
+                                } else {
+                                    verticalDismissOffset.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = spring(
+                                            dampingRatio = 0.85f,
+                                            stiffness = 460f,
+                                            visibilityThreshold = 0.5f,
+                                        ),
+                                    )
+                                }
+                            }
                         },
                     )
                 }
             }
             .testTag(ArtbookTestTags.OVERLAY),
     ) {
+        val overlayViewportW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val overlayViewportH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        overlayViewportSizeRef[0] = overlayViewportW
+        overlayViewportSizeRef[1] = overlayViewportH
+
         HorizontalPager(
             state = pagerState,
-            userScrollEnabled = currentPageZoom <= 1.02f && abs(verticalDismissOffsetPx) < 8f,
+            userScrollEnabled = isMotionInteractive &&
+                currentPageZoom <= 1.02f &&
+                !isVerticalDragActive,
             beyondViewportPageCount = 1,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    translationY = verticalDismissOffsetPx
-                    val dragScale = 1f - (dismissProgress * 0.12f)
-                    scaleX = dragScale
-                    scaleY = dragScale
+                    if (hidePagerForHeroFlight) {
+                        alpha = 0f
+                    } else if (transitionPhase == ArtbookOverlayTransitionPhase.ENTERING ||
+                        (transitionPhase == ArtbookOverlayTransitionPhase.DISMISSING &&
+                            dismissMode == ArtbookDismissTransitionMode.REVERSE_ENTER)
+                    ) {
+                        val t = openProgress.value.coerceIn(0f, 1f)
+                        alpha = t
+                        val s = ArtbookHeroTransitionMath.lerpFloat(0.92f, 1f, t)
+                        scaleX = s
+                        scaleY = s
+                        translationY = 0f
+                    } else if (transitionPhase == ArtbookOverlayTransitionPhase.DISMISSING &&
+                        dismissMode == ArtbookDismissTransitionMode.FALLBACK_FADE
+                    ) {
+                        val spec = exitFallbackSpec
+                        val t = exitProgress.value.coerceIn(0f, 1f)
+                        alpha = 1f - t
+                        val baseScale = spec?.startDragScale ?: 1f
+                        val s = baseScale * ArtbookHeroTransitionMath.lerpFloat(1f, 0.90f, t)
+                        scaleX = s
+                        scaleY = s
+                        translationY = (spec?.startVerticalOffsetPx ?: 0f) +
+                            (spec?.dragContinuationPx ?: 0f) * t
+                    } else {
+                        alpha = 1f
+                        val offsetPx = verticalDismissOffset.value
+                        val dragFrac = computeOpenDragDismissFraction()
+                        translationY = offsetPx
+                        val dragScale = 1f - (dragFrac * 0.12f)
+                        scaleX = dragScale
+                        scaleY = dragScale
+                    }
                 }
                 .testTag(ArtbookTestTags.PAGER),
         ) { entryIndex ->
             val entry = entries[entryIndex]
+            val entryPlaceholderBitmap = if (entry is ArtbookEntry.Single &&
+                entry.primaryImageIndex == initialClampedIndex &&
+                entry.imageUrl == initialImageUrl
+            ) {
+                initialCachedBitmap
+            } else {
+                null
+            }
             ArtbookEntryViewport(
                 entry = entry,
                 entryIndex = entryIndex,
@@ -1304,13 +1795,19 @@ fun ArtbookLightboxOverlay(
                 rotationDegrees = animatedRotationDeg,
                 diagnosticResolver = effectiveDiagnosticResolver,
                 ioDispatcher = ioDispatcher,
+                placeholderBitmap = entryPlaceholderBitmap,
                 onZoomChanged = { zoom ->
                     if (entryIndex == pagerState.currentPage) {
                         currentPageZoom = zoom
                     }
                 },
+                onActiveViewportSnapshotUpdated = { snapshot ->
+                    activeViewportSnapshotRef[0] = snapshot
+                },
                 onSingleTapToggleChrome = {
-                    isChromeVisible = !isChromeVisible
+                    if (isMotionInteractive) {
+                        isChromeVisible = !isChromeVisible
+                    }
                 },
                 onRetryRecovered = {
                     thumbnailRefreshEpoch += 1
@@ -1325,12 +1822,82 @@ fun ArtbookLightboxOverlay(
             )
         }
 
+        if (showEnterHeroFlight) {
+            val heroAnchor = requireNotNull(sourceAnchor)
+            val heroBitmap = requireNotNull(initialCachedBitmap)
+            val targetFittedRect = ArtbookHeroTransitionMath.computeTargetFittedRect(
+                viewportWidthPx = overlayViewportW,
+                viewportHeightPx = overlayViewportH,
+                imageWidthPx = heroBitmap.width.toFloat(),
+                imageHeightPx = heroBitmap.height.toFloat(),
+            )
+            val fullViewportRect = ComposeRect(0f, 0f, overlayViewportW, overlayViewportH)
+            val startCornerPx = with(density) { heroAnchor.cornerRadiusDp.dp.toPx() }
+            ArtbookHeroFlightCanvas(
+                bitmap = heroBitmap,
+                startRectProvider = {
+                    ArtbookHeroTransitionMath.toOverlayLocalRect(
+                        windowRect = heroAnchor.unclippedBoundsInWindow,
+                        overlayTopLeftInWindow = overlayTopLeftInWindow,
+                    )
+                },
+                endRectProvider = { targetFittedRect },
+                startClipRectProvider = {
+                    ArtbookHeroTransitionMath.resolveVisibleLocalClipRect(
+                        anchor = heroAnchor,
+                        overlayTopLeftInWindow = overlayTopLeftInWindow,
+                        viewportWidthPx = overlayViewportW,
+                        viewportHeightPx = overlayViewportH,
+                    ) ?: ArtbookHeroTransitionMath.toOverlayLocalRect(
+                        windowRect = heroAnchor.unclippedBoundsInWindow,
+                        overlayTopLeftInWindow = overlayTopLeftInWindow,
+                    )
+                },
+                endClipRectProvider = { fullViewportRect },
+                startCornerRadiusPx = startCornerPx,
+                endCornerRadiusPx = 0f,
+                progressProvider = { openProgress.value },
+                modifier = Modifier.testTag(ArtbookTestTags.HERO_FLIGHT_CANVAS),
+            )
+        } else if (activeExitHeroSpec != null) {
+            val fullViewportRect = ComposeRect(0f, 0f, overlayViewportW, overlayViewportH)
+            val endCornerPx = with(density) { activeExitHeroSpec.returnAnchor.cornerRadiusDp.dp.toPx() }
+            ArtbookHeroFlightCanvas(
+                bitmap = activeExitHeroSpec.bitmap,
+                startRectProvider = { activeExitHeroSpec.startRect },
+                endRectProvider = {
+                    ArtbookHeroTransitionMath.toOverlayLocalRect(
+                        windowRect = activeExitHeroSpec.returnAnchor.unclippedBoundsInWindow,
+                        overlayTopLeftInWindow = overlayTopLeftInWindow,
+                    )
+                },
+                startClipRectProvider = { fullViewportRect },
+                endClipRectProvider = {
+                    ArtbookHeroTransitionMath.resolveVisibleLocalClipRect(
+                        anchor = activeExitHeroSpec.returnAnchor,
+                        overlayTopLeftInWindow = overlayTopLeftInWindow,
+                        viewportWidthPx = overlayViewportW,
+                        viewportHeightPx = overlayViewportH,
+                    ) ?: ArtbookHeroTransitionMath.toOverlayLocalRect(
+                        windowRect = activeExitHeroSpec.returnAnchor.unclippedBoundsInWindow,
+                        overlayTopLeftInWindow = overlayTopLeftInWindow,
+                    )
+                },
+                startCornerRadiusPx = 0f,
+                endCornerRadiusPx = endCornerPx,
+                progressProvider = { exitProgress.value },
+                modifier = Modifier.testTag(ArtbookTestTags.HERO_FLIGHT_CANVAS),
+            )
+        }
+
         // Top Chrome: Close, Title + Page Indicator, 90° Rotate, Save to MediaStore, Share, plus Spread Chips.
         AnimatedVisibility(
             visible = isChromeVisible,
             enter = if (isEinkMode) fadeIn(snap()) else fadeIn(),
             exit = if (isEinkMode) fadeOut(snap()) else fadeOut(),
-            modifier = Modifier.align(Alignment.TopCenter),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .graphicsLayer { alpha = computeCurrentChromeAlpha() },
         ) {
             Surface(
                 color = Color(0xD914171F),
@@ -1357,7 +1924,7 @@ fun ArtbookLightboxOverlay(
                         }
                         TooltipIconButton(
                             tooltipText = closeOrBackLabel,
-                            onClick = onDismiss,
+                            onClick = { requestDismiss() },
                             modifier = Modifier.testTag(ArtbookTestTags.CLOSE_BUTTON),
                         ) {
                             Icon(
@@ -1499,7 +2066,7 @@ fun ArtbookLightboxOverlay(
                             if (isTemporaryPeek) {
                                 FilterChip(
                                     selected = false,
-                                    onClick = onDismiss,
+                                    onClick = { requestDismiss() },
                                     leadingIcon = {
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
@@ -1669,6 +2236,7 @@ fun ArtbookLightboxOverlay(
                 visible = isChromeVisible && showThumbnailStrip,
                 enter = if (isEinkMode) fadeIn(snap()) else fadeIn(),
                 exit = if (isEinkMode) fadeOut(snap()) else fadeOut(),
+                modifier = Modifier.graphicsLayer { alpha = computeCurrentChromeAlpha() },
             ) {
                 Surface(
                     color = Color(0xD914171F),
@@ -1773,7 +2341,9 @@ private fun ArtbookEntryViewport(
     rotationDegrees: Float,
     diagnosticResolver: suspend (url: String, isUserRetry: Boolean) -> ArtbookImageResolutionResult,
     ioDispatcher: CoroutineDispatcher,
+    placeholderBitmap: Bitmap? = null,
     onZoomChanged: (Float) -> Unit,
+    onActiveViewportSnapshotUpdated: (ActiveArtbookViewportSnapshot) -> Unit = {},
     onSingleTapToggleChrome: () -> Unit,
     onRetryRecovered: () -> Unit = {},
     onDiagnosticCopied: () -> Unit = {},
@@ -1898,6 +2468,22 @@ private fun ArtbookEntryViewport(
         }
     }
 
+    SideEffect {
+        if (isCurrentPage) {
+            val activeSource = leftSource
+            onActiveViewportSnapshotUpdated(
+                ActiveArtbookViewportSnapshot(
+                    entryIndex = entryIndex,
+                    previewBitmap = activeSource?.previewBitmap,
+                    intrinsicWidth = activeSource?.intrinsicWidth ?: 0,
+                    intrinsicHeight = activeSource?.intrinsicHeight ?: 0,
+                    zoomScale = zoomScale,
+                    panOffset = panOffset,
+                ),
+            )
+        }
+    }
+
     // LRU cache of decoded high-DPI `BitmapRegionDecoder` tiles (capped at ~24 MB).
     val tileCache = remember(entry) {
         object : LruCache<String, Bitmap>(24 * 1024) {
@@ -1919,7 +2505,35 @@ private fun ArtbookEntryViewport(
         val srcR = rightSource
 
         if (isLoading) {
-            CircularProgressIndicator(color = Color.White)
+            val safePlaceholder = placeholderBitmap?.takeIf {
+                entry is ArtbookEntry.Single && !it.isRecycled && it.width > 0 && it.height > 0
+            }
+            if (safePlaceholder != null) {
+                val placeholderImageBitmap = remember(safePlaceholder) { safePlaceholder.asImageBitmap() }
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { rotationZ = rotationDegrees },
+                ) {
+                    val fitted = ArtbookHeroTransitionMath.computeTargetFittedRect(
+                        viewportWidthPx = size.width,
+                        viewportHeightPx = size.height,
+                        imageWidthPx = safePlaceholder.width.toFloat(),
+                        imageHeightPx = safePlaceholder.height.toFloat(),
+                    )
+                    drawImage(
+                        image = placeholderImageBitmap,
+                        dstOffset = IntOffset(fitted.left.roundToInt(), fitted.top.roundToInt()),
+                        dstSize = IntSize(
+                            width = fitted.width.roundToInt().coerceAtLeast(1),
+                            height = fitted.height.roundToInt().coerceAtLeast(1),
+                        ),
+                        filterQuality = FilterQuality.Medium,
+                    )
+                }
+            } else {
+                CircularProgressIndicator(color = Color.White)
+            }
             return@BoxWithConstraints
         }
         if (loadFailed || srcL == null) {
