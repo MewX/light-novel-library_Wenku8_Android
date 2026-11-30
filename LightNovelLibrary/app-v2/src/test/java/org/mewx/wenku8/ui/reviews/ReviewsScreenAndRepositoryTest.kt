@@ -16,6 +16,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
@@ -1210,6 +1212,663 @@ class ReviewsScreenAndRepositoryTest {
         composeTestRule.onNodeWithTag(ReviewScreensTestTags.REVIEW_REPLY_SUBMIT_BUTTON).assertIsEnabled()
     }
 
+    @Test
+    fun reviewListScreen_returnFromThreadDetail_preservesMultiPageScrollPositionWithoutRefetching() {
+        val page1Items = (1..12).map { index ->
+            ParsedReviewThreadItem(
+                rid = 3000 + index,
+                title = "第一页书评 #$index",
+                uid = 30000 + index,
+                userName = "读者$index",
+                replyCount = index,
+                postTimeFormatted = "2026-11-28 10:00",
+                lastReplyTimeFormatted = "2026-11-28 11:00",
+            )
+        }
+        val page2Items = (13..24).map { index ->
+            ParsedReviewThreadItem(
+                rid = 3000 + index,
+                title = "第二页书评 #$index",
+                uid = 30000 + index,
+                userName = "读者$index",
+                replyCount = index,
+                postTimeFormatted = "2026-11-27 10:00",
+                lastReplyTimeFormatted = "2026-11-27 11:00",
+            )
+        }
+        val gateway = FakeReviewCatalogGateway().apply {
+            threadPages[1] = ParsedReviewThreadPage(totalPages = 2, items = page1Items)
+            threadPages[2] = ParsedReviewThreadPage(totalPages = 2, items = page2Items)
+            replyPages[1] = ParsedReviewReplyPage(
+                totalPages = 1,
+                items = listOf(
+                    ParsedReviewReplyItem(
+                        uid = 30018,
+                        userName = "读者18",
+                        replyTimeFormatted = "2026-11-27 10:00",
+                        content = "第十八条书评一楼正文",
+                    ),
+                ),
+            )
+        }
+        val repo = ReviewsRepository(
+            database = database,
+            catalogGateway = gateway,
+            userSessionRepository = null,
+        )
+        var openedThread by androidx.compose.runtime.mutableStateOf<ReviewThreadCardItem?>(null)
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                val activeThread = openedThread
+                if (activeThread == null) {
+                    ReviewListScreen(
+                        aid = 1306,
+                        novelTitle = "奇诺之旅",
+                        reviewsRepository = repo,
+                        appLanguage = Wenku8API.AppLanguage.SC,
+                        onNavigateBack = {},
+                        onOpenThread = { openedThread = it },
+                    )
+                } else {
+                    ReviewThreadScreen(
+                        aid = 1306,
+                        novelTitle = "奇诺之旅",
+                        thread = activeThread,
+                        reviewsRepository = repo,
+                        appLanguage = Wenku8API.AppLanguage.SC,
+                        onNavigateBack = { openedThread = null },
+                    )
+                }
+            }
+        }
+
+        // Load page 1, trigger page 2 pagination, then scroll to item #18 (index 17).
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}3001"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(11)
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            gateway.requestedThreadPages.size >= 2 &&
+                composeTestRule
+                    .onAllNodes(hasTestTag(ReviewScreensTestTags.REVIEW_LIST_LOADING_INDICATOR))
+                    .fetchSemanticsNodes()
+                    .isEmpty()
+        }
+        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(17)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}3018")
+            .assertIsDisplayed()
+            .performClick()
+
+        // Verify detail screen renders, then exit back to the review list.
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_FLOOR_CARD_PREFIX}1"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.REVIEW_THREAD_BACK_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+
+        // Must NOT re-fetch page 1; must restore directly to item #18 without jumping to top.
+        assertEquals(listOf(1, 2), gateway.requestedThreadPages.toList())
+        composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}3018")
+            .assertIsDisplayed()
+        assertTrue(
+            "Top item #1 should remain scrolled off-screen after returning from thread detail",
+            composeTestRule
+                .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}3001"))
+                .fetchSemanticsNodes()
+                .isEmpty(),
+        )
+        assertTrue(
+            repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC)!!.firstVisibleItemIndex >= 14,
+        )
+    }
+
+    @Test
+    fun reviewListScreen_replyInThreadDetailThenExit_preservesScrollPositionAndSyncsMetadataInPlace() {
+        val page1Items = (1..12).map { index ->
+            ParsedReviewThreadItem(
+                rid = 4000 + index,
+                title = "回复联动页一 #$index",
+                uid = 40000 + index,
+                userName = "读者$index",
+                replyCount = 1,
+                postTimeFormatted = "2026-11-28 10:00",
+                lastReplyTimeFormatted = "2026-11-28 10:00",
+            )
+        }
+        val page2Items = (13..24).map { index ->
+            ParsedReviewThreadItem(
+                rid = 4000 + index,
+                title = "回复联动页二 #$index",
+                uid = 40000 + index,
+                userName = "读者$index",
+                replyCount = if (index == 18) 2 else 1,
+                postTimeFormatted = "2026-11-27 09:00",
+                lastReplyTimeFormatted = "2026-11-27 09:30",
+            )
+        }
+        val gateway = FakeReviewCatalogGateway().apply {
+            threadPages[1] = ParsedReviewThreadPage(totalPages = 2, items = page1Items)
+            threadPages[2] = ParsedReviewThreadPage(totalPages = 2, items = page2Items)
+            replyPages[1] = ParsedReviewReplyPage(
+                totalPages = 1,
+                items = listOf(
+                    ParsedReviewReplyItem(40018, "读者18", "2026-11-27 09:00", "一楼正文"),
+                    ParsedReviewReplyItem(40019, "二楼", "2026-11-27 09:15", "二楼回复"),
+                    ParsedReviewReplyItem(40020, "三楼", "2026-11-27 09:30", "三楼回复"),
+                ),
+            )
+            onReplySubmitted = { submitted ->
+                replyPages[1] = ParsedReviewReplyPage(
+                    totalPages = 1,
+                    items = replyPages[1]!!.items + ParsedReviewReplyItem(
+                        uid = 40099,
+                        userName = "我",
+                        replyTimeFormatted = "2026-11-30 22:15",
+                        content = submitted,
+                    ),
+                )
+            }
+        }
+        val repo = ReviewsRepository(
+            database = database,
+            catalogGateway = gateway,
+            userSessionRepository = null,
+        )
+        var openedThread by androidx.compose.runtime.mutableStateOf<ReviewThreadCardItem?>(null)
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                val activeThread = openedThread
+                if (activeThread == null) {
+                    ReviewListScreen(
+                        aid = 1306,
+                        novelTitle = "奇诺之旅",
+                        reviewsRepository = repo,
+                        appLanguage = Wenku8API.AppLanguage.SC,
+                        onNavigateBack = {},
+                        onOpenThread = { openedThread = it },
+                    )
+                } else {
+                    ReviewThreadScreen(
+                        aid = 1306,
+                        novelTitle = "奇诺之旅",
+                        thread = activeThread,
+                        reviewsRepository = repo,
+                        appLanguage = Wenku8API.AppLanguage.SC,
+                        onNavigateBack = { openedThread = null },
+                    )
+                }
+            }
+        }
+
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}4001"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(11)
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            gateway.requestedThreadPages.size >= 2 &&
+                composeTestRule
+                    .onAllNodes(hasTestTag(ReviewScreensTestTags.REVIEW_LIST_LOADING_INDICATOR))
+                    .fetchSemanticsNodes()
+                    .isEmpty()
+        }
+        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(17)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}4018")
+            .performClick()
+
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_FLOOR_CARD_PREFIX}3"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.REVIEW_REPLY_INPUT)
+            .performTextInput("同意楼主的深度书评分析")
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.REVIEW_REPLY_SUBMIT_BUTTON).performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_FLOOR_CARD_PREFIX}4"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+
+        // Return to list: must keep scroll at item #18 AND update card #4018 in-place to 3 replies.
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.REVIEW_THREAD_BACK_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(listOf(1, 2), gateway.requestedThreadPages.toList())
+        composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}4018")
+            .assertIsDisplayed()
+            .assertTextContains("3 回复", substring = true)
+            .assertTextContains("2026-11-30 22:15", substring = true)
+        assertTrue(
+            composeTestRule
+                .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}4001"))
+                .fetchSemanticsNodes()
+                .isEmpty(),
+        )
+    }
+
+    @Test
+    fun reviewListScreen_dismissNewThreadSheetWithoutPosting_preservesScrollPositionAndSkipsRefresh() {
+        val page1Items = (1..12).map { index ->
+            ParsedReviewThreadItem(
+                rid = 5000 + index,
+                title = "取消发帖测试页一 #$index",
+                uid = 50000 + index,
+                userName = "读者$index",
+                replyCount = index,
+                postTimeFormatted = "2026-11-28 10:00",
+                lastReplyTimeFormatted = "2026-11-28 11:00",
+            )
+        }
+        val page2Items = (13..24).map { index ->
+            ParsedReviewThreadItem(
+                rid = 5000 + index,
+                title = "取消发帖测试页二 #$index",
+                uid = 50000 + index,
+                userName = "读者$index",
+                replyCount = index,
+                postTimeFormatted = "2026-11-27 10:00",
+                lastReplyTimeFormatted = "2026-11-27 11:00",
+            )
+        }
+        val gateway = FakeReviewCatalogGateway().apply {
+            threadPages[1] = ParsedReviewThreadPage(totalPages = 2, items = page1Items)
+            threadPages[2] = ParsedReviewThreadPage(totalPages = 2, items = page2Items)
+        }
+        val repo = ReviewsRepository(
+            database = database,
+            catalogGateway = gateway,
+            userSessionRepository = null,
+        )
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                ReviewListScreen(
+                    aid = 1306,
+                    novelTitle = "奇诺之旅",
+                    reviewsRepository = repo,
+                    appLanguage = Wenku8API.AppLanguage.SC,
+                    onNavigateBack = {},
+                    onOpenThread = {},
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}5001"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(11)
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            gateway.requestedThreadPages.size >= 2 &&
+                composeTestRule
+                    .onAllNodes(hasTestTag(ReviewScreensTestTags.REVIEW_LIST_LOADING_INDICATOR))
+                    .fetchSemanticsNodes()
+                    .isEmpty()
+        }
+        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(17)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}5018")
+            .assertIsDisplayed()
+
+        // Open new-thread composer sheet, type partial text, then dismiss without publishing.
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.REVIEW_LIST_NEW_THREAD_FAB).performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag(ReviewScreensTestTags.NEW_THREAD_BOTTOM_SHEET))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.NEW_THREAD_TITLE_INPUT)
+            .performTextInput("临时草稿标题")
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.NEW_THREAD_BOTTOM_SHEET)
+            .performTouchInput { swipeDown() }
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag(ReviewScreensTestTags.NEW_THREAD_BOTTOM_SHEET))
+                .fetchSemanticsNodes()
+                .isEmpty()
+        }
+
+        // Must NOT refresh or jump back to top when exiting the new-thread composer without posting.
+        assertEquals(listOf(1, 2), gateway.requestedThreadPages.toList())
+        composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}5018")
+            .assertIsDisplayed()
+        assertTrue(
+            composeTestRule
+                .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}5001"))
+                .fetchSemanticsNodes()
+                .isEmpty(),
+        )
+    }
+
+    @Test
+    fun reviewListScreen_publishNewThreadAndReturnFromNewThread_refreshesToTopThenPreservesTop() {
+        val page1Items = (1..12).map { index ->
+            ParsedReviewThreadItem(
+                rid = 6000 + index,
+                title = "旧书评页一 #$index",
+                uid = 60000 + index,
+                userName = "读者$index",
+                replyCount = index,
+                postTimeFormatted = "2026-11-28 10:00",
+                lastReplyTimeFormatted = "2026-11-28 11:00",
+            )
+        }
+        val page2Items = (13..24).map { index ->
+            ParsedReviewThreadItem(
+                rid = 6000 + index,
+                title = "旧书评页二 #$index",
+                uid = 60000 + index,
+                userName = "读者$index",
+                replyCount = index,
+                postTimeFormatted = "2026-11-27 10:00",
+                lastReplyTimeFormatted = "2026-11-27 11:00",
+            )
+        }
+        val gateway = FakeReviewCatalogGateway().apply {
+            threadPages[1] = ParsedReviewThreadPage(totalPages = 2, items = page1Items)
+            threadPages[2] = ParsedReviewThreadPage(totalPages = 2, items = page2Items)
+            replyPages[1] = ParsedReviewReplyPage(
+                totalPages = 1,
+                items = listOf(
+                    ParsedReviewReplyItem(
+                        uid = 69999,
+                        userName = "我",
+                        replyTimeFormatted = "2026-11-30 22:20",
+                        content = "刚刚发表的全新书评正文内容",
+                    ),
+                ),
+            )
+            onNewThreadSubmitted = { title, _ ->
+                val newItem = ParsedReviewThreadItem(
+                    rid = 9999,
+                    title = title,
+                    uid = 69999,
+                    userName = "我",
+                    replyCount = 0,
+                    postTimeFormatted = "2026-11-30 22:20",
+                    lastReplyTimeFormatted = "2026-11-30 22:20",
+                )
+                threadPages[1] = ParsedReviewThreadPage(
+                    totalPages = 2,
+                    items = listOf(newItem) + page1Items.dropLast(1),
+                )
+            }
+        }
+        val repo = ReviewsRepository(
+            database = database,
+            catalogGateway = gateway,
+            userSessionRepository = null,
+        )
+        var openedThread by androidx.compose.runtime.mutableStateOf<ReviewThreadCardItem?>(null)
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                val activeThread = openedThread
+                if (activeThread == null) {
+                    ReviewListScreen(
+                        aid = 1306,
+                        novelTitle = "奇诺之旅",
+                        reviewsRepository = repo,
+                        appLanguage = Wenku8API.AppLanguage.SC,
+                        onNavigateBack = {},
+                        onOpenThread = { openedThread = it },
+                    )
+                } else {
+                    ReviewThreadScreen(
+                        aid = 1306,
+                        novelTitle = "奇诺之旅",
+                        thread = activeThread,
+                        reviewsRepository = repo,
+                        appLanguage = Wenku8API.AppLanguage.SC,
+                        onNavigateBack = { openedThread = null },
+                    )
+                }
+            }
+        }
+
+        // Scroll down to page 2 item #18 first.
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}6001"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(11)
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            gateway.requestedThreadPages.size >= 2 &&
+                composeTestRule
+                    .onAllNodes(hasTestTag(ReviewScreensTestTags.REVIEW_LIST_LOADING_INDICATOR))
+                    .fetchSemanticsNodes()
+                    .isEmpty()
+        }
+        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(17)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}6018")
+            .assertIsDisplayed()
+
+        // Publish a brand-new thread -> must force-refresh page 1 AND scroll back to top (index 0).
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.REVIEW_LIST_NEW_THREAD_FAB).performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag(ReviewScreensTestTags.NEW_THREAD_BOTTOM_SHEET))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.NEW_THREAD_TITLE_INPUT)
+            .performTextInput("刚发表的全新书评标题")
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.NEW_THREAD_CONTENT_INPUT)
+            .performTextInput("刚刚发表的全新书评正文内容")
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.NEW_THREAD_SUBMIT_BUTTON).performClick()
+
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}9999"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        assertEquals(listOf(1, 2, 1), gateway.requestedThreadPages.toList())
+        composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}9999")
+            .assertIsDisplayed()
+        assertEquals(0, repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC)!!.firstVisibleItemIndex)
+
+        // Tap the brand-new thread at top -> exit back to list -> stays at top WITHOUT re-fetching.
+        composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}9999")
+            .performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_FLOOR_CARD_PREFIX}1"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.REVIEW_THREAD_BACK_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(listOf(1, 2, 1), gateway.requestedThreadPages.toList())
+        composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}9999")
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun reviewListScreen_interruptedPostPublishRefreshAndTopBarRefresh_scrollToTopShowingPrependedItem() {
+        val page1Items = (1..12).map { index ->
+            ParsedReviewThreadItem(
+                rid = 7000 + index,
+                title = "原有书评 #$index",
+                uid = 70000 + index,
+                userName = "读者$index",
+                replyCount = index,
+                postTimeFormatted = "2026-11-28 10:00",
+                lastReplyTimeFormatted = "2026-11-28 11:00",
+            )
+        }
+        var page1FetchCount = 0
+        val secondPage1Started = CompletableDeferred<Unit>()
+        val secondPage1Gate = CompletableDeferred<WenkuApiResult<ParsedReviewThreadPage>>()
+
+        val gateway = FakeReviewCatalogGateway().apply {
+            replyPages[1] = ParsedReviewReplyPage(
+                totalPages = 1,
+                items = listOf(
+                    ParsedReviewReplyItem(70008, "读者8", "2026-11-28 10:00", "原有书评 #8 正文"),
+                ),
+            )
+            threadPageHandlers[1] = {
+                page1FetchCount++
+                when (page1FetchCount) {
+                    1 -> WenkuApiResult.Success(ParsedReviewThreadPage(totalPages = 1, items = page1Items))
+                    2 -> {
+                        secondPage1Started.complete(Unit)
+                        secondPage1Gate.await()
+                    }
+                    3 -> WenkuApiResult.Success(
+                        ParsedReviewThreadPage(
+                            totalPages = 1,
+                            items = listOf(
+                                ParsedReviewThreadItem(
+                                    rid = 8888,
+                                    title = "打断后补拉的新书评",
+                                    uid = 79999,
+                                    userName = "我",
+                                    replyCount = 0,
+                                    postTimeFormatted = "2026-11-30 22:25",
+                                    lastReplyTimeFormatted = "2026-11-30 22:25",
+                                ),
+                            ) + page1Items,
+                        ),
+                    )
+                    else -> WenkuApiResult.Success(
+                        ParsedReviewThreadPage(
+                            totalPages = 1,
+                            items = listOf(
+                                ParsedReviewThreadItem(
+                                    rid = 8889,
+                                    title = "顶栏刷新顶入的新书评",
+                                    uid = 79998,
+                                    userName = "路人",
+                                    replyCount = 0,
+                                    postTimeFormatted = "2026-11-30 22:30",
+                                    lastReplyTimeFormatted = "2026-11-30 22:30",
+                                ),
+                            ) + page1Items,
+                        ),
+                    )
+                }
+            }
+        }
+        val repo = ReviewsRepository(
+            database = database,
+            catalogGateway = gateway,
+            userSessionRepository = null,
+        )
+        var openedThread by androidx.compose.runtime.mutableStateOf<ReviewThreadCardItem?>(null)
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                val activeThread = openedThread
+                if (activeThread == null) {
+                    ReviewListScreen(
+                        aid = 1306,
+                        novelTitle = "奇诺之旅",
+                        reviewsRepository = repo,
+                        appLanguage = Wenku8API.AppLanguage.SC,
+                        onNavigateBack = {},
+                        onOpenThread = { openedThread = it },
+                    )
+                } else {
+                    ReviewThreadScreen(
+                        aid = 1306,
+                        novelTitle = "奇诺之旅",
+                        thread = activeThread,
+                        reviewsRepository = repo,
+                        appLanguage = Wenku8API.AppLanguage.SC,
+                        onNavigateBack = { openedThread = null },
+                    )
+                }
+            }
+        }
+
+        // Initial load -> scroll down to item #8.
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}7001"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(7)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}7008")
+            .assertIsDisplayed()
+
+        // Publish a new thread, wait until post-publish refresh #2 starts, then immediately tap item #8
+        // to interrupt refresh #2 before it finishes.
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.REVIEW_LIST_NEW_THREAD_FAB).performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag(ReviewScreensTestTags.NEW_THREAD_BOTTOM_SHEET))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.NEW_THREAD_TITLE_INPUT)
+            .performTextInput("打断后补拉的新书评")
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.NEW_THREAD_CONTENT_INPUT)
+            .performTextInput("打断测试正文内容满足字节")
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.NEW_THREAD_SUBMIT_BUTTON).performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) { secondPage1Started.isCompleted }
+
+        // User opens item #8 before refresh #2 completes -> cancels refresh #2 while dirty flag remains true.
+        composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}7008")
+            .performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_FLOOR_CARD_PREFIX}1"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+
+        // Return to list -> dirty flag triggers catch-up refresh #3 and scrolls to index 0 showing rid=8888.
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.REVIEW_THREAD_BACK_BUTTON).performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}8888"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}8888")
+            .assertIsDisplayed()
+        assertFalse(repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC)!!.needsRefreshFromTop)
+
+        // While already at index 0 (key = 8888), tap TopAppBar Refresh -> prepended rid=8889 must be visible at index 0
+        // and NOT pushed above the viewport by LazyColumn key anchoring!
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.REVIEW_LIST_REFRESH_BUTTON).performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}8889"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}8889")
+            .assertIsDisplayed()
+        assertEquals(0, repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC)!!.firstVisibleItemIndex)
+    }
+
     private class FakeReviewCatalogGateway : WenkuCatalogGateway {
         override val isApiConfigured: Boolean = true
         override val minReplyTextLength: Int = 7
@@ -1220,6 +1879,7 @@ class ReviewsScreenAndRepositoryTest {
         val replyPages = mutableMapOf<Int, ParsedReviewReplyPage>()
         val requestedReplyPages = CopyOnWriteArrayList<Int>()
         var onReplySubmitted: ((String) -> Unit)? = null
+        var onNewThreadSubmitted: ((title: String, content: String) -> Unit)? = null
         val replyResponses = ArrayDeque<WenkuApiResult<Unit>>()
         val newThreadResponses = ArrayDeque<WenkuApiResult<Unit>>()
 
@@ -1255,8 +1915,13 @@ class ReviewsScreenAndRepositoryTest {
             aid: Int,
             title: String,
             content: String,
-        ): WenkuApiResult<Unit> =
-            if (newThreadResponses.isNotEmpty()) newThreadResponses.removeFirst() else WenkuApiResult.Success(Unit)
+        ): WenkuApiResult<Unit> {
+            val result = if (newThreadResponses.isNotEmpty()) newThreadResponses.removeFirst() else WenkuApiResult.Success(Unit)
+            if (result is WenkuApiResult.Success) {
+                onNewThreadSubmitted?.invoke(title, content)
+            }
+            return result
+        }
 
         override suspend fun postReviewReply(
             rid: Int,
