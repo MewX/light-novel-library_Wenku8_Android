@@ -6,7 +6,9 @@ import android.content.ContextWrapper
 import android.os.Build
 import android.os.SystemClock
 import android.view.KeyEvent as AndroidKeyEvent
+import android.view.View
 import android.view.ViewTreeObserver
+import android.view.Window
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -28,11 +30,13 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.captionBar
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -88,6 +92,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -98,11 +104,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TooltipAnchorPosition
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -135,6 +143,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.MultiWindowModeChangedInfo
+import androidx.core.app.OnMultiWindowModeChangedProvider
+import androidx.core.util.Consumer
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -152,6 +163,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -204,7 +217,7 @@ import java.io.File
 import java.time.LocalDate
 import kotlin.math.roundToInt
 
-/** Vertical padding of the bottom HUD `Column`; the typography-panel height cap reserves exactly this. */
+/** Vertical padding of the bottom HUD `Column`; the typography-panel height cap reserves it on both sides. */
 private val ReaderHudColumnVerticalPadding = 10.dp
 
 /** Semantic UI test tags for Robolectric & instrumented tests on `UnifiedReaderScreen` (`P5.2`). */
@@ -1175,59 +1188,26 @@ fun UnifiedReaderScreen(
     val shouldShowStatusBar = isHudVisible || activeArtbookState != null
     val latestShouldUseLightBars by rememberUpdatedState(shouldUseLightBarAppearance)
     val latestShouldShowStatusBar by rememberUpdatedState(shouldShowStatusBar)
-
-    val applyReaderSystemBarsState = remember(context, view) {
-        {
-            val hostActivity = context.findHostActivity()
-            val window = hostActivity?.window
-            if (window != null) {
-                val controller = WindowCompat.getInsetsController(window, view)
-                controller.systemBarsBehavior =
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                controller.isAppearanceLightStatusBars = latestShouldUseLightBars
-                controller.isAppearanceLightNavigationBars = latestShouldUseLightBars
-                // In multi-window (split-screen / freeform) the system owns the bars: hiding them
-                // would clip the reader pane against the sibling app and break the divider drag.
-                val inMultiWindow = hostActivity.isInMultiWindowMode
-                if (!inMultiWindow) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        window.isNavigationBarContrastEnforced = false
-                    }
-                    // Always hide the bottom system navigation bar in reading mode so night mode is
-                    // never ruined by a bright/contrasting gesture bar; swipe up reveals transiently.
-                    controller.hide(WindowInsetsCompat.Type.navigationBars())
-                    if (latestShouldShowStatusBar) {
-                        controller.show(WindowInsetsCompat.Type.statusBars())
-                    } else {
-                        controller.hide(WindowInsetsCompat.Type.statusBars())
-                    }
-                }
-            }
-        }
+    // In multi-window (split-screen / freeform / picture-in-picture) the system owns the bars (#37):
+    // the reader neither hides them nor drives their icon appearance until it is fullscreen again.
+    val isInMultiWindowMode = rememberIsInMultiWindowMode(context.findHostActivity())
+    val systemBars = remember(context, view) {
+        ReaderSystemBars(context.findHostActivity()?.window, view)
     }
 
-    DisposableEffect(context, view, lifecycleOwner) {
-        val window = context.findHostActivity()?.window
-        val controller = if (window != null) WindowCompat.getInsetsController(window, view) else null
-        val prevLightStatus = controller?.isAppearanceLightStatusBars
-        val prevLightNav = controller?.isAppearanceLightNavigationBars
-        val prevBehavior = controller?.systemBarsBehavior
-        val prevNavContrastEnforced = if (window != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            window.isNavigationBarContrastEnforced
-        } else {
-            null
-        }
-
-        applyReaderSystemBarsState()
+    DisposableEffect(systemBars, view, lifecycleOwner) {
+        systemBars.apply(isInMultiWindowMode.value, shouldUseLightBarAppearance, shouldShowStatusBar)
 
         val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
-            if (hasFocus) applyReaderSystemBarsState()
+            if (hasFocus) {
+                systemBars.apply(isInMultiWindowMode.value, latestShouldUseLightBars, latestShouldShowStatusBar)
+            }
         }
         view.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
 
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                applyReaderSystemBarsState()
+                systemBars.apply(isInMultiWindowMode.value, latestShouldUseLightBars, latestShouldShowStatusBar)
             }
         }
         lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
@@ -1235,35 +1215,27 @@ fun UnifiedReaderScreen(
         onDispose {
             runCatching { view.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener) }
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
-            if (window != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && prevNavContrastEnforced != null) {
-                window.isNavigationBarContrastEnforced = prevNavContrastEnforced
-            }
-            if (controller != null) {
-                if (prevBehavior != null) controller.systemBarsBehavior = prevBehavior
-                if (prevLightStatus != null) controller.isAppearanceLightStatusBars = prevLightStatus
-                if (prevLightNav != null) controller.isAppearanceLightNavigationBars = prevLightNav
-                controller.show(WindowInsetsCompat.Type.systemBars())
-            }
+            systemBars.restore()
         }
     }
 
     val currentOrientation = LocalConfiguration.current.orientation
-    LaunchedEffect(shouldUseLightBarAppearance, shouldShowStatusBar, currentOrientation) {
-        applyReaderSystemBarsState()
+    LaunchedEffect(shouldUseLightBarAppearance, shouldShowStatusBar, currentOrientation, isInMultiWindowMode.value) {
+        systemBars.apply(isInMultiWindowMode.value, shouldUseLightBarAppearance, shouldShowStatusBar)
     }
 
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
     }
 
-    // In multi-window the bars stay visible (#37: never hide them), so the reader's safe insets
-    // must be the per-edge union of `systemBars` and `displayCutout`; fullscreen keeps the
-    // display-cutout-only behavior because the bars are hidden by the reader itself.
-    val hostActivityForInsets = context.findHostActivity()
-    val readerSafeInsets = if (hostActivityForInsets?.isInMultiWindowMode == true) {
+    // Content insets. In multi-window the bars stay visible, so the text must avoid them as well as
+    // the cutout. While fullscreen the reader hides the bars and their insets are transient (they
+    // animate on every HUD toggle), so only the stable cutout and caption bar are applied there —
+    // the caption bar is `0` on phones and covers maximized freeform / desktop windows instead.
+    val readerSafeInsets = if (isInMultiWindowMode.value) {
         WindowInsets.systemBars.union(WindowInsets.displayCutout)
     } else {
-        WindowInsets.displayCutout
+        WindowInsets.displayCutout.union(WindowInsets.captionBar)
     }
     val safeLeftPx = readerSafeInsets.getLeft(density, androidx.compose.ui.unit.LayoutDirection.Ltr)
     val safeRightPx = readerSafeInsets.getRight(density, androidx.compose.ui.unit.LayoutDirection.Ltr)
@@ -1309,16 +1281,15 @@ fun UnifiedReaderScreen(
             }
             .testTag(ReaderTestTags.SCREEN),
     ) {
-        // No hard-coded px floors (#37): a short split-screen pane must paginate against its REAL
-        // height. If the frame is unmeasured (a 0x0 pane before the divider settles) or fully
-        // consumed by safe insets, compose nothing and never open a chapter against a fabricated
-        // viewport.
+        // No hard-coded px floors (#37): a short split-screen pane is paginated against its REAL
+        // height. A pane is unmeasured (`0 x 0`) on the very first frame and again for a frame or two
+        // while a split-screen divider settles or a freeform window is collapsed. Nothing is laid
+        // out for such a frame, but everything below stays mounted: tearing it down mid-reading would
+        // reset the pager, cancel the chapter open in flight and close an open lightbox or sheet.
         val viewportWidthPx = constraints.maxWidth - safeLeftPx - safeRightPx
         val viewportHeightPx = constraints.maxHeight - safeTopPx - safeBottomPx
         val paneMaxHeightDp = with(density) { constraints.maxHeight.toDp() }
-        if (viewportWidthPx <= 0 || viewportHeightPx <= 0) {
-            return@BoxWithConstraints
-        }
+        val isViewportMeasured = viewportWidthPx > 0 && viewportHeightPx > 0
 
         val spreadGeometry = remember(
             preferences.readerColumnMode,
@@ -1342,7 +1313,10 @@ fun UnifiedReaderScreen(
             }
         }
 
-        val currentLayoutConfig = remember(
+        // `null` while the viewport is unmeasured: a frame without size has no layout, and a
+        // fabricated one would only be thrown away and redone once real bounds arrive.
+        val currentLayoutConfig: ReaderLayoutConfig? = remember(
+            isViewportMeasured,
             viewportWidthPx,
             viewportHeightPx,
             density.density,
@@ -1355,23 +1329,27 @@ fun UnifiedReaderScreen(
             preferences.readerPageTurnMode,
             spreadGeometry,
         ) {
-            with(density) {
-                val dynamicEdgeReservePx = resolveReaderCaptionEdgeReservePx(this)
-                ReaderLayoutConfig(
-                    viewportWidthPx = viewportWidthPx,
-                    viewportHeightPx = viewportHeightPx,
-                    fontSizePx = liveFontSizeSp.sp.toPx(),
-                    lineDistancePx = liveLineDistanceDp.dp.toPx(),
-                    paragraphDistancePx = liveParagraphDistanceDp.dp.toPx(),
-                    pageEdgeDistancePx = livePageEdgeDistanceDp.dp.toPx(),
-                    headerReservePx = dynamicEdgeReservePx,
-                    footerReservePx = dynamicEdgeReservePx,
-                    typeface = palette.customTypeface,
-                    isVerticalBunkobon = preferences.readerPageTurnMode == ReaderPageTurnMode.VERTICAL_BUNKOBON,
-                    columnCount = spreadGeometry.columnCount,
-                    columnGapPx = spreadGeometry.columnGapPx,
-                    spineCenterXPx = spreadGeometry.spineCenterXPx,
-                )
+            if (!isViewportMeasured) {
+                null
+            } else {
+                with(density) {
+                    val dynamicEdgeReservePx = resolveReaderCaptionEdgeReservePx(this)
+                    ReaderLayoutConfig(
+                        viewportWidthPx = viewportWidthPx,
+                        viewportHeightPx = viewportHeightPx,
+                        fontSizePx = liveFontSizeSp.sp.toPx(),
+                        lineDistancePx = liveLineDistanceDp.dp.toPx(),
+                        paragraphDistancePx = liveParagraphDistanceDp.dp.toPx(),
+                        pageEdgeDistancePx = livePageEdgeDistanceDp.dp.toPx(),
+                        headerReservePx = dynamicEdgeReservePx,
+                        footerReservePx = dynamicEdgeReservePx,
+                        typeface = palette.customTypeface,
+                        isVerticalBunkobon = preferences.readerPageTurnMode == ReaderPageTurnMode.VERTICAL_BUNKOBON,
+                        columnCount = spreadGeometry.columnCount,
+                        columnGapPx = spreadGeometry.columnGapPx,
+                        spineCenterXPx = spreadGeometry.spineCenterXPx,
+                    )
+                }
             }
         }
 
@@ -1468,7 +1446,7 @@ fun UnifiedReaderScreen(
             windowBuffer.openChapter(
                 cid = targetCid,
                 initialAnchor = resolvedInitialAnchor,
-                layoutConfig = latestLayoutConfig,
+                layoutConfig = awaitMeasuredLayoutConfig { latestLayoutConfig },
                 fallbackVid = targetVid,
                 fallbackVolumeTitle = targetVolumeTitle,
                 fallbackChapterTitle = targetChapterTitle,
@@ -1479,6 +1457,7 @@ fun UnifiedReaderScreen(
         // is still in flight, `ChapterWindowBuffer.updateLayoutConfig` records the newest config
         // without cancelling IO so `openChapter` converges directly onto the latest viewport (#235).
         LaunchedEffect(windowBuffer, currentLayoutConfig) {
+            val layoutConfig = currentLayoutConfig ?: return@LaunchedEffect
             val snap = latestWindowSnapshot
             // Preserve any live/in-flight paged target (e.g. fast Page 1 -> Page 2 flip while
             // immersive system bars asynchronously hide and expand viewportHeightPx).
@@ -1504,7 +1483,7 @@ fun UnifiedReaderScreen(
                 null
             }
             windowBuffer.updateLayoutConfig(
-                newConfig = currentLayoutConfig,
+                newConfig = layoutConfig,
                 lockedAnchorOverride = dragLockedAnchor ?: livePagedAnchor,
             )
         }
@@ -1885,7 +1864,7 @@ fun UnifiedReaderScreen(
                     windowBuffer.openChapter(
                         cid = targetCid,
                         initialAnchor = targetAnchor,
-                        layoutConfig = latestLayoutConfig,
+                        layoutConfig = awaitMeasuredLayoutConfig { latestLayoutConfig },
                         fallbackVid = meta?.vid ?: launchRequest.vid,
                         fallbackVolumeTitle = meta?.volumeTitle ?: launchRequest.volumeTitle,
                         fallbackChapterTitle = meta?.chapterTitle ?: launchRequest.chapterTitle,
@@ -2103,7 +2082,7 @@ fun UnifiedReaderScreen(
                 windowBuffer.openChapter(
                     cid = nextCid,
                     initialAnchor = ReadingAnchor(),
-                    layoutConfig = latestLayoutConfig,
+                    layoutConfig = awaitMeasuredLayoutConfig { latestLayoutConfig },
                     fallbackVid = meta?.vid ?: launchRequest.vid,
                     fallbackVolumeTitle = meta?.volumeTitle ?: launchRequest.volumeTitle,
                     fallbackChapterTitle = meta?.chapterTitle ?: launchRequest.chapterTitle,
@@ -2926,7 +2905,7 @@ fun UnifiedReaderScreen(
                                     windowBuffer.openChapter(
                                         cid = targetUndo.cid,
                                         initialAnchor = targetUndo.anchor,
-                                        layoutConfig = latestLayoutConfig,
+                                        layoutConfig = awaitMeasuredLayoutConfig { latestLayoutConfig },
                                         fallbackVid = meta?.vid ?: launchRequest.vid,
                                         fallbackVolumeTitle = meta?.volumeTitle ?: launchRequest.volumeTitle,
                                         fallbackChapterTitle = meta?.chapterTitle ?: launchRequest.chapterTitle,
@@ -2950,16 +2929,20 @@ fun UnifiedReaderScreen(
                     preferences.readerPageTurnMode == ReaderPageTurnMode.CONTINUOUS_SCROLL
                 // Cap the studio panel by the pane (#37): its own height may never push it above
                 // the measured top HUD bar, however short the split-screen pane is. The panel
-                // content scrolls internally when capped. `ReaderHudColumnVerticalPadding` is the
-                // same constant as the bottom HUD `Column`'s vertical padding; a visible
-                // `SnackbarHost` above the panel can still push it higher in the rare case both
-                // are on screen at once.
-                val maxPanelHeightDp = if (topHudBarHeightPx > 0) {
-                    paneMaxHeightDp - with(density) { topHudBarHeightPx.toDp() } -
-                        ReaderHudColumnVerticalPadding
+                // content scrolls internally when capped. The bottom HUD `Column` chrome around
+                // the panel — the navigation bar inset and the column's vertical padding on both
+                // sides — belongs to the same stack, so it is reserved as well. A visible
+                // `SnackbarHost` or undo pill above the panel can still push it higher in the rare
+                // case they are on screen at once.
+                val navBarBottomDp = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
+                val topHudReserveDp = if (isHudVisible && topHudBarHeightPx > 0) {
+                    with(density) { topHudBarHeightPx.toDp() }
                 } else {
-                    paneMaxHeightDp
+                    0.dp
                 }
+                val maxPanelHeightDp = (
+                    paneMaxHeightDp - topHudReserveDp - navBarBottomDp - ReaderHudColumnVerticalPadding * 2
+                ).coerceAtLeast(0.dp)
                 ReaderTypographyReflowOverlay(
                     maxPanelHeightDp = maxPanelHeightDp,
                     fontSizeSp = liveFontSizeSp,
@@ -3500,6 +3483,7 @@ fun UnifiedReaderScreen(
             )
             ModalBottomSheet(
                 onDismissRequest = { isTocSheetOpen = false },
+                sheetState = rememberFullyExpandedSheetState(),
                 modifier = Modifier.testTag(ReaderTestTags.TOC_SHEET),
             ) {
                 Column(
@@ -3605,6 +3589,7 @@ fun UnifiedReaderScreen(
         if (isPageModeSheetOpen) {
             ModalBottomSheet(
                 onDismissRequest = { isPageModeSheetOpen = false },
+                sheetState = rememberFullyExpandedSheetState(),
             ) {
                 Column(
                     modifier = Modifier
@@ -3682,6 +3667,7 @@ fun UnifiedReaderScreen(
         if (isBookmarksSheetOpen) {
             ModalBottomSheet(
                 onDismissRequest = { isBookmarksSheetOpen = false },
+                sheetState = rememberFullyExpandedSheetState(),
                 modifier = Modifier.testTag(ReaderTestTags.BOOKMARKS_SHEET),
             ) {
                 Column(
@@ -4526,6 +4512,146 @@ private class InFlightStepTarget(
     var targetVirtualPage: Int,
     var coordinateRevision: Long,
 )
+
+/**
+ * Sheet state shared by the reader's bottom sheets: always open fully expanded.
+ *
+ * In a short split-screen pane the partially-expanded stop reveals little more than a sheet's title
+ * row and hides every control below it until the sheet is dragged up. Opening fully expanded keeps
+ * everything reachable however short the pane is; on a tall phone the sheets simply open at their
+ * full height instead of peeking first.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun rememberFullyExpandedSheetState(): SheetState = rememberBottomSheetState(
+    // All three parameters are required in material3 1.5.0 (no defaults). This is the exact
+    // mapping the deprecated `rememberModalBottomSheetState(skipPartiallyExpanded = true)`
+    // performs internally: omitting `PartiallyExpanded` from `visibleValues` is what makes the
+    // sheet open fully expanded.
+    SheetValue.Hidden,
+    setOf(SheetValue.Hidden, SheetValue.Expanded),
+) { true }
+
+/**
+ * Suspends until a real (non-empty) viewport exists and returns its layout config.
+ *
+ * A pane is unmeasured (`0 x 0`) on its first frame and again for a frame or two while a
+ * split-screen divider settles or a freeform window is collapsed. Opening a chapter against a
+ * fabricated viewport would only have to be redone once real bounds arrive, so callers wait for them.
+ */
+private suspend fun awaitMeasuredLayoutConfig(
+    currentLayoutConfig: () -> ReaderLayoutConfig?,
+): ReaderLayoutConfig = snapshotFlow { currentLayoutConfig() }.filterNotNull().first()
+
+/**
+ * Whether [activity]'s window is in multi-window mode (split-screen, freeform / desktop windowing,
+ * picture-in-picture), as reactive state.
+ *
+ * `Activity.isInMultiWindowMode` is a plain query, so it is read once here and kept current through
+ * `OnMultiWindowModeChangedProvider`: the manifest's `configChanges` keeps the Activity alive across
+ * split-screen entry and exit, so nothing else would tell Compose that the mode has changed.
+ */
+@Composable
+private fun rememberIsInMultiWindowMode(activity: Activity?): State<Boolean> {
+    val isInMultiWindowMode = remember(activity) {
+        mutableStateOf(activity?.isInMultiWindowMode == true)
+    }
+    DisposableEffect(activity) {
+        val provider = activity as? OnMultiWindowModeChangedProvider
+            ?: return@DisposableEffect onDispose { }
+        val listener = Consumer<MultiWindowModeChangedInfo> { change ->
+            isInMultiWindowMode.value = change.isInMultiWindowMode
+        }
+        provider.addOnMultiWindowModeChangedListener(listener)
+        onDispose { provider.removeOnMultiWindowModeChangedListener(listener) }
+    }
+    return isInMultiWindowMode
+}
+
+/**
+ * Everything the reader changes about its window's system bars while it is on screen.
+ *
+ * - **Fullscreen** ([apply] with `isInMultiWindowMode = false`): the reader owns the bars. The
+ *   navigation bar is always hidden, the status bar follows the HUD / lightbox, and both take the
+ *   reader-driven light/dark icon appearance.
+ * - **Multi-window** ([apply] with `isInMultiWindowMode = true`): the system owns the bars, because
+ *   hiding them clips the pane against its sibling app and makes the insets jitter on every focus
+ *   change (#37). The reader releases them: both bars are shown again and the appearance it found
+ *   on taking over is put back.
+ * - [restore]: puts that appearance back for good when the reader leaves the composition.
+ *
+ * The found state is captured right before the first mutation of each takeover, so a
+ * fullscreen -> multi-window -> fullscreen round trip ends up restoring the same state as a reader
+ * that never left fullscreen.
+ */
+private class ReaderSystemBars(private val window: Window?, private val view: View) {
+    private val controller: WindowInsetsControllerCompat? =
+        window?.let { WindowCompat.getInsetsController(it, view) }
+
+    private var foundLightStatusBars: Boolean? = null
+    private var foundLightNavigationBars: Boolean? = null
+    private var foundSystemBarsBehavior: Int? = null
+    private var foundNavigationBarContrastEnforced: Boolean? = null
+
+    /** `true` while the reader owns the bars: since the last takeover and until the next release. */
+    private var isTakenOver = false
+
+    fun apply(isInMultiWindowMode: Boolean, shouldUseLightBars: Boolean, shouldShowStatusBar: Boolean) {
+        val insetsController = controller ?: return
+        val hostWindow = window ?: return
+        if (isInMultiWindowMode) {
+            release(insetsController, hostWindow)
+            return
+        }
+        if (!isTakenOver) {
+            foundLightStatusBars = insetsController.isAppearanceLightStatusBars
+            foundLightNavigationBars = insetsController.isAppearanceLightNavigationBars
+            foundSystemBarsBehavior = insetsController.systemBarsBehavior
+            foundNavigationBarContrastEnforced = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                hostWindow.isNavigationBarContrastEnforced
+            } else {
+                null
+            }
+            isTakenOver = true
+        }
+        insetsController.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        insetsController.isAppearanceLightStatusBars = shouldUseLightBars
+        insetsController.isAppearanceLightNavigationBars = shouldUseLightBars
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            hostWindow.isNavigationBarContrastEnforced = false
+        }
+        // Always hide the bottom system navigation bar in reading mode so night mode is never
+        // ruined by a bright/contrasting gesture bar; swipe up reveals transiently.
+        insetsController.hide(WindowInsetsCompat.Type.navigationBars())
+        if (shouldShowStatusBar) {
+            insetsController.show(WindowInsetsCompat.Type.statusBars())
+        } else {
+            insetsController.hide(WindowInsetsCompat.Type.statusBars())
+        }
+    }
+
+    /** Restores the pre-reader state when the reader leaves the composition. */
+    fun restore() {
+        val insetsController = controller ?: return
+        val hostWindow = window ?: return
+        release(insetsController, hostWindow)
+    }
+
+    /** Hands the bars back to the system. A no-op unless the reader currently owns them. */
+    private fun release(insetsController: WindowInsetsControllerCompat, hostWindow: Window) {
+        if (!isTakenOver) return
+        isTakenOver = false
+        val contrastEnforced = foundNavigationBarContrastEnforced
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && contrastEnforced != null) {
+            hostWindow.isNavigationBarContrastEnforced = contrastEnforced
+        }
+        foundSystemBarsBehavior?.let { insetsController.systemBarsBehavior = it }
+        foundLightStatusBars?.let { insetsController.isAppearanceLightStatusBars = it }
+        foundLightNavigationBars?.let { insetsController.isAppearanceLightNavigationBars = it }
+        insetsController.show(WindowInsetsCompat.Type.systemBars())
+    }
+}
 
 private fun Context.findHostActivity(): Activity? {
     var cur: Context? = this
