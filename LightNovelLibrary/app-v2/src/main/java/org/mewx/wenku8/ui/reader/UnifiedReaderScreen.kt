@@ -635,6 +635,15 @@ fun UnifiedReaderScreen(
     ) {
         mutableStateOf(null)
     }
+    var activeArtbookSourceAnchor by remember(launchRequest.aid) {
+        mutableStateOf<ArtbookSourceAnchor?>(null)
+    }
+    var hiddenInlineIllustrationKey by remember(launchRequest.aid) {
+        mutableStateOf<Pair<Int, Int>?>(null)
+    }
+    val illustrationAnchorRegistry = remember(launchRequest.aid) {
+        ReaderIllustrationAnchorRegistry()
+    }
     // Live reading position persisted in saved instance state so Activity recreation (e.g. system
     // dark-mode/locale change or process death) restores the exact active chapter & anchor even
     // after reading across multiple chapters or jumping away from an initial bookmark anchor.
@@ -1861,9 +1870,11 @@ fun UnifiedReaderScreen(
             urls: List<String>,
             clickedIdx: Int,
             isAutoEnteredForChapter: Boolean = false,
+            sourceAnchor: ArtbookSourceAnchor? = null,
         ) {
             if (urls.isEmpty()) return
             val safeIdx = clickedIdx.coerceIn(0, urls.lastIndex)
+            activeArtbookSourceAnchor = if (isAutoEnteredForChapter) null else sourceAnchor
             activeArtbookState = ReaderActiveArtbookState(
                 cid = cid,
                 chapterTitle = chapterTitle,
@@ -1919,6 +1930,7 @@ fun UnifiedReaderScreen(
                 val rememberedIdx = (lastVolumePeekIndexByVid[targetVid] ?: 0)
                     .coerceIn(0, cachedUrls.lastIndex)
                 isHudVisible = false
+                activeArtbookSourceAnchor = null
                 activeArtbookState = ReaderActiveArtbookState(
                     cid = firstIllus.cid,
                     volumeVid = targetVid,
@@ -1940,6 +1952,7 @@ fun UnifiedReaderScreen(
                         val rememberedIdx = (lastVolumePeekIndexByVid[targetVid] ?: 0)
                             .coerceIn(0, urls.lastIndex)
                         isHudVisible = false
+                        activeArtbookSourceAnchor = null
                         activeArtbookState = ReaderActiveArtbookState(
                             cid = firstIllus.cid,
                             volumeVid = targetVid,
@@ -2210,18 +2223,37 @@ fun UnifiedReaderScreen(
                 }
             },
             onIllustrationClicked = { clickedUrl, clickedIdx ->
+                val activeCid = snapshot.activeChapter?.cid ?: launchRequest.cid
                 val urls = if (currentIllustrations.isNotEmpty()) {
                     currentIllustrations
                 } else {
                     listOf(clickedUrl)
                 }
                 openArtbookGallery(
-                    cid = snapshot.activeChapter?.cid ?: launchRequest.cid,
+                    cid = activeCid,
                     chapterTitle = snapshot.activeChapter?.chapterTitle ?: launchRequest.chapterTitle,
                     urls = urls,
                     clickedIdx = clickedIdx,
+                    sourceAnchor = illustrationAnchorRegistry.resolve(activeCid, clickedIdx),
                 )
             },
+            onIllustrationClickedWithAnchor = { clickedUrl, clickedIdx, anchor ->
+                val activeCid = snapshot.activeChapter?.cid ?: launchRequest.cid
+                val urls = if (currentIllustrations.isNotEmpty()) {
+                    currentIllustrations
+                } else {
+                    listOf(clickedUrl)
+                }
+                openArtbookGallery(
+                    cid = activeCid,
+                    chapterTitle = snapshot.activeChapter?.chapterTitle ?: launchRequest.chapterTitle,
+                    urls = urls,
+                    clickedIdx = clickedIdx,
+                    sourceAnchor = anchor ?: illustrationAnchorRegistry.resolve(activeCid, clickedIdx),
+                )
+            },
+            hiddenIllustrationKey = hiddenInlineIllustrationKey,
+            illustrationAnchorRegistry = illustrationAnchorRegistry,
             onContinuousScrollAnchorChanged = { scrollAnchor, progressFraction ->
                 continuousScrollAnchor = scrollAnchor
                 continuousScrollProgress = progressFraction
@@ -2350,6 +2382,7 @@ fun UnifiedReaderScreen(
                         }
 
                         val openCurrentIllustrations = {
+                            val activeCid = snapshot.activeChapter?.cid ?: launchRequest.cid
                             val curImgIdx = resolveActiveIllustrationIndexForHud(
                                 pageTurnMode = preferences.readerPageTurnMode,
                                 activeReaderPage = snapshot.activeReaderPage,
@@ -2358,10 +2391,11 @@ fun UnifiedReaderScreen(
                             )
                             isHudVisible = false
                             openArtbookGallery(
-                                cid = snapshot.activeChapter?.cid ?: launchRequest.cid,
+                                cid = activeCid,
                                 chapterTitle = snapshot.activeChapter?.chapterTitle ?: launchRequest.chapterTitle,
                                 urls = currentIllustrations,
                                 clickedIdx = curImgIdx,
+                                sourceAnchor = illustrationAnchorRegistry.resolve(activeCid, curImgIdx),
                             )
                         }
                         val peekLabel = stringResource(R.string.reader_action_peek_volume_illustrations)
@@ -3756,6 +3790,8 @@ fun UnifiedReaderScreen(
                                 (novelModeOverriddenCids + openArtbook.cid).distinct().toIntArray()
                         }
                         activeArtbookState = null
+                        activeArtbookSourceAnchor = null
+                        hiddenInlineIllustrationKey = null
                         val loadedCur = snapshot.currentSlot as? ChapterWindowSlot.Loaded
                         if (loadedCur != null && loadedCur.chapter.cid == openArtbook.cid) {
                             val targetLocalPage = loadedCur.layout.pages.indexOfFirst { page ->
@@ -3793,6 +3829,8 @@ fun UnifiedReaderScreen(
                 onPreviousChapter = if (canShowChapterControls && prevChapterCid != null) {
                     {
                         activeArtbookState = null
+                        activeArtbookSourceAnchor = null
+                        hiddenInlineIllustrationKey = null
                         jumpToChapterWithUndo(prevChapterCid)
                     }
                 } else {
@@ -3801,6 +3839,8 @@ fun UnifiedReaderScreen(
                 onNextChapter = if (canShowChapterControls && nextChapterCid != null) {
                     {
                         activeArtbookState = null
+                        activeArtbookSourceAnchor = null
+                        hiddenInlineIllustrationKey = null
                         jumpToChapterWithUndo(nextChapterCid)
                     }
                 } else {
@@ -3809,8 +3849,26 @@ fun UnifiedReaderScreen(
                 assetSearchRoots = appAssetRoots,
                 imageFileResolver = artbookImageFileResolver,
                 ioDispatcher = ioDispatcher,
+                sourceAnchor = if (isAutoEntered || isTempPeek) null else activeArtbookSourceAnchor,
+                returnAnchorProvider = if (isAutoEntered || isTempPeek) {
+                    null
+                } else {
+                    { imgIdx, _ ->
+                        illustrationAnchorRegistry.resolve(openArtbook.cid, imgIdx)
+                    }
+                },
+                onActiveHiddenImageChanged = { hiddenImgIdx, _ ->
+                    hiddenInlineIllustrationKey = if (!isAutoEntered && !isTempPeek && hiddenImgIdx != null) {
+                        openArtbook.cid to hiddenImgIdx
+                    } else {
+                        null
+                    }
+                },
+                skipEnterExitAnimation = isAutoEntered,
                 onDismiss = {
                     activeArtbookState = null
+                    activeArtbookSourceAnchor = null
+                    hiddenInlineIllustrationKey = null
                     if (isAutoEntered) {
                         ttsController.stopAndDismiss()
                         onNavigateBack()
