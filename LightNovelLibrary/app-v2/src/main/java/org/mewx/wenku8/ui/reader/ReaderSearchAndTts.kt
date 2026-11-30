@@ -68,6 +68,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -307,14 +308,24 @@ fun ReaderInBookSearchSheet(
             .coerceAtLeast(if (activeChapterAst != null) 1 else 0)
     }
 
+    // `skipPartiallyExpanded` (#37): in a short split-screen pane the partial-expansion peek only
+    // reveals the title + input, hiding the scope chips below the fold. Opening fully expanded
+    // keeps every control reachable however short the pane is. This applies globally, not only
+    // in multi-window: a tall results sheet on a fullscreen phone now also opens fully expanded
+    // instead of peeking first — a deliberate simplification for one consistent behavior.
+    val searchSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = searchSheetState,
         modifier = Modifier.testTag(ReaderTestTags.SEARCH_SHEET),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 320.dp, max = 560.dp)
+                // No `min` height (#37): a fabricated minimum taller than a short split-screen
+                // pane pushes the scope chips out of the visible sheet area. The sheet container
+                // already caps the content at the pane height.
+                .heightIn(max = 560.dp)
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
             Text(

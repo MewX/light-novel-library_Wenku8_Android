@@ -38,6 +38,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -121,6 +123,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -200,6 +203,9 @@ import org.mewx.wenku8.ui.theme.isSystemIgnoringAppOrientationLock
 import java.io.File
 import java.time.LocalDate
 import kotlin.math.roundToInt
+
+/** Vertical padding of the bottom HUD `Column`; the typography-panel height cap reserves exactly this. */
+private val ReaderHudColumnVerticalPadding = 10.dp
 
 /** Semantic UI test tags for Robolectric & instrumented tests on `UnifiedReaderScreen` (`P5.2`). */
 object ReaderTestTags {
@@ -1172,23 +1178,29 @@ fun UnifiedReaderScreen(
 
     val applyReaderSystemBarsState = remember(context, view) {
         {
-            val window = context.findHostActivity()?.window
+            val hostActivity = context.findHostActivity()
+            val window = hostActivity?.window
             if (window != null) {
                 val controller = WindowCompat.getInsetsController(window, view)
                 controller.systemBarsBehavior =
                     WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 controller.isAppearanceLightStatusBars = latestShouldUseLightBars
                 controller.isAppearanceLightNavigationBars = latestShouldUseLightBars
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    window.isNavigationBarContrastEnforced = false
-                }
-                // Always hide the bottom system navigation bar in reading mode so night mode is
-                // never ruined by a bright/contrasting gesture bar; swipe up reveals transiently.
-                controller.hide(WindowInsetsCompat.Type.navigationBars())
-                if (latestShouldShowStatusBar) {
-                    controller.show(WindowInsetsCompat.Type.statusBars())
-                } else {
-                    controller.hide(WindowInsetsCompat.Type.statusBars())
+                // In multi-window (split-screen / freeform) the system owns the bars: hiding them
+                // would clip the reader pane against the sibling app and break the divider drag.
+                val inMultiWindow = hostActivity.isInMultiWindowMode
+                if (!inMultiWindow) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        window.isNavigationBarContrastEnforced = false
+                    }
+                    // Always hide the bottom system navigation bar in reading mode so night mode is
+                    // never ruined by a bright/contrasting gesture bar; swipe up reveals transiently.
+                    controller.hide(WindowInsetsCompat.Type.navigationBars())
+                    if (latestShouldShowStatusBar) {
+                        controller.show(WindowInsetsCompat.Type.statusBars())
+                    } else {
+                        controller.hide(WindowInsetsCompat.Type.statusBars())
+                    }
                 }
             }
         }
@@ -1244,11 +1256,19 @@ fun UnifiedReaderScreen(
         runCatching { focusRequester.requestFocus() }
     }
 
-    val cutoutInsets = WindowInsets.displayCutout
-    val safeLeftPx = cutoutInsets.getLeft(density, androidx.compose.ui.unit.LayoutDirection.Ltr)
-    val safeRightPx = cutoutInsets.getRight(density, androidx.compose.ui.unit.LayoutDirection.Ltr)
-    val safeTopPx = cutoutInsets.getTop(density)
-    val safeBottomPx = cutoutInsets.getBottom(density)
+    // In multi-window the bars stay visible (#37: never hide them), so the reader's safe insets
+    // must be the per-edge union of `systemBars` and `displayCutout`; fullscreen keeps the
+    // display-cutout-only behavior because the bars are hidden by the reader itself.
+    val hostActivityForInsets = context.findHostActivity()
+    val readerSafeInsets = if (hostActivityForInsets?.isInMultiWindowMode == true) {
+        WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    } else {
+        WindowInsets.displayCutout
+    }
+    val safeLeftPx = readerSafeInsets.getLeft(density, androidx.compose.ui.unit.LayoutDirection.Ltr)
+    val safeRightPx = readerSafeInsets.getRight(density, androidx.compose.ui.unit.LayoutDirection.Ltr)
+    val safeTopPx = readerSafeInsets.getTop(density)
+    val safeBottomPx = readerSafeInsets.getBottom(density)
 
     val verticalHingeBounds by produceState<ReaderVerticalHingeBounds?>(
         initialValue = null,
@@ -1289,8 +1309,16 @@ fun UnifiedReaderScreen(
             }
             .testTag(ReaderTestTags.SCREEN),
     ) {
-        val viewportWidthPx = (constraints.maxWidth - safeLeftPx - safeRightPx).coerceAtLeast(320)
-        val viewportHeightPx = (constraints.maxHeight - safeTopPx - safeBottomPx).coerceAtLeast(360)
+        // No hard-coded px floors (#37): a short split-screen pane must paginate against its REAL
+        // height. If the frame is unmeasured (a 0x0 pane before the divider settles) or fully
+        // consumed by safe insets, compose nothing and never open a chapter against a fabricated
+        // viewport.
+        val viewportWidthPx = constraints.maxWidth - safeLeftPx - safeRightPx
+        val viewportHeightPx = constraints.maxHeight - safeTopPx - safeBottomPx
+        val paneMaxHeightDp = with(density) { constraints.maxHeight.toDp() }
+        if (viewportWidthPx <= 0 || viewportHeightPx <= 0) {
+            return@BoxWithConstraints
+        }
 
         val spreadGeometry = remember(
             preferences.readerColumnMode,
@@ -1454,13 +1482,16 @@ fun UnifiedReaderScreen(
             val snap = latestWindowSnapshot
             // Preserve any live/in-flight paged target (e.g. fast Page 1 -> Page 2 flip while
             // immersive system bars asynchronously hide and expand viewportHeightPx).
+            // Anchor to `currentPage`, never `targetPage`: `targetPage` flips to the swipe target
+            // once the drag crosses Pager's 56dp position threshold (~13-15% of a page) while the
+            // page being read (`currentPage`, flips at 50%) still fills most of the viewport.
             val livePagedAnchor = if (preferences.readerPageTurnMode != ReaderPageTurnMode.CONTINUOUS_SCROLL) {
                 val stepTarget = (inFlightStepRef[0] ?: interruptedStepRef[0])
                     ?.takeIf { it.coordinateRevision == snap.coordinateRevision }
                     ?.targetVirtualPage
                 val candidateVirtual = stepTarget
                     ?: if (syncedSnapshotTracker.revision == snap.coordinateRevision) {
-                        if (pagerState.isScrollInProgress) pagerState.targetPage else pagerState.currentPage
+                        pagerState.currentPage
                     } else {
                         null
                     }
@@ -2190,7 +2221,7 @@ fun UnifiedReaderScreen(
             contentHighlight = contentHighlight,
             continuousScrollJumpCommand = continuousScrollJumpCommand,
             parchmentAssets = parchmentAssets,
-            contentSafeInsets = cutoutInsets,
+            contentSafeInsets = readerSafeInsets,
             isDualColumnSpread = spreadGeometry.isDualColumn,
             dualColumnSpineCenterXPx = if (spreadGeometry.isDualColumn) {
                 spreadGeometry.spineCenterXPx + safeLeftPx
@@ -2322,6 +2353,7 @@ fun UnifiedReaderScreen(
         }
 
         // Top HUD Bar (hidden while dragging a live-reflow slider).
+        var topHudBarHeightPx by remember { mutableIntStateOf(0) }
         AnimatedVisibility(
             visible = isHudVisible && activeDraggingSlider == null,
             enter = fadeIn(),
@@ -2334,6 +2366,7 @@ fun UnifiedReaderScreen(
                 tonalElevation = 3.dp,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onSizeChanged { topHudBarHeightPx = it.height }
                     .einkHairlineBorder(MaterialTheme.shapes.extraSmall)
                     .testTag(ReaderTestTags.HUD_TOP_BAR),
             ) {
@@ -2783,7 +2816,7 @@ fun UnifiedReaderScreen(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = ReaderHudColumnVerticalPadding),
         ) {
             SnackbarHost(
                 hostState = snackbarHostState,
@@ -2915,7 +2948,20 @@ fun UnifiedReaderScreen(
             if (isTypographyPanelOpen) {
                 val isContinuousScrollMode =
                     preferences.readerPageTurnMode == ReaderPageTurnMode.CONTINUOUS_SCROLL
+                // Cap the studio panel by the pane (#37): its own height may never push it above
+                // the measured top HUD bar, however short the split-screen pane is. The panel
+                // content scrolls internally when capped. `ReaderHudColumnVerticalPadding` is the
+                // same constant as the bottom HUD `Column`'s vertical padding; a visible
+                // `SnackbarHost` above the panel can still push it higher in the rare case both
+                // are on screen at once.
+                val maxPanelHeightDp = if (topHudBarHeightPx > 0) {
+                    paneMaxHeightDp - with(density) { topHudBarHeightPx.toDp() } -
+                        ReaderHudColumnVerticalPadding
+                } else {
+                    paneMaxHeightDp
+                }
                 ReaderTypographyReflowOverlay(
+                    maxPanelHeightDp = maxPanelHeightDp,
                     fontSizeSp = liveFontSizeSp,
                     lineDistanceDp = liveLineDistanceDp,
                     paragraphDistanceDp = liveParagraphDistanceDp,
@@ -3954,6 +4000,7 @@ internal fun resolveReaderTypographyPanelMaxHeightDp(viewportHeightDp: Dp): Dp {
 
 @Composable
 private fun ReaderTypographyReflowOverlay(
+    maxPanelHeightDp: Dp,
     fontSizeSp: Int,
     lineDistanceDp: Int,
     paragraphDistanceDp: Int,
@@ -4046,7 +4093,17 @@ private fun ReaderTypographyReflowOverlay(
         modifier = Modifier
             .widthIn(max = 640.dp)
             .fillMaxWidth()
-            .then(if (isCapsuleMode) Modifier else Modifier.heightIn(max = panelMaxHeightDp))
+            .then(
+                if (isCapsuleMode) {
+                    Modifier
+                } else {
+                    // Take the stricter of the master-side landscape/portrait budget
+                    // (`panelMaxHeightDp`, JVM-tested) and the measured, inset-aware pane cap
+                    // (`maxPanelHeightDp`, #37): in short split-screen panes the measured cap
+                    // binds, on tall fullscreen phones the 460dp budget does.
+                    Modifier.heightIn(max = minOf(panelMaxHeightDp, maxPanelHeightDp))
+                },
+            )
             .einkHairlineBorder(containerShape)
             .testTag(
                 if (isCapsuleMode) {
