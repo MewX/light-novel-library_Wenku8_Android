@@ -78,6 +78,13 @@
     <string name="setting_default_home_title">預設啟動頁</string>
     <string name="setting_default_home_latest">最新更新 (預設)</string>
     <string name="setting_default_home_bookshelf">本地書架</string>
+    <string name="setting_screen_orientation_title">螢幕方向</string>
+    <string name="setting_screen_orientation_desc">套用於整個應用程式，保持各介面旋轉方向一致</string>
+    <string name="setting_screen_orientation_auto">自動（跟隨系統）</string>
+    <string name="setting_screen_orientation_portrait">鎖定直向</string>
+    <string name="setting_screen_orientation_landscape">鎖定橫向</string>
+    <string name="setting_screen_orientation_reader_desc">套用於整個應用程式</string>
+    <string name="setting_screen_orientation_system_managed_note">Android 16+ 大螢幕裝置或分割畫面模式下，螢幕方向由系統自動接管；摺疊機切換至外螢幕後仍會生效</string>
 
     <!-- Network Diagnostics & Auto-Routing (P2.3) -->
     <string name="diag_title">網絡檢測</string>
