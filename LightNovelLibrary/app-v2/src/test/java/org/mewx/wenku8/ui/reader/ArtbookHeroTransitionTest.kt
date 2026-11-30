@@ -4,15 +4,23 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -264,6 +272,80 @@ class ArtbookHeroTransitionTest {
                 viewportHeightPx = 892f,
             ),
         )
+        // lerped rect & default parameters of computeDisplayedImageRect / captureArtbookSourceAnchorFromCoordinates
+        val midRect = ArtbookHeroTransitionMath.lerpRect(
+            start = Rect(0f, 100f, 100f, 200f),
+            stop = Rect(100f, 300f, 300f, 700f),
+            fraction = 0.5f,
+        )
+        assertEquals(Rect(50f, 200f, 200f, 450f), midRect)
+        val idleDisplayed = ArtbookHeroTransitionMath.computeDisplayedImageRect(
+            fittedRect = portraitFitted,
+            viewportWidthPx = 400f,
+            viewportHeightPx = 800f,
+        )
+        assertEquals(portraitFitted, idleDisplayed)
+        assertNull(
+            captureArtbookSourceAnchorFromCoordinates(
+                coordinates = null,
+                cornerRadiusDp = 8f,
+                imageUrl = "https://pic.wenku8.com/pictures/1/1/1.jpg",
+            ),
+        )
+    }
+
+    @Test
+    fun heroFlightCanvas_rendersClippedSourcePixelsAtStartAndFullTargetPixelsAtEnd() {
+        val redBmp = createTestBitmap(100, 100, AndroidColor.RED)
+        var progress by mutableFloatStateOf(0f)
+        var drawAlpha by mutableFloatStateOf(1f)
+
+        composeTestRule.setContent {
+            Box(
+                modifier = Modifier
+                    .size(200.dp)
+                    .background(Color.Blue),
+            ) {
+                ArtbookHeroFlightCanvas(
+                    bitmap = redBmp,
+                    startRectProvider = { Rect(20f, 20f, 80f, 80f) },
+                    endRectProvider = { Rect(0f, 0f, 200f, 200f) },
+                    startClipRectProvider = { Rect(20f, 40f, 80f, 80f) }, // simulates top-clipped scrolled card
+                    endClipRectProvider = { Rect(0f, 0f, 200f, 200f) },
+                    startCornerRadiusPx = 8f,
+                    endCornerRadiusPx = 0f,
+                    progressProvider = { progress },
+                    alphaProvider = { drawAlpha },
+                    modifier = Modifier.testTag(ArtbookTestTags.HERO_FLIGHT_CANVAS),
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // t = 0: inside visible clip (50, 60) is red; clipped-out top strip (50, 25) & outer (160, 160) show blue!
+        val startPixels = composeTestRule.onNodeWithTag(ArtbookTestTags.HERO_FLIGHT_CANVAS)
+            .captureToImage()
+            .toPixelMap()
+        assertTrue("Visible region at t=0 should be painted red", startPixels[50, 60].red > 0.8f && startPixels[50, 60].blue < 0.1f)
+        assertTrue("Clipped top strip at t=0 must remain blue backdrop", startPixels[50, 25].blue > 0.8f && startPixels[50, 25].red < 0.1f)
+        assertTrue("Region outside source rect at t=0 must remain blue backdrop", startPixels[160, 160].blue > 0.8f && startPixels[160, 160].red < 0.1f)
+
+        // t = 1: full viewport (including top & bottom-right) is now painted red!
+        progress = 1f
+        composeTestRule.waitForIdle()
+        val endPixels = composeTestRule.onNodeWithTag(ArtbookTestTags.HERO_FLIGHT_CANVAS)
+            .captureToImage()
+            .toPixelMap()
+        assertTrue("Top strip should unclip to red at t=1", endPixels[50, 25].red > 0.8f && endPixels[50, 25].blue < 0.1f)
+        assertTrue("Bottom-right should fill target rect red at t=1", endPixels[160, 160].red > 0.8f && endPixels[160, 160].blue < 0.1f)
+
+        // alpha = 0: early return leaves blue backdrop untouched
+        drawAlpha = 0f
+        composeTestRule.waitForIdle()
+        val hiddenPixels = composeTestRule.onNodeWithTag(ArtbookTestTags.HERO_FLIGHT_CANVAS)
+            .captureToImage()
+            .toPixelMap()
+        assertTrue("Zero alpha should show blue backdrop", hiddenPixels[100, 100].blue > 0.8f && hiddenPixels[100, 100].red < 0.1f)
     }
 
     @Test
