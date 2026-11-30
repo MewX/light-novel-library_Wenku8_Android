@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -88,6 +89,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -100,8 +102,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -115,6 +120,7 @@ import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.BitmapImage
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -142,6 +148,8 @@ import org.mewx.wenku8.ui.discovery.bookStatusLeadingIcon
 import org.mewx.wenku8.ui.discovery.formatBookStatusLabel
 import org.mewx.wenku8.ui.profile.formatByteSize
 import org.mewx.wenku8.ui.reader.ArtbookLightboxOverlay
+import org.mewx.wenku8.ui.reader.ArtbookSourceAnchor
+import org.mewx.wenku8.ui.reader.captureArtbookSourceAnchorFromCoordinates
 import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.LocalWenku8SharedTransition
 import org.mewx.wenku8.ui.theme.Wenku8SharedElementKeys
@@ -238,6 +246,15 @@ fun NovelDetailScreen(
     onAuthorClicked: (String) -> Unit = {},
     onTagClicked: (String) -> Unit = {},
     onOpenCoverLightbox: ((title: String, coverUrl: String) -> Unit)? = null,
+    onOpenCoverLightboxWithAnchor: (
+        (
+            title: String,
+            coverUrl: String,
+            anchor: ArtbookSourceAnchor?,
+            liveAnchorProvider: () -> ArtbookSourceAnchor?,
+        ) -> Unit
+    )? = null,
+    isExternalCoverLightboxHidingArtwork: Boolean = false,
     coverLightboxImageFileResolver: (suspend (String) -> File?)? = null,
     bannerPlacement: InlineBannerPlacement = InlineBannerPlacement.NOVEL_DETAIL_STANDARD,
     bannerRequestNonce: Int = 0,
@@ -304,6 +321,9 @@ fun NovelDetailScreen(
     var isReverseVolumeOrder by rememberSaveable(aid) { mutableStateOf(false) }
     var isDownloaderSheetOpen by rememberSaveable(aid) { mutableStateOf(false) }
     var showInlineCoverLightbox by rememberSaveable(aid) { mutableStateOf(false) }
+    var inlineCoverLightboxAnchor by remember(aid) { mutableStateOf<ArtbookSourceAnchor?>(null) }
+    var inlineCoverLiveAnchorProvider by remember(aid) { mutableStateOf<(() -> ArtbookSourceAnchor?)?>(null) }
+    var isInlineCoverLightboxHidingArtwork by remember(aid) { mutableStateOf(false) }
     var pendingCacheClearTarget by remember(aid) { mutableStateOf<PendingDetailCacheClearTarget?>(null) }
 
     // Auto-expand either the volume containing reading progress or the first volume on the very
@@ -642,12 +662,27 @@ fun NovelDetailScreen(
                             tags = snapshot.tags,
                             isEinkMode = isEinkMode,
                             sharedTransitionOrigin = sharedTransitionOrigin,
-                            onCoverClicked = {
+                            isCoverHiddenForLightbox = isExternalCoverLightboxHidingArtwork ||
+                                (showInlineCoverLightbox && isInlineCoverLightboxHidingArtwork),
+                            onCoverClicked = { anchor, liveAnchorProvider ->
                                 if (effectiveCoverUrl.isNotBlank()) {
-                                    if (onOpenCoverLightbox != null) {
-                                        onOpenCoverLightbox(displayTitle, effectiveCoverUrl)
-                                    } else {
-                                        showInlineCoverLightbox = true
+                                    when {
+                                        onOpenCoverLightboxWithAnchor != null -> {
+                                            onOpenCoverLightboxWithAnchor(
+                                                displayTitle,
+                                                effectiveCoverUrl,
+                                                anchor,
+                                                liveAnchorProvider,
+                                            )
+                                        }
+                                        onOpenCoverLightbox != null -> {
+                                            onOpenCoverLightbox(displayTitle, effectiveCoverUrl)
+                                        }
+                                        else -> {
+                                            inlineCoverLightboxAnchor = anchor
+                                            inlineCoverLiveAnchorProvider = liveAnchorProvider
+                                            showInlineCoverLightbox = true
+                                        }
                                     }
                                 }
                             },
@@ -1120,7 +1155,17 @@ fun NovelDetailScreen(
                     isSingleImagePreview = true,
                     saveFileNameSuffix = "cover",
                     imageFileResolver = coverLightboxImageFileResolver,
-                    onDismiss = { showInlineCoverLightbox = false },
+                    sourceAnchor = inlineCoverLightboxAnchor,
+                    returnAnchorProvider = { _, _ -> inlineCoverLiveAnchorProvider?.invoke() },
+                    onActiveHiddenImageChanged = { hiddenIndex, _ ->
+                        isInlineCoverLightboxHidingArtwork = hiddenIndex != null
+                    },
+                    onDismiss = {
+                        showInlineCoverLightbox = false
+                        inlineCoverLightboxAnchor = null
+                        inlineCoverLiveAnchorProvider = null
+                        isInlineCoverLightboxHidingArtwork = false
+                    },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -1139,7 +1184,8 @@ private fun NovelHeroHeaderCard(
     tags: List<String>,
     isEinkMode: Boolean,
     sharedTransitionOrigin: String,
-    onCoverClicked: () -> Unit,
+    isCoverHiddenForLightbox: Boolean,
+    onCoverClicked: (ArtbookSourceAnchor?, () -> ArtbookSourceAnchor?) -> Unit,
     onTitleClicked: () -> Unit,
     onAuthorClicked: () -> Unit,
     onTagClicked: (String) -> Unit,
@@ -1256,14 +1302,37 @@ private fun NovelHeroHeaderCard(
                                 .einkHairlineBorder(effectiveCoverShape),
                         ) {
                             val viewCoverLabel = stringResource(R.string.detail_cover_view_action)
+                            val coverCornerRadiusDp = if (isEinkMode) 6f else 16f
+                            val coverCoordsRef = remember(aid) { arrayOfNulls<LayoutCoordinates>(1) }
+                            val coverBitmapRef = remember(aid, coverUrl) { arrayOfNulls<Bitmap>(1) }
+                            DisposableEffect(aid) {
+                                onDispose {
+                                    coverCoordsRef[0] = null
+                                }
+                            }
+                            val readLiveCoverAnchor: () -> ArtbookSourceAnchor? = {
+                                captureArtbookSourceAnchorFromCoordinates(
+                                    coordinates = coverCoordsRef[0],
+                                    cornerRadiusDp = coverCornerRadiusDp,
+                                    imageUrl = coverUrl,
+                                    imageIndex = 0,
+                                    coverAid = aid,
+                                    cachedBitmap = coverBitmapRef[0],
+                                )
+                            }
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .onGloballyPositioned { coords ->
+                                        coverCoordsRef[0] = coords
+                                    }
                                     .testTag(NovelDetailTestTags.COVER_IMAGE_TRIGGER)
                                     .clickable(
                                         enabled = coverUrl.isNotBlank(),
                                         onClickLabel = viewCoverLabel,
-                                        onClick = onCoverClicked,
+                                        onClick = {
+                                            onCoverClicked(readLiveCoverAnchor(), readLiveCoverAnchor)
+                                        },
                                     ),
                             ) {
                                 if (coverUrl.isNotBlank()) {
@@ -1276,7 +1345,14 @@ private fun NovelHeroHeaderCard(
                                         model = coverRequest,
                                         contentDescription = title,
                                         contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
+                                        onSuccess = { success ->
+                                            coverBitmapRef[0] = (success.result.image as? BitmapImage)?.bitmap
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer {
+                                                alpha = if (isCoverHiddenForLightbox) 0f else 1f
+                                            },
                                     )
                                 } else {
                                     Box(

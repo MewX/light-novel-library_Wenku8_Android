@@ -156,6 +156,7 @@ import org.mewx.wenku8.ui.profile.ServerUpgradeRequiredDialog
 import org.mewx.wenku8.ui.profile.openPlayStoreListing
 import org.mewx.wenku8.ui.profile.openSafeBrowserUrl
 import org.mewx.wenku8.ui.reader.ArtbookLightboxOverlay
+import org.mewx.wenku8.ui.reader.ArtbookSourceAnchor
 import org.mewx.wenku8.ui.reader.UnifiedReaderScreen
 import org.mewx.wenku8.ui.reviews.ReviewListScreen
 import org.mewx.wenku8.ui.reviews.ReviewThreadScreen
@@ -545,6 +546,15 @@ fun AdaptiveMainScaffold(
     var activeCoverLightboxUrl by rememberSaveable {
         mutableStateOf("")
     }
+    var activeCoverLightboxAnchor by remember {
+        mutableStateOf<ArtbookSourceAnchor?>(null)
+    }
+    var activeCoverLightboxLiveAnchorProvider by remember {
+        mutableStateOf<(() -> ArtbookSourceAnchor?)?>(null)
+    }
+    var isCoverLightboxHidingSourceArtwork by remember {
+        mutableStateOf(false)
+    }
 
     val scaffoldLifecycleOwner = LocalLifecycleOwner.current
     val latestReaderSessionClock by rememberUpdatedState(readerSessionClockMonoMs)
@@ -561,10 +571,36 @@ fun AdaptiveMainScaffold(
     }
     var hostResumeGeneration by remember { mutableIntStateOf(0) }
 
+    val clearActiveCoverLightbox: () -> Unit = {
+        activeCoverLightboxUrl = ""
+        activeCoverLightboxTitle = ""
+        activeCoverLightboxAnchor = null
+        activeCoverLightboxLiveAnchorProvider = null
+        isCoverLightboxHidingSourceArtwork = false
+    }
+
     val handleOpenCoverLightbox: (String, String) -> Unit = { title, coverUrl ->
         if (coverUrl.isNotBlank()) {
             activeCoverLightboxTitle = title
             activeCoverLightboxUrl = coverUrl
+            activeCoverLightboxAnchor = null
+            activeCoverLightboxLiveAnchorProvider = null
+            isCoverLightboxHidingSourceArtwork = false
+        }
+    }
+
+    val handleOpenCoverLightboxWithAnchor: (
+        String,
+        String,
+        ArtbookSourceAnchor?,
+        () -> ArtbookSourceAnchor?,
+    ) -> Unit = { title, coverUrl, anchor, liveAnchorProvider ->
+        if (coverUrl.isNotBlank()) {
+            activeCoverLightboxTitle = title
+            activeCoverLightboxUrl = coverUrl
+            activeCoverLightboxAnchor = anchor
+            activeCoverLightboxLiveAnchorProvider = liveAnchorProvider
+            isCoverLightboxHidingSourceArtwork = false
         }
     }
 
@@ -604,8 +640,7 @@ fun AdaptiveMainScaffold(
     val handleOpenReader: (ReaderLaunchRequest) -> Unit = { request ->
         onOpenReader(request)
         if (database != null && catalogGateway != null && novelTocSyncRepository != null) {
-            activeCoverLightboxUrl = ""
-            activeCoverLightboxTitle = ""
+            clearActiveCoverLightbox()
             val nowMono = latestReaderSessionClock()
             val hostResumedNow = scaffoldLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
             isHostResumed = hostResumedNow
@@ -678,8 +713,7 @@ fun AdaptiveMainScaffold(
             activeReaderRequest = null
             clearActiveReviewsSession()
             isLoginBottomSheetOpen = false
-            activeCoverLightboxUrl = ""
-            activeCoverLightboxTitle = ""
+            clearActiveCoverLightbox()
 
             if (novelDetailRepository != null &&
                 bookshelfRepository != null &&
@@ -1634,6 +1668,9 @@ fun AdaptiveMainScaffold(
                                                     handleOpenSearchWithSeed(tag, UnifiedSearchMode.NOVEL_TITLE)
                                                 },
                                                 onOpenCoverLightbox = handleOpenCoverLightbox,
+                                                onOpenCoverLightboxWithAnchor = handleOpenCoverLightboxWithAnchor,
+                                                isExternalCoverLightboxHidingArtwork = activeCoverLightboxUrl.isNotBlank() &&
+                                                    isCoverLightboxHidingSourceArtwork,
                                                 bannerPlacement = if (activeElevation != null) {
                                                     InlineBannerPlacement.NOVEL_DETAIL_POST_READING_LARGE
                                                 } else {
@@ -1754,6 +1791,9 @@ fun AdaptiveMainScaffold(
                                         handleOpenSearchWithSeed(tag, UnifiedSearchMode.NOVEL_TITLE)
                                     },
                                     onOpenCoverLightbox = handleOpenCoverLightbox,
+                                    onOpenCoverLightboxWithAnchor = handleOpenCoverLightboxWithAnchor,
+                                    isExternalCoverLightboxHidingArtwork = activeCoverLightboxUrl.isNotBlank() &&
+                                        isCoverLightboxHidingSourceArtwork,
                                     bannerPlacement = if (activeElevation != null) {
                                         InlineBannerPlacement.NOVEL_DETAIL_POST_READING_LARGE
                                     } else {
@@ -1976,10 +2016,14 @@ fun AdaptiveMainScaffold(
                 subtitleOverride = stringResource(R.string.detail_cover_lightbox_subtitle),
                 isSingleImagePreview = true,
                 saveFileNameSuffix = "cover",
-                onDismiss = {
-                    activeCoverLightboxUrl = ""
-                    activeCoverLightboxTitle = ""
+                sourceAnchor = activeCoverLightboxAnchor,
+                returnAnchorProvider = { _, _ ->
+                    activeCoverLightboxLiveAnchorProvider?.invoke() ?: activeCoverLightboxAnchor
                 },
+                onActiveHiddenImageChanged = { hiddenIndex, _ ->
+                    isCoverLightboxHidingSourceArtwork = hiddenIndex != null
+                },
+                onDismiss = clearActiveCoverLightbox,
                 modifier = Modifier.fillMaxSize(),
             )
         }
