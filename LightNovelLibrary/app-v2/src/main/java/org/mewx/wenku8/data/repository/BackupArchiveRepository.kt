@@ -29,6 +29,7 @@ import org.mewx.wenku8.reader.model.ReaderColumnMode
 import org.mewx.wenku8.reader.model.ReaderPageTurnMode
 import org.mewx.wenku8.reader.model.ReaderPaperPreset
 import org.mewx.wenku8.ui.navigation.DefaultHomeDestination
+import org.mewx.wenku8.ui.theme.AppScreenOrientationMode
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -703,6 +704,7 @@ class BackupArchiveRepository(
             put("themeMode", prefs.themeMode.name)
             put("einkModeEnabled", prefs.einkModeEnabled)
             put("defaultHomeDestination", prefs.defaultHomeDestination.name)
+            put("screenOrientationMode", prefs.screenOrientationMode.name)
             put("bookshelfViewMode", prefs.bookshelfViewMode.name)
             put("bookshelfSortMode", prefs.bookshelfSortMode.name)
             put("readerFontSizeSp", prefs.readerFontSizeSp)
@@ -751,6 +753,9 @@ class BackupArchiveRepository(
         val home = runCatching {
             DefaultHomeDestination.valueOf(obj.optString("defaultHomeDestination", fallbackPrefs.defaultHomeDestination.name))
         }.getOrDefault(fallbackPrefs.defaultHomeDestination)
+        val screenOrientationMode = runCatching {
+            AppScreenOrientationMode.valueOf(obj.optString("screenOrientationMode", fallbackPrefs.screenOrientationMode.name))
+        }.getOrDefault(fallbackPrefs.screenOrientationMode)
         val shelfView = runCatching {
             BookshelfViewMode.valueOf(obj.optString("bookshelfViewMode", fallbackPrefs.bookshelfViewMode.name))
         }.getOrDefault(fallbackPrefs.bookshelfViewMode)
@@ -772,6 +777,7 @@ class BackupArchiveRepository(
             themeMode = theme,
             einkModeEnabled = obj.optBoolean("einkModeEnabled", theme == Wenku8ThemeMode.E_INK),
             defaultHomeDestination = home,
+            screenOrientationMode = screenOrientationMode,
             bookshelfViewMode = shelfView,
             bookshelfSortMode = shelfSort,
             readerFontSizeSp = obj.optInt("readerFontSizeSp", fallbackPrefs.readerFontSizeSp),

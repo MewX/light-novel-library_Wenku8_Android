@@ -26,6 +26,7 @@ import org.mewx.wenku8.reader.model.ReaderPageTurnMode
 import org.mewx.wenku8.reader.model.ReaderPaperPreset
 import org.mewx.wenku8.tts.TtsBackendType
 import org.mewx.wenku8.ui.navigation.DefaultHomeDestination
+import org.mewx.wenku8.ui.theme.AppScreenOrientationMode
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import java.io.IOException
 
@@ -52,6 +53,7 @@ data class Wenku8UserPreferences(
     val themeMode: Wenku8ThemeMode = Wenku8ThemeMode.CLASSIC_BLUE,
     val einkModeEnabled: Boolean = false,
     val defaultHomeDestination: DefaultHomeDestination = DefaultHomeDestination.LATEST,
+    val screenOrientationMode: AppScreenOrientationMode = AppScreenOrientationMode.AUTO,
     val bookshelfViewMode: BookshelfViewMode = BookshelfViewMode.GRID,
     val bookshelfSortMode: BookshelfSortMode = BookshelfSortMode.MANUAL_ORDER,
     val readerFontSizeSp: Int = DEFAULT_READER_FONT_SIZE_SP,
@@ -238,6 +240,10 @@ class UserPreferencesRepository(
 
     suspend fun setDefaultHomeDestination(destination: DefaultHomeDestination) {
         dataStore.edit { it[Keys.DEFAULT_HOME_DESTINATION] = destination.name }
+    }
+
+    suspend fun setScreenOrientationMode(mode: AppScreenOrientationMode) {
+        dataStore.edit { it[Keys.SCREEN_ORIENTATION_MODE] = mode.name }
     }
 
     suspend fun setBookshelfViewMode(viewMode: BookshelfViewMode) {
@@ -516,6 +522,7 @@ class UserPreferencesRepository(
             prefs[Keys.THEME_MODE] = imported.themeMode.name
             prefs[Keys.EINK_MODE_ENABLED] = imported.einkModeEnabled
             prefs[Keys.DEFAULT_HOME_DESTINATION] = imported.defaultHomeDestination.name
+            prefs[Keys.SCREEN_ORIENTATION_MODE] = imported.screenOrientationMode.name
             prefs[Keys.BOOKSHELF_VIEW_MODE] = imported.bookshelfViewMode.name
             prefs[Keys.BOOKSHELF_SORT_MODE] = imported.bookshelfSortMode.name
             prefs[Keys.READER_FONT_SIZE_SP] = imported.readerFontSizeSp.coerceIn(
@@ -572,6 +579,10 @@ class UserPreferencesRepository(
             raw = prefs[Keys.DEFAULT_HOME_DESTINATION],
             default = DefaultHomeDestination.LATEST,
         )
+        val screenOrientationMode = enumValueOrDefault(
+            raw = prefs[Keys.SCREEN_ORIENTATION_MODE],
+            default = AppScreenOrientationMode.AUTO,
+        )
         val bookshelfView = enumValueOrDefault(
             raw = prefs[Keys.BOOKSHELF_VIEW_MODE],
             default = BookshelfViewMode.GRID,
@@ -609,6 +620,7 @@ class UserPreferencesRepository(
             themeMode = themeMode,
             einkModeEnabled = einkEnabled,
             defaultHomeDestination = defaultHome,
+            screenOrientationMode = screenOrientationMode,
             bookshelfViewMode = bookshelfView,
             bookshelfSortMode = bookshelfSort,
             readerFontSizeSp = (prefs[Keys.READER_FONT_SIZE_SP]
@@ -689,6 +701,7 @@ class UserPreferencesRepository(
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val EINK_MODE_ENABLED = booleanPreferencesKey("eink_mode_enabled")
         val DEFAULT_HOME_DESTINATION = stringPreferencesKey("default_home_destination")
+        val SCREEN_ORIENTATION_MODE = stringPreferencesKey("screen_orientation_mode")
         val BOOKSHELF_VIEW_MODE = stringPreferencesKey("bookshelf_view_mode")
         val BOOKSHELF_SORT_MODE = stringPreferencesKey("bookshelf_sort_mode")
         val READER_FONT_SIZE_SP = intPreferencesKey("reader_font_size_sp")
