@@ -23,6 +23,7 @@ import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -738,7 +739,7 @@ class ReviewsScreenAndRepositoryTest {
 
     @Test
     fun reviewListScreen_appendPageError_clearsProgressIndicatorAndAllowsManualRetry() {
-        var page2Attempts = 0
+        val page2Attempts = AtomicInteger(0)
         val page1Items = (1..12).map { index ->
             ParsedReviewThreadItem(
                 rid = 2000 + index,
@@ -765,8 +766,7 @@ class ReviewsScreenAndRepositoryTest {
         val gateway = FakeReviewCatalogGateway().apply {
             threadPages[1] = ParsedReviewThreadPage(totalPages = 2, items = page1Items)
             threadPageHandlers[2] = {
-                page2Attempts++
-                if (page2Attempts == 1) {
+                if (page2Attempts.incrementAndGet() == 1) {
                     WenkuApiResult.NetworkError("simulated_timeout")
                 } else {
                     WenkuApiResult.Success(
@@ -804,23 +804,37 @@ class ReviewsScreenAndRepositoryTest {
         // Scroll to bottom -> page 2 fails once, progress bar clears, error card renders without looping.
         composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(11)
         composeTestRule.waitUntil(timeoutMillis = 5_000L) {
-            page2Attempts == 1 &&
+            page2Attempts.get() == 1 &&
+                composeTestRule
+                    .onAllNodes(hasTestTag(ReviewScreensTestTags.REVIEW_LIST_LOADING_INDICATOR))
+                    .fetchSemanticsNodes()
+                    .isEmpty() &&
+                composeTestRule
+                    .onAllNodes(hasTestTag(ReviewScreensTestTags.REVIEW_LIST_APPEND_ERROR))
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+        }
+        // Only scroll to index 12 after REVIEW_LIST_APPEND_ERROR has committed to the LazyColumn so
+        // the Retry button is fully inside the viewport rather than clipped at the bottom edge.
+        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(12)
+        composeTestRule.waitForIdle()
+        assertEquals(1, page2Attempts.get())
+
+        // Tap Retry -> page 2 succeeds and renders the new item.
+        composeTestRule.onNodeWithText("重试").assertIsDisplayed().performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            page2Attempts.get() == 2 &&
+                composeTestRule
+                    .onAllNodes(hasTestTag(ReviewScreensTestTags.REVIEW_LIST_APPEND_ERROR))
+                    .fetchSemanticsNodes()
+                    .isEmpty() &&
                 composeTestRule
                     .onAllNodes(hasTestTag(ReviewScreensTestTags.REVIEW_LIST_LOADING_INDICATOR))
                     .fetchSemanticsNodes()
                     .isEmpty()
         }
+        // Explicitly scroll to index 12 in case LazyColumn clamped upward while Dispatchers.IO was in flight.
         composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(12)
-        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
-            composeTestRule
-                .onAllNodes(hasTestTag(ReviewScreensTestTags.REVIEW_LIST_APPEND_ERROR))
-                .fetchSemanticsNodes()
-                .isNotEmpty()
-        }
-        assertEquals(1, page2Attempts)
-
-        // Tap Retry -> page 2 succeeds and renders the new item.
-        composeTestRule.onNodeWithText("重试").performClick()
         composeTestRule.waitUntil(timeoutMillis = 5_000L) {
             composeTestRule
                 .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}2013"))
@@ -828,7 +842,7 @@ class ReviewsScreenAndRepositoryTest {
                 .isNotEmpty()
         }
         composeTestRule.onNodeWithText("重试后加载的第二页书评").assertIsDisplayed()
-        assertEquals(2, page2Attempts)
+        assertEquals(2, page2Attempts.get())
     }
 
     @Test
