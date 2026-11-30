@@ -1869,6 +1869,260 @@ class ReviewsScreenAndRepositoryTest {
         assertEquals(0, repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC)!!.firstVisibleItemIndex)
     }
 
+    @Test
+    fun evaluateReviewListPagination_guardsPrefetchBoundsAutoFillAndFallsBackToManualLoadMore() {
+        val idle = ReviewListPaginationDecision(
+            shouldAutoAppendNextPage = false,
+            shouldShowManualLoadMore = false,
+        )
+        val autoAppend = ReviewListPaginationDecision(
+            shouldAutoAppendNextPage = true,
+            shouldShowManualLoadMore = false,
+        )
+        val manualLoadMore = ReviewListPaginationDecision(
+            shouldAutoAppendNextPage = false,
+            shouldShowManualLoadMore = true,
+        )
+
+        // 1. Preconditions / loading / error / terminal-page / pre-measure guards always suppress actions.
+        assertEquals(idle, evaluateReviewListPagination(0, 1, 3, false, false, false, false, true, 0, true, false, false))
+        assertEquals(idle, evaluateReviewListPagination(10, 1, 3, false, false, false, true, true, 9, true, false, false))
+        assertEquals(idle, evaluateReviewListPagination(10, 1, 3, true, false, false, false, true, 9, true, false, false))
+        assertEquals(idle, evaluateReviewListPagination(10, 1, 3, false, true, false, false, true, 9, true, false, false))
+        assertEquals(idle, evaluateReviewListPagination(10, 1, 3, false, false, true, false, true, 9, true, false, false))
+        assertEquals(idle, evaluateReviewListPagination(10, 3, 3, false, false, false, false, true, 9, true, false, false))
+        assertEquals(idle, evaluateReviewListPagination(10, 0, 3, false, false, false, false, true, 9, true, false, false))
+        assertEquals(idle, evaluateReviewListPagination(10, 1, 3, false, false, false, false, false, 9, true, false, false))
+        assertEquals(idle, evaluateReviewListPagination(10, 1, 3, false, false, false, false, true, -1, true, false, false))
+
+        // 2. Actively scrolled away from top (`canScrollBackward = true`): standard `-3` infinite prefetch.
+        assertEquals(idle, evaluateReviewListPagination(10, 1, 5, false, false, false, false, true, 6, false, true, true))
+        assertEquals(autoAppend, evaluateReviewListPagination(10, 1, 5, false, false, false, false, true, 7, false, true, true))
+        assertEquals(autoAppend, evaluateReviewListPagination(20, 2, 5, false, false, false, false, true, 18, false, true, false))
+
+        // 3. Resting at top (`canScrollBackward = false`):
+        //    - Overflowing / scrollable page 1 must NOT eagerly prefetch page 2 even if `lastVisible >= size - 3`.
+        assertEquals(idle, evaluateReviewListPagination(10, 1, 5, false, false, false, false, true, 8, false, false, true))
+        //    - Unfilled viewport on page 1 auto-fills page 2 (via either `allThreadsFitInViewport` or `!canScrollForward`).
+        assertEquals(autoAppend, evaluateReviewListPagination(10, 1, 5, false, false, false, false, true, 9, true, false, true))
+        assertEquals(autoAppend, evaluateReviewListPagination(10, 1, 5, false, false, false, false, true, 9, false, false, false))
+        //    - Once past MAX_INITIAL_VIEWPORT_AUTO_FILL_PAGES while still unfilled, stops auto-fill & shows manual button.
+        assertEquals(
+            manualLoadMore,
+            evaluateReviewListPagination(
+                itemCount = 6,
+                currentPage = MAX_INITIAL_VIEWPORT_AUTO_FILL_PAGES + 1,
+                totalPages = 5,
+                isInitialOrRefreshLoading = false,
+                isLoadingNextPage = false,
+                hasError = false,
+                pendingScrollToTop = false,
+                hasMeasuredAllItems = true,
+                lastVisibleThreadIndex = 5,
+                allThreadsFitInViewport = true,
+                canScrollBackward = false,
+                canScrollForward = false,
+            ),
+        )
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w900dp-h1600dp")
+    fun reviewListScreen_tallScreenSparsePages_capsAutoFillAtTwoPagesShowsLoadMoreAndPreservesOnDetailExit() {
+        fun sparsePage(page: Int): ParsedReviewThreadPage = ParsedReviewThreadPage(
+            totalPages = 4,
+            items = (1..3).map { offset ->
+                val seq = (page - 1) * 3 + offset
+                ParsedReviewThreadItem(
+                    rid = 9100 + seq,
+                    title = "大屏稀疏书评 #$seq",
+                    uid = 91000 + seq,
+                    userName = "读者$seq",
+                    replyCount = seq,
+                    postTimeFormatted = "2026-11-28 10:00",
+                    lastReplyTimeFormatted = "2026-11-28 11:00",
+                )
+            },
+        )
+        val gateway = FakeReviewCatalogGateway().apply {
+            for (page in 1..4) {
+                threadPages[page] = sparsePage(page)
+            }
+            replyPages[1] = ParsedReviewReplyPage(
+                totalPages = 1,
+                items = listOf(
+                    ParsedReviewReplyItem(91005, "读者5", "2026-11-28 10:00", "大屏稀疏书评 #5 正文"),
+                ),
+            )
+        }
+        val repo = ReviewsRepository(
+            database = database,
+            catalogGateway = gateway,
+            userSessionRepository = null,
+        )
+        var openedThread by androidx.compose.runtime.mutableStateOf<ReviewThreadCardItem?>(null)
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                val activeThread = openedThread
+                if (activeThread == null) {
+                    ReviewListScreen(
+                        aid = 1306,
+                        novelTitle = "奇诺之旅",
+                        reviewsRepository = repo,
+                        appLanguage = Wenku8API.AppLanguage.SC,
+                        onNavigateBack = {},
+                        onOpenThread = { openedThread = it },
+                    )
+                } else {
+                    ReviewThreadScreen(
+                        aid = 1306,
+                        novelTitle = "奇诺之旅",
+                        thread = activeThread,
+                        reviewsRepository = repo,
+                        appLanguage = Wenku8API.AppLanguage.SC,
+                        onNavigateBack = { openedThread = null },
+                    )
+                }
+            }
+        }
+
+        // Tall 1600dp tablet with sparse 3-item pages: auto-fills page 2, then STOPS (no cascade to page 3/4)
+        // and surfaces the explicit `[ 加载更多 ]` footer button without oscillation.
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}9106"))
+                .fetchSemanticsNodes()
+                .isNotEmpty() &&
+                composeTestRule
+                    .onAllNodes(hasTestTag(ReviewScreensTestTags.REVIEW_LIST_LOAD_MORE_BUTTON))
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+        }
+        repeat(5) { composeTestRule.mainClock.advanceTimeByFrame() }
+        composeTestRule.waitForIdle()
+        assertEquals(listOf(1, 2), gateway.requestedThreadPages.toList())
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.REVIEW_LIST_LOAD_MORE_BUTTON).assertIsDisplayed()
+
+        // Enter page-2 thread detail and return -> must keep pages 1..2 WITHOUT triggering page 3 or refetching.
+        composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}9105").performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_FLOOR_CARD_PREFIX}1"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.REVIEW_THREAD_BACK_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(listOf(1, 2), gateway.requestedThreadPages.toList())
+        composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}9105").assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.REVIEW_LIST_LOAD_MORE_BUTTON).assertIsDisplayed()
+
+        // Tapping `[ 加载更多 ]` loads page 3, then page 4, and hides the button once totalPages is reached.
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.REVIEW_LIST_LOAD_MORE_BUTTON).performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}9109"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        assertEquals(listOf(1, 2, 3), gateway.requestedThreadPages.toList())
+
+        composeTestRule.onNodeWithTag(ReviewScreensTestTags.REVIEW_LIST_LOAD_MORE_BUTTON).performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}9112"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(listOf(1, 2, 3, 4), gateway.requestedThreadPages.toList())
+        assertTrue(
+            composeTestRule
+                .onAllNodes(hasTestTag(ReviewScreensTestTags.REVIEW_LIST_LOAD_MORE_BUTTON))
+                .fetchSemanticsNodes()
+                .isEmpty(),
+        )
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h960dp")
+    fun reviewListScreen_tallPhoneFilledPage1_doesNotEagerlyPrefetchPage2BeforeUserScrolls() {
+        val page1Items = (1..10).map { index ->
+            ParsedReviewThreadItem(
+                rid = 9200 + index,
+                title = "高屏十条书评页一 #$index",
+                uid = 92000 + index,
+                userName = "读者$index",
+                replyCount = index,
+                postTimeFormatted = "2026-11-28 10:00",
+                lastReplyTimeFormatted = "2026-11-28 11:00",
+            )
+        }
+        val page2Items = (11..20).map { index ->
+            ParsedReviewThreadItem(
+                rid = 9200 + index,
+                title = "高屏十条书评页二 #$index",
+                uid = 92000 + index,
+                userName = "读者$index",
+                replyCount = index,
+                postTimeFormatted = "2026-11-27 10:00",
+                lastReplyTimeFormatted = "2026-11-27 11:00",
+            )
+        }
+        val gateway = FakeReviewCatalogGateway().apply {
+            threadPages[1] = ParsedReviewThreadPage(totalPages = 2, items = page1Items)
+            threadPages[2] = ParsedReviewThreadPage(totalPages = 2, items = page2Items)
+        }
+        val repo = ReviewsRepository(
+            database = database,
+            catalogGateway = gateway,
+            userSessionRepository = null,
+        )
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                ReviewListScreen(
+                    aid = 1306,
+                    novelTitle = "奇诺之旅",
+                    reviewsRepository = repo,
+                    appLanguage = Wenku8API.AppLanguage.SC,
+                    onNavigateBack = {},
+                    onOpenThread = {},
+                )
+            }
+        }
+
+        // Wait for page 1 on a tall 960dp phone (10 items overflow the viewport even though lastVisible >= 7):
+        // must NOT eagerly fetch page 2 while untouched at top!
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}9201"))
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        repeat(5) { composeTestRule.mainClock.advanceTimeByFrame() }
+        composeTestRule.waitForIdle()
+        assertEquals(listOf(1), gateway.requestedThreadPages.toList())
+        assertTrue(
+            composeTestRule
+                .onAllNodes(hasTestTag(ReviewScreensTestTags.REVIEW_LIST_LOAD_MORE_BUTTON))
+                .fetchSemanticsNodes()
+                .isEmpty(),
+        )
+
+        // Once the user scrolls down (`canScrollBackward == true`), page 2 loads automatically.
+        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(9)
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            gateway.requestedThreadPages.size >= 2 &&
+                composeTestRule
+                    .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}9211"))
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+        }
+        assertEquals(listOf(1, 2), gateway.requestedThreadPages.toList())
+    }
+
     private class FakeReviewCatalogGateway : WenkuCatalogGateway {
         override val isApiConfigured: Boolean = true
         override val minReplyTextLength: Int = 7

@@ -124,6 +124,7 @@ object ReviewScreensTestTags {
     const val REVIEW_LIST_NEW_THREAD_FAB = "review_list_new_thread_fab"
     const val REVIEW_LIST_LOADING_INDICATOR = "review_list_loading_indicator"
     const val REVIEW_LIST_APPEND_ERROR = "review_list_append_error"
+    const val REVIEW_LIST_LOAD_MORE_BUTTON = "review_list_load_more_button"
     const val REVIEW_THREAD_CARD_PREFIX = "review_thread_card_"
 
     const val NEW_THREAD_BOTTOM_SHEET = "review_new_thread_bottom_sheet"
@@ -150,6 +151,79 @@ object ReviewScreensTestTags {
 
 private const val DRAFT_AUTOSAVE_DEBOUNCE_MS = 400L
 private const val MAX_AUTO_CATCHUP_PAGES_AFTER_REPLY = 5
+internal const val REVIEW_LIST_PREFETCH_THRESHOLD = 3
+internal const val MAX_INITIAL_VIEWPORT_AUTO_FILL_PAGES = 1
+
+internal data class ReviewListPaginationDecision(
+    val shouldAutoAppendNextPage: Boolean,
+    val shouldShowManualLoadMore: Boolean,
+)
+
+/**
+ * Decides whether `ReviewListScreen` should automatically prefetch the next page or offer an
+ * explicit `[ 加载更多 ]` footer button.
+ *
+ * - Once the user has scrolled away from the top (`canScrollBackward == true`), standard infinite
+ *   scrolling triggers within [REVIEW_LIST_PREFETCH_THRESHOLD] items of the tail.
+ * - While resting at top (`!canScrollBackward`):
+ *   - If loaded threads already overflow the viewport, do NOT eagerly fetch page 2 on launch or
+ *     right after publishing/refreshing just because the `-3` prefetch window overlaps.
+ *   - If all loaded threads fit inside a tall/large viewport (e.g. tablets, foldables, or sparse
+ *     pages), allow bounded automatic viewport fill up to [MAX_INITIAL_VIEWPORT_AUTO_FILL_PAGES]
+ *     extra page(s), then fall back to an explicit `[ 加载更多 ]` button so the screen is never
+ *     unscrollable-and-stuck and never cascades through dozens of pages automatically.
+ */
+internal fun evaluateReviewListPagination(
+    itemCount: Int,
+    currentPage: Int,
+    totalPages: Int,
+    isInitialOrRefreshLoading: Boolean,
+    isLoadingNextPage: Boolean,
+    hasError: Boolean,
+    pendingScrollToTop: Boolean,
+    hasMeasuredAllItems: Boolean,
+    lastVisibleThreadIndex: Int,
+    allThreadsFitInViewport: Boolean,
+    canScrollBackward: Boolean,
+    canScrollForward: Boolean,
+): ReviewListPaginationDecision {
+    if (itemCount <= 0 ||
+        pendingScrollToTop ||
+        isInitialOrRefreshLoading ||
+        isLoadingNextPage ||
+        hasError ||
+        currentPage !in 1 until totalPages ||
+        !hasMeasuredAllItems ||
+        lastVisibleThreadIndex < 0
+    ) {
+        return ReviewListPaginationDecision(
+            shouldAutoAppendNextPage = false,
+            shouldShowManualLoadMore = false,
+        )
+    }
+
+    if (canScrollBackward) {
+        val nearEnd = lastVisibleThreadIndex >= (itemCount - REVIEW_LIST_PREFETCH_THRESHOLD).coerceAtLeast(0)
+        return ReviewListPaginationDecision(
+            shouldAutoAppendNextPage = nearEnd,
+            shouldShowManualLoadMore = false,
+        )
+    }
+
+    val viewportUnfilled = allThreadsFitInViewport || !canScrollForward
+    if (!viewportUnfilled) {
+        return ReviewListPaginationDecision(
+            shouldAutoAppendNextPage = false,
+            shouldShowManualLoadMore = false,
+        )
+    }
+
+    val canAutoFillViewport = currentPage <= MAX_INITIAL_VIEWPORT_AUTO_FILL_PAGES
+    return ReviewListPaginationDecision(
+        shouldAutoAppendNextPage = canAutoFillViewport,
+        shouldShowManualLoadMore = !canAutoFillViewport,
+    )
+}
 
 private enum class ReviewLoadErrorType {
     NONE,
@@ -380,35 +454,55 @@ fun ReviewListScreen(
             }
     }
 
-    val shouldAppendNextPage by remember(listState, threadItems.size, pendingScrollToTop) {
-        derivedStateOf {
-            if (threadItems.isEmpty() || pendingScrollToTop) {
-                false
-            } else {
-                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                lastVisible >= (threadItems.size - 3).coerceAtLeast(0)
-            }
-        }
-    }
-
-    LaunchedEffect(
-        aid,
-        appLanguage,
-        shouldAppendNextPage,
-        pendingScrollToTop,
+    val paginationDecision by remember(
+        listState,
+        threadItems.size,
         currentPage,
         totalPages,
         isInitialOrRefreshLoading,
         isLoadingNextPage,
         errorType,
+        pendingScrollToTop,
     ) {
-        if (shouldAppendNextPage &&
-            !pendingScrollToTop &&
-            !isInitialOrRefreshLoading &&
-            !isLoadingNextPage &&
-            errorType == ReviewLoadErrorType.NONE &&
-            currentPage in 1 until totalPages
-        ) {
+        derivedStateOf {
+            val layoutInfo = listState.layoutInfo
+            val visibleItems = layoutInfo.visibleItemsInfo
+            val lastVisibleThreadItem = visibleItems.lastOrNull { it.index < threadItems.size }
+            val hasMeasuredAllItems = visibleItems.isNotEmpty() && layoutInfo.totalItemsCount >= threadItems.size
+            val allThreadsFitInViewport = lastVisibleThreadItem != null &&
+                lastVisibleThreadItem.index == threadItems.lastIndex &&
+                (lastVisibleThreadItem.offset + lastVisibleThreadItem.size) <= layoutInfo.viewportEndOffset
+            evaluateReviewListPagination(
+                itemCount = threadItems.size,
+                currentPage = currentPage,
+                totalPages = totalPages,
+                isInitialOrRefreshLoading = isInitialOrRefreshLoading,
+                isLoadingNextPage = isLoadingNextPage,
+                hasError = errorType != ReviewLoadErrorType.NONE,
+                pendingScrollToTop = pendingScrollToTop,
+                hasMeasuredAllItems = hasMeasuredAllItems,
+                lastVisibleThreadIndex = lastVisibleThreadItem?.index ?: -1,
+                allThreadsFitInViewport = allThreadsFitInViewport,
+                canScrollBackward = listState.canScrollBackward,
+                canScrollForward = listState.canScrollForward,
+            )
+        }
+    }
+
+    var showManualLoadMoreButton by remember(aid, appLanguage) { mutableStateOf(false) }
+
+    LaunchedEffect(paginationDecision.shouldShowManualLoadMore) {
+        showManualLoadMoreButton = paginationDecision.shouldShowManualLoadMore
+    }
+
+    LaunchedEffect(
+        aid,
+        appLanguage,
+        paginationDecision.shouldAutoAppendNextPage,
+        currentPage,
+        totalPages,
+    ) {
+        if (paginationDecision.shouldAutoAppendNextPage && currentPage in 1 until totalPages) {
             launchLoadPage(targetPage = currentPage + 1, replaceExisting = false)
         }
     }
@@ -585,6 +679,23 @@ fun ReviewListScreen(
                                             onOpenNetworkDiagnostics()
                                         },
                                     )
+                                }
+                            }
+                        } else if (showManualLoadMoreButton) {
+                            item(key = "review_list_load_more") {
+                                OutlinedButton(
+                                    onClick = {
+                                        launchLoadPage(
+                                            targetPage = currentPage + 1,
+                                            replaceExisting = false,
+                                        )
+                                    },
+                                    enabled = !isLoadingNextPage && !isInitialOrRefreshLoading,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag(ReviewScreensTestTags.REVIEW_LIST_LOAD_MORE_BUTTON),
+                                ) {
+                                    Text(text = stringResource(R.string.review_load_more_action))
                                 }
                             }
                         }
