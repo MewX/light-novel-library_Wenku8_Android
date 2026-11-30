@@ -8,6 +8,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -744,14 +745,28 @@ class ChapterWindowBuffer(
         val (reflowInputs, capturedEpoch) = lockedResult.first!!
         val (prevAst, currentAst, nextAst, anchorToPreserve, snapBefore) = reflowInputs
 
-        val repaginatedPrev = prevAst?.let {
-            withContext(computeDispatcher) { paginator.paginate(it, newConfig) }
-        }
-        val repaginatedCurrent = currentAst?.let {
-            withContext(computeDispatcher) { paginator.paginate(it, newConfig) }
-        }
-        val repaginatedNext = nextAst?.let {
-            withContext(computeDispatcher) { paginator.paginate(it, newConfig) }
+        // Three independent CPU-bound paginations dispatched via `async(computeDispatcher)`.
+        // On a multi-threaded dispatcher (the production `Dispatchers.Default`) they run
+        // concurrently on different cores and the wall-clock wait is `max(prev, current, next)`
+        // instead of the sequential `sum`; on a single-threaded dispatcher (e.g. the test
+        // dispatcher) they serialize and the wait degrades back to the sequential sum — no
+        // correctness change either way, since pagination still publishes atomically under the
+        // state mutex afterwards.
+        val (repaginatedPrev, repaginatedCurrent, repaginatedNext) = coroutineScope {
+            val prevDeferred = prevAst?.let { ast ->
+                async(computeDispatcher) { paginator.paginate(ast, newConfig) }
+            }
+            val currentDeferred = currentAst?.let { ast ->
+                async(computeDispatcher) { paginator.paginate(ast, newConfig) }
+            }
+            val nextDeferred = nextAst?.let { ast ->
+                async(computeDispatcher) { paginator.paginate(ast, newConfig) }
+            }
+            Triple(
+                prevDeferred?.await(),
+                currentDeferred?.await(),
+                nextDeferred?.await(),
+            )
         }
 
         return stateMutex.withLock {
