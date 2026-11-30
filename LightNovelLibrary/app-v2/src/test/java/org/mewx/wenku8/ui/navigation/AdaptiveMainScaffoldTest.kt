@@ -7,17 +7,22 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.SaverScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -26,6 +31,10 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -35,6 +44,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.mewx.wenku8.MainActivity
 import org.mewx.wenku8.api.Wenku8API
+import org.mewx.wenku8.data.download.NovelDownloadRepository
 import org.mewx.wenku8.data.local.db.Wenku8Database
 import org.mewx.wenku8.data.local.db.entity.ChapterContentEntity
 import org.mewx.wenku8.data.local.db.entity.NovelEntity
@@ -45,17 +55,28 @@ import org.mewx.wenku8.data.remote.parser.ParsedCloudBookshelfEntry
 import org.mewx.wenku8.data.remote.parser.ParsedNovelFullMeta
 import org.mewx.wenku8.data.remote.parser.ParsedNovelListItem
 import org.mewx.wenku8.data.remote.parser.ParsedNovelListPage
+import org.mewx.wenku8.data.remote.parser.ParsedReviewReplyItem
+import org.mewx.wenku8.data.remote.parser.ParsedReviewReplyPage
+import org.mewx.wenku8.data.remote.parser.ParsedReviewThreadItem
+import org.mewx.wenku8.data.remote.parser.ParsedReviewThreadPage
+import org.mewx.wenku8.data.repository.BookshelfRepository
+import org.mewx.wenku8.data.repository.NovelDetailRepository
 import org.mewx.wenku8.data.repository.NovelTocSyncRepository
 import org.mewx.wenku8.data.repository.ParsedChapterToc
 import org.mewx.wenku8.data.repository.ParsedVolumeToc
 import org.mewx.wenku8.data.repository.ReviewThreadCardItem
+import org.mewx.wenku8.data.repository.ReviewsRepository
+import org.mewx.wenku8.ui.detail.NovelDetailTestTags
 import org.mewx.wenku8.ui.detail.ReaderLaunchRequest
 import org.mewx.wenku8.ui.reader.ReaderTestTags
+import org.mewx.wenku8.ui.reviews.ReviewScreensTestTags
 import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.Wenku8ExpressiveTheme
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w412dp-h892dp")
@@ -617,6 +638,233 @@ class AdaptiveMainScaffoldTest {
             )
         } finally {
             db.close()
+        }
+    }
+
+    @Test
+    fun reviewList_inScaffold_preservesScrollAcrossDetailExitAndRecreation_andResetsWhenReenteringFromDetail() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val directExecutor = java.util.concurrent.Executor { runnable -> runnable.run() }
+        val db = Room.inMemoryDatabaseBuilder(context, Wenku8Database::class.java)
+            .allowMainThreadQueries()
+            .setQueryExecutor(directExecutor)
+            .setTransactionExecutor(directExecutor)
+            .build()
+        val tempAssetRoot = Files.createTempDirectory("wenku8_scaffold_reviews_test").toFile()
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val requestedThreadPages = CopyOnWriteArrayList<Int>()
+        try {
+            val page1Items = (1..12).map { index ->
+                ParsedReviewThreadItem(
+                    rid = 8000 + index,
+                    title = "导航书评页一 #$index",
+                    uid = 80000 + index,
+                    userName = "读者$index",
+                    replyCount = index,
+                    postTimeFormatted = "2026-11-28 10:00",
+                    lastReplyTimeFormatted = "2026-11-28 11:00",
+                )
+            }
+            val page2Items = (13..24).map { index ->
+                ParsedReviewThreadItem(
+                    rid = 8000 + index,
+                    title = "导航书评页二 #$index",
+                    uid = 80000 + index,
+                    userName = "读者$index",
+                    replyCount = index,
+                    postTimeFormatted = "2026-11-27 10:00",
+                    lastReplyTimeFormatted = "2026-11-27 11:00",
+                )
+            }
+            val gateway = object : WenkuCatalogGateway {
+                override val isApiConfigured: Boolean = true
+                override fun resolveCoverUrl(aid: Int): String = ""
+                override suspend fun fetchNovelListPage(sortedBy: Wenku8API.NovelSortedBy, pageNumber: Int, appLanguage: Wenku8API.AppLanguage) =
+                    WenkuApiResult.ApiNotConfigured
+                override suspend fun searchNovelsByField(query: String, searchField: OnlineSearchField, appLanguage: Wenku8API.AppLanguage) =
+                    WenkuApiResult.Success(emptyList<Int>())
+                override suspend fun fetchNovelShortInfo(aid: Int, appLanguage: Wenku8API.AppLanguage) =
+                    WenkuApiResult.ApiNotConfigured
+                override suspend fun fetchNovelFullMeta(aid: Int, appLanguage: Wenku8API.AppLanguage) =
+                    WenkuApiResult.Success(
+                        ParsedNovelFullMeta(
+                            aid = aid,
+                            title = "书评滚动测试小说",
+                            author = "测试作者",
+                            bookStatus = "连载中",
+                            lastUpdate = "2026-11-29",
+                        ),
+                    )
+                override suspend fun fetchNovelFullIntro(aid: Int, appLanguage: Wenku8API.AppLanguage) =
+                    WenkuApiResult.Success("简介正文")
+                override suspend fun fetchNovelVolumeToc(aid: Int, appLanguage: Wenku8API.AppLanguage) =
+                    WenkuApiResult.Success(emptyList<ParsedVolumeToc>())
+                override suspend fun fetchChapterContent(aid: Int, cid: Int, appLanguage: Wenku8API.AppLanguage) =
+                    WenkuApiResult.ApiNotConfigured
+                override suspend fun fetchCloudBookshelf(appLanguage: Wenku8API.AppLanguage) =
+                    WenkuApiResult.Success(emptyList<ParsedCloudBookshelfEntry>())
+                override suspend fun fetchReviewThreadListPage(aid: Int, pageNumber: Int, appLanguage: Wenku8API.AppLanguage): WenkuApiResult<ParsedReviewThreadPage> {
+                    requestedThreadPages.add(pageNumber)
+                    return WenkuApiResult.Success(
+                        ParsedReviewThreadPage(
+                            totalPages = 2,
+                            items = if (pageNumber == 1) page1Items else page2Items,
+                        ),
+                    )
+                }
+                override suspend fun fetchReviewReplyPage(rid: Int, pageNumber: Int, appLanguage: Wenku8API.AppLanguage) =
+                    WenkuApiResult.Success(
+                        ParsedReviewReplyPage(
+                            totalPages = 1,
+                            items = listOf(
+                                ParsedReviewReplyItem(
+                                    uid = 80018,
+                                    userName = "读者18",
+                                    replyTimeFormatted = "2026-11-27 10:00",
+                                    content = "详情页一楼正文",
+                                ),
+                            ),
+                        ),
+                    )
+            }
+
+            runBlocking {
+                db.novelDao().upsertNovel(
+                    NovelEntity(aid = 5003, title = "书评滚动测试小说", author = "测试作者", metaSyncedAtMs = 1_000L),
+                )
+            }
+            val tocRepo = NovelTocSyncRepository(db)
+            val bookshelfRepo = BookshelfRepository(
+                database = db,
+                catalogGateway = gateway,
+                novelTocSyncRepository = tocRepo,
+                userSessionRepository = null,
+                ioDispatcher = Dispatchers.Unconfined,
+            )
+            val detailRepo = NovelDetailRepository(
+                database = db,
+                catalogGateway = gateway,
+                novelTocSyncRepository = tocRepo,
+                ioDispatcher = Dispatchers.Unconfined,
+            )
+            val downloadRepo = NovelDownloadRepository(
+                database = db,
+                catalogGateway = gateway,
+                novelTocSyncRepository = tocRepo,
+                assetRootsProvider = { listOf(tempAssetRoot) },
+                applicationScope = testScope,
+                appContext = null,
+                ioDispatcher = Dispatchers.Unconfined,
+            )
+            val reviewsRepo = ReviewsRepository(
+                database = db,
+                catalogGateway = gateway,
+                userSessionRepository = null,
+                ioDispatcher = Dispatchers.Unconfined,
+            )
+
+            var externalAid by mutableIntStateOf(5003)
+            val restorationTester = StateRestorationTester(composeTestRule)
+            restorationTester.setContent {
+                Box(modifier = Modifier.size(width = 412.dp, height = 892.dp)) {
+                    Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                        AdaptiveMainScaffold(
+                            preferredHomeDestination = DefaultHomeDestination.BOOKSHELF,
+                            isNetworkAvailableOnColdStart = true,
+                            currentThemeMode = Wenku8ThemeMode.ARCHIVAL_DAY,
+                            onThemeModeSelected = {},
+                            onDefaultHomeSelected = {},
+                            database = db,
+                            catalogGateway = gateway,
+                            novelTocSyncRepository = tocRepo,
+                            bookshelfRepository = bookshelfRepo,
+                            novelDetailRepository = detailRepo,
+                            novelDownloadRepository = downloadRepo,
+                            reviewsRepository = reviewsRepo,
+                            externalOpenNovelAid = externalAid,
+                            onExternalLaunchConsumed = { externalAid = 0 },
+                        )
+                    }
+                }
+            }
+
+            // 1. Open reviews from NovelDetailScreen.
+            composeTestRule.waitUntil(5_000) {
+                composeTestRule.onAllNodesWithTag(NovelDetailTestTags.REVIEWS_OPEN_BUTTON).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.onNodeWithTag(NovelDetailTestTags.REVIEWS_OPEN_BUTTON).performClick()
+
+            // 2. Paginate to page 2 and scroll to item #18 (rid=8018), then open thread detail.
+            composeTestRule.waitUntil(5_000) {
+                composeTestRule.onAllNodesWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}8001").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(11)
+            composeTestRule.waitUntil(5_000) {
+                requestedThreadPages.size >= 2 &&
+                    composeTestRule.onAllNodesWithTag(ReviewScreensTestTags.REVIEW_LIST_LOADING_INDICATOR).fetchSemanticsNodes().isEmpty()
+            }
+            composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(17)
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}8018")
+                .assertIsDisplayed()
+                .performClick()
+
+            composeTestRule.waitUntil(5_000) {
+                composeTestRule.onAllNodesWithTag("${ReviewScreensTestTags.REVIEW_FLOOR_CARD_PREFIX}1").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // 3. Emulate Activity recreation while inside ReviewThreadScreen -> thread stays mounted (#229)
+            //    and backing out to ReviewListScreen still restores item #18 without refetching (#236)!
+            restorationTester.emulateSavedInstanceStateRestore()
+            composeTestRule.waitUntil(5_000) {
+                composeTestRule.onAllNodesWithTag(ReviewScreensTestTags.REVIEW_THREAD_BACK_BUTTON).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.onNodeWithTag(ReviewScreensTestTags.REVIEW_THREAD_BACK_BUTTON).performClick()
+            composeTestRule.waitUntil(5_000) {
+                composeTestRule.onAllNodesWithTag(ReviewScreensTestTags.REVIEW_LIST_SCREEN).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.waitForIdle()
+
+            assertEquals(listOf(1, 2), requestedThreadPages.toList())
+            composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}8018")
+                .assertIsDisplayed()
+            assertTrue(
+                composeTestRule.onAllNodesWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}8001")
+                    .fetchSemanticsNodes()
+                    .isEmpty(),
+            )
+
+            // 4. Exit ReviewListScreen back to NovelDetailScreen -> session cache is cleared.
+            composeTestRule.onNodeWithTag(ReviewScreensTestTags.REVIEW_LIST_BACK_BUTTON).performClick()
+            composeTestRule.waitUntil(5_000) {
+                composeTestRule.onAllNodesWithTag(NovelDetailTestTags.REVIEWS_OPEN_BUTTON).fetchSemanticsNodes().isNotEmpty()
+            }
+            assertNull(reviewsRepo.threadListSession.value)
+
+            // 5. Re-enter reviews from NovelDetailScreen -> fresh session reloads page 1 at top (index 0).
+            composeTestRule.onNodeWithTag(NovelDetailTestTags.REVIEWS_OPEN_BUTTON).performClick()
+            composeTestRule.waitUntil(5_000) {
+                composeTestRule.onAllNodesWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}8001").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertEquals(listOf(1, 2, 1), requestedThreadPages.toList())
+            composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}8001")
+                .assertIsDisplayed()
+
+            // 6. External deep link while inside ReviewThread clears active review session cleanly.
+            composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}8001")
+                .performClick()
+            composeTestRule.waitUntil(5_000) {
+                composeTestRule.onAllNodesWithTag(ReviewScreensTestTags.REVIEW_THREAD_SCREEN).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.runOnIdle { externalAid = 5003 }
+            composeTestRule.waitUntil(5_000) {
+                composeTestRule.onAllNodesWithTag(NovelDetailTestTags.SCREEN_ROOT).fetchSemanticsNodes().isNotEmpty()
+            }
+            assertNull(reviewsRepo.threadListSession.value)
+        } finally {
+            testScope.cancel()
+            db.close()
+            tempAssetRoot.deleteRecursively()
         }
     }
 }
