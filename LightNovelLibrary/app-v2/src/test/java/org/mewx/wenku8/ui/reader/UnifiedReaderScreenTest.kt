@@ -5,6 +5,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
+import android.view.View
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -44,6 +45,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
@@ -52,6 +54,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
@@ -4146,6 +4149,20 @@ class UnifiedReaderScreenTest {
     /** Host activity of the current composition; captured for Robolectric multi-window control. */
     private var paneHostActivity: Activity? = null
 
+    /** Compose view of the current composition; captured to deliver window insets in tests. */
+    private var paneComposeView: View? = null
+
+    @Composable
+    private fun CapturePaneHost() {
+        val ctx = LocalContext.current
+        if (paneHostActivity == null) {
+            paneHostActivity = generateSequence(ctx) { (it as? ContextWrapper)?.baseContext }
+                .filterIsInstance<Activity>()
+                .firstOrNull()
+            paneComposeView = LocalView.current
+        }
+    }
+
     private fun twoChapterLaunchRequest() = ReaderLaunchRequest(
         aid = 1587,
         vid = 501,
@@ -4154,6 +4171,86 @@ class UnifiedReaderScreenTest {
         volumeTitle = "第一卷",
         chapterTitle = "第一章 序章",
     )
+
+    /** A novel whose only chapter must come from the gateway, so every open of it is a counted request. */
+    private fun seedRemoteChapterNovel(aid: Int, vid: Int, cid: Int, title: String) = runBlocking {
+        database.novelDao().upsertNovel(
+            NovelEntity(
+                aid = aid,
+                title = title,
+                author = "测试作者",
+                inBookshelf = true,
+                metaSyncedAtMs = 1_000L,
+            ),
+        )
+        tocSyncRepository.syncNovelIndexAtomically(
+            aid = aid,
+            language = Wenku8API.AppLanguage.SC,
+            requestStartedAtMs = 2_000L,
+            parsedVolumes = listOf(
+                ParsedVolumeToc(
+                    vid = vid,
+                    volumeTitle = "第一卷",
+                    chapters = listOf(ParsedChapterToc(cid = cid, chapterTitle = "第一章 远端加载")),
+                ),
+            ),
+        )
+        fakeGateway.gatedChapterResponses[cid] = CompletableDeferred()
+    }
+
+    /** Lets the chapter gated by [seedRemoteChapterNovel] finish loading. */
+    private fun releaseGatedChapter(cid: Int, paragraphCount: Int = 20) = composeTestRule.runOnIdle {
+        fakeGateway.gatedChapterResponses.getValue(cid).complete(
+            buildString {
+                appendLine("第一卷 第一章 远端加载")
+                repeat(paragraphCount) { idx ->
+                    appendLine("　　第${idx + 1}段远端正文，用于验证分屏与多窗口下阅读器的状态保持和排版正确。")
+                }
+            },
+        )
+    }
+
+    /** A cached novel with [chapterCount] chapters, so its table-of-contents sheet is taller than half a pane. */
+    private fun seedManyChapterNovel(aid: Int, vid: Int, chapterCount: Int, firstCid: Int) = runBlocking {
+        database.novelDao().upsertNovel(
+            NovelEntity(
+                aid = aid,
+                title = "多章节目录测试",
+                author = "测试作者",
+                inBookshelf = true,
+                metaSyncedAtMs = 1_000L,
+            ),
+        )
+        tocSyncRepository.syncNovelIndexAtomically(
+            aid = aid,
+            language = Wenku8API.AppLanguage.SC,
+            requestStartedAtMs = 2_000L,
+            parsedVolumes = listOf(
+                ParsedVolumeToc(
+                    vid = vid,
+                    volumeTitle = "第一卷",
+                    chapters = (1..chapterCount).map { index ->
+                        ParsedChapterToc(cid = firstCid + index - 1, chapterTitle = "第${index}章 测试章节")
+                    },
+                ),
+            ),
+        )
+        val body = buildString {
+            appendLine("第一卷 第一章 测试章节")
+            repeat(20) { idx -> appendLine("　　这是第${idx + 1}段测试正文，用于让目录测试的首章可以直接从本地缓存打开。") }
+        }
+        database.chapterContentDao().upsertChapterContent(
+            ChapterContentEntity(
+                cid = firstCid,
+                aid = aid,
+                contentLang = Wenku8API.AppLanguage.SC.name,
+                contentText = body,
+                byteLength = body.toByteArray().size,
+                sha256Checksum = "sha_toc_${firstCid}",
+                downloadedAtMs = 1_700_000_000_000L,
+            ),
+        )
+    }
 
     @Composable
     private fun ReaderScreenHost(launchRequest: ReaderLaunchRequest) {
@@ -4186,12 +4283,7 @@ class UnifiedReaderScreenTest {
         show: () -> Boolean = { true },
     ) {
         composeTestRule.setContent {
-            val ctx = LocalContext.current
-            if (paneHostActivity == null) {
-                paneHostActivity = generateSequence(ctx) { (it as? ContextWrapper)?.baseContext }
-                    .filterIsInstance<Activity>()
-                    .firstOrNull()
-            }
+            CapturePaneHost()
             Box(modifier = Modifier.size(width = width(), height = height())) {
                 if (show()) {
                     ReaderScreenHost(launchRequest)
@@ -4200,8 +4292,33 @@ class UnifiedReaderScreenTest {
         }
     }
 
+    /** Hosts the reader so that it fills the whole activity window (whose size comes from `@Config`). */
     private fun setReaderFillingWindow(launchRequest: ReaderLaunchRequest = twoChapterLaunchRequest()) {
-        composeTestRule.setContent { ReaderScreenHost(launchRequest) }
+        composeTestRule.setContent {
+            CapturePaneHost()
+            ReaderScreenHost(launchRequest)
+        }
+    }
+
+    /** Moves the host activity in or out of multi-window mode the way the framework does, in place. */
+    private fun switchMultiWindowMode(isInMultiWindowMode: Boolean) {
+        val activity = requireNotNull(paneHostActivity)
+        composeTestRule.runOnUiThread {
+            Shadows.shadowOf(activity).setInMultiWindowMode(isInMultiWindowMode)
+            activity.onMultiWindowModeChanged(isInMultiWindowMode)
+        }
+        composeTestRule.waitForIdle()
+    }
+
+    private fun isSystemBarVisible(@WindowInsetsCompat.Type.InsetsType type: Int): Boolean {
+        val rootInsets = ViewCompat.getRootWindowInsets(requireNotNull(paneHostActivity).window.decorView)
+        assertNotNull("Robolectric must expose root window insets for this assertion to be meaningful", rootInsets)
+        return rootInsets!!.isVisible(type)
+    }
+
+    /** Delivers window insets to the composition, as the framework does when the real window's insets change. */
+    private fun dispatchWindowInsets(insets: WindowInsetsCompat) = composeTestRule.runOnUiThread {
+        requireNotNull(paneComposeView).dispatchApplyWindowInsets(requireNotNull(insets.toWindowInsets()))
     }
 
     private fun waitForFirstPage() {
@@ -4232,71 +4349,94 @@ class UnifiedReaderScreenTest {
         ReadingAnchor(paragraphIndex = progress.paragraphIndex, charOffset = progress.charOffset)
     }
 
+    /** Opens the HUD and then the typography studio from its floating toolbar. */
+    private fun openTypographyStudio() {
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput { click(center) }
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).performClick()
+        composeTestRule.waitForIdle()
+    }
+
     @Test
-    fun multiWindowMode_leavesSystemBarsToTheSystem_whileFullscreenReaderHidesThem() {
+    fun multiWindowModeHotSwitch_releasesAndRetakesSystemBars_withoutReopeningTheChapter() {
+        val aid = 2602
+        val cid = 9621
+        seedRemoteChapterNovel(aid = aid, vid = 962, cid = cid, title = "分屏热切换测试")
+        setReaderInSizedPane(
+            width = { 412.dp },
+            height = { 620.dp },
+            launchRequest = ReaderLaunchRequest(
+                aid = aid,
+                vid = 962,
+                cid = cid,
+                novelTitle = "分屏热切换测试",
+                volumeTitle = "第一卷",
+                chapterTitle = "第一章 远端加载",
+            ),
+        )
+        releaseGatedChapter(cid)
+        waitForFirstPage()
+        assertFalse(
+            "Fullscreen reader owns the bars and hides the navigation bar",
+            isSystemBarVisible(WindowInsetsCompat.Type.navigationBars()),
+        )
+
+        // Entering split-screen / freeform mode does not recreate the Activity (`configChanges`), so
+        // the reader stays mounted and is only told about the new mode.
+        switchMultiWindowMode(isInMultiWindowMode = true)
+        assertTrue(
+            "Entering multi-window must hand the navigation bar back to the system",
+            isSystemBarVisible(WindowInsetsCompat.Type.navigationBars()),
+        )
+        assertTrue(
+            "Entering multi-window must hand the status bar back to the system",
+            isSystemBarVisible(WindowInsetsCompat.Type.statusBars()),
+        )
+
+        // Leaving multi-window without an orientation change (e.g. a Fold side-by-side split closed
+        // back to fullscreen): immersive reading has to take the bars over again.
+        switchMultiWindowMode(isInMultiWindowMode = false)
+        assertFalse(
+            "Leaving multi-window must hide the navigation bar again",
+            isSystemBarVisible(WindowInsetsCompat.Type.navigationBars()),
+        )
+
+        // One reader instance survived the whole round trip: the chapter was never opened twice.
+        assertEquals(1, fakeGateway.fetchCountByCid[cid])
+        composeTestRule.onNodeWithTag("${ReaderTestTags.PAGE_CANVAS_PREFIX}CURRENT_0").assertIsDisplayed()
+    }
+
+    @Test
+    fun multiWindowModeAtOpen_neverTakesOverTheSystemBars() {
         seedTwoChapterNovel()
         var showReader by mutableStateOf(false)
         setReaderInSizedPane(width = { 412.dp }, height = { 620.dp }, show = { showReader })
+        composeTestRule.waitForIdle()
 
-        // Fullscreen: immersive reading keeps hiding the navigation bar (unchanged behaviour).
+        // The activity is already in split-screen / freeform mode before the reader is composed.
+        switchMultiWindowMode(isInMultiWindowMode = true)
         composeTestRule.runOnIdle { showReader = true }
         waitForFirstPage()
-        val window = requireNotNull(paneHostActivity).window
-        val fullscreenInsets = ViewCompat.getRootWindowInsets(window.decorView)
-        assertNotNull(
-            "Robolectric must expose root window insets for the system-bar assertions to be meaningful",
-            fullscreenInsets,
+        assertTrue(
+            "A reader opened in multi-window must leave the navigation bar to the system",
+            isSystemBarVisible(WindowInsetsCompat.Type.navigationBars()),
         )
-        assertFalse(
-            "Fullscreen reader must keep hiding the navigation bar",
-            fullscreenInsets!!.isVisible(WindowInsetsCompat.Type.navigationBars()),
+        assertTrue(
+            "A reader opened in multi-window must leave the status bar to the system",
+            isSystemBarVisible(WindowInsetsCompat.Type.statusBars()),
         )
 
-        // The same activity is moved into split-screen / freeform mode and the reader re-opened.
+        // Nothing was ever taken over, so leaving must not touch the bars either.
         composeTestRule.runOnIdle { showReader = false }
         composeTestRule.waitForIdle()
-        Shadows.shadowOf(paneHostActivity).setInMultiWindowMode(true)
-        composeTestRule.runOnIdle { showReader = true }
-        waitForFirstPage()
-        val multiWindowInsets = ViewCompat.getRootWindowInsets(window.decorView)
-        assertNotNull(multiWindowInsets)
-        assertTrue(
-            "Multi-window reader must leave the navigation bar to the system",
-            multiWindowInsets!!.isVisible(WindowInsetsCompat.Type.navigationBars()),
-        )
-        assertTrue(
-            "Multi-window reader must leave the status bar to the system",
-            multiWindowInsets.isVisible(WindowInsetsCompat.Type.statusBars()),
-        )
+        assertTrue(isSystemBarVisible(WindowInsetsCompat.Type.navigationBars()))
+        assertTrue(isSystemBarVisible(WindowInsetsCompat.Type.statusBars()))
     }
 
     @Test
     fun zeroSizeUnmeasuredFrame_doesNotOpenChapterAgainstAFabricatedViewport() {
-        runBlocking {
-            database.novelDao().upsertNovel(
-                NovelEntity(
-                    aid = 2601,
-                    title = "未测量首帧测试",
-                    author = "测试作者",
-                    inBookshelf = true,
-                    metaSyncedAtMs = 1_000L,
-                ),
-            )
-            tocSyncRepository.syncNovelIndexAtomically(
-                aid = 2601,
-                language = Wenku8API.AppLanguage.SC,
-                requestStartedAtMs = 2_000L,
-                parsedVolumes = listOf(
-                    ParsedVolumeToc(
-                        vid = 961,
-                        volumeTitle = "第一卷",
-                        chapters = listOf(ParsedChapterToc(cid = 9611, chapterTitle = "第一章 远端加载")),
-                    ),
-                ),
-            )
-        }
-        val chapterGate = CompletableDeferred<String>()
-        fakeGateway.gatedChapterResponses[9611] = chapterGate
+        val aid = 2601
+        val cid = 9611
+        seedRemoteChapterNovel(aid = aid, vid = 961, cid = cid, title = "未测量首帧测试")
 
         var boxWidth by mutableStateOf(0.dp)
         var boxHeight by mutableStateOf(0.dp)
@@ -4304,9 +4444,9 @@ class UnifiedReaderScreenTest {
             width = { boxWidth },
             height = { boxHeight },
             launchRequest = ReaderLaunchRequest(
-                aid = 2601,
+                aid = aid,
                 vid = 961,
-                cid = 9611,
+                cid = cid,
                 novelTitle = "未测量首帧测试",
                 volumeTitle = "第一卷",
                 chapterTitle = "第一章 远端加载",
@@ -4315,12 +4455,15 @@ class UnifiedReaderScreenTest {
         // The pane is still `0 x 0` on the first frames ("not measured yet").
         composeTestRule.waitForIdle()
 
-        // Nothing may be composed and no chapter may be opened against a fabricated viewport that
+        // No page may be laid out and no chapter may be opened against a fabricated viewport that
         // never existed on screen (the old `320`/`360` px floors invented a `320 x 360` layout).
-        assertEquals(0, fakeGateway.fetchCountByCid[9611] ?: 0)
+        assertEquals(0, fakeGateway.fetchCountByCid[cid] ?: 0)
         assertTrue(
-            "No reader viewport may be composed before the pane has been measured",
-            composeTestRule.onAllNodesWithTag(ReaderTestTags.VIEWPORT_CONTAINER).fetchSemanticsNodes().isEmpty(),
+            "No page may be laid out before the pane has been measured",
+            composeTestRule
+                .onAllNodesWithTag("${ReaderTestTags.PAGE_CANVAS_PREFIX}CURRENT_0")
+                .fetchSemanticsNodes()
+                .isEmpty(),
         )
 
         // Real bounds arrive: the chapter opens exactly once, against the real viewport.
@@ -4329,17 +4472,72 @@ class UnifiedReaderScreenTest {
             boxHeight = 300.dp
         }
         composeTestRule.waitForIdle()
-        assertEquals(1, fakeGateway.fetchCountByCid[9611])
-        composeTestRule.runOnIdle {
-            chapterGate.complete(
-                buildString {
-                    appendLine("第一卷 第一章 远端加载")
-                    repeat(20) { idx -> appendLine("　　第${idx + 1}段远端正文，用于验证未测量首帧不会被虚报的视口打开。") }
-                },
-            )
-        }
+        assertEquals(1, fakeGateway.fetchCountByCid[cid])
+        releaseGatedChapter(cid)
         waitForFirstPage()
-        assertEquals(1, fakeGateway.fetchCountByCid[9611])
+        assertEquals(1, fakeGateway.fetchCountByCid[cid])
+    }
+
+    @Test
+    fun transientZeroSizeFrameWhileReading_keepsTheReaderMounted_soItsSearchSheetStaysComposed() {
+        val aid = 2603
+        val cid = 9631
+        seedRemoteChapterNovel(aid = aid, vid = 963, cid = cid, title = "阅读中途未测量帧测试")
+
+        var boxWidth by mutableStateOf(412.dp)
+        var boxHeight by mutableStateOf(620.dp)
+        setReaderInSizedPane(
+            width = { boxWidth },
+            height = { boxHeight },
+            launchRequest = ReaderLaunchRequest(
+                aid = aid,
+                vid = 963,
+                cid = cid,
+                novelTitle = "阅读中途未测量帧测试",
+                volumeTitle = "第一卷",
+                chapterTitle = "第一章 远端加载",
+            ),
+        )
+        releaseGatedChapter(cid)
+        waitForFirstPage()
+
+        // Open the in-book search sheet and type a query into it.
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput {
+            click(Offset(width * 0.5f, height * 0.5f))
+        }
+        composeTestRule.onNodeWithTag(ReaderTestTags.HUD_SEARCH_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.SEARCH_INPUT).performTextInput("分屏")
+
+        // A frame without size while a split-screen divider settles or a freeform window is
+        // collapsed. The whole reader subtree — the open search sheet included — must stay
+        // mounted: unmounting it unloads every `remember`-ed UI state and, for an open sheet,
+        // visibly unloads the dialog the user is working in.
+        composeTestRule.runOnIdle {
+            boxWidth = 0.dp
+            boxHeight = 0.dp
+        }
+        composeTestRule.waitForIdle()
+        assertTrue(
+            "The reader subtree (open search sheet included) must stay composed while the pane is unmeasured",
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.SEARCH_INPUT)
+                .fetchSemanticsNodes()
+                .isNotEmpty(),
+        )
+
+        // Real bounds arrive: the reader resumes exactly where it was, sheet and query intact.
+        composeTestRule.runOnIdle {
+            boxWidth = 412.dp
+            boxHeight = 620.dp
+        }
+        composeTestRule.waitForIdle()
+        val input = composeTestRule.onNodeWithTag(ReaderTestTags.SEARCH_INPUT).assertIsDisplayed()
+        assertEquals(
+            "The typed query must survive the unmeasured frame",
+            "分屏",
+            input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text,
+        )
     }
 
     @Test
@@ -4389,9 +4587,9 @@ class UnifiedReaderScreenTest {
 
         composeTestRule.mainClock.autoAdvance = false
         try {
-            // Drag ~20% toward the next page and hold: page 2 still occupies most of the viewport.
-            // 20% (> 56dp threshold = 15.56% of a 360px page) flips PagerState.targetPage to the
-            // next page, while round(currentPage + offset) still resolves to the current page.
+            // Drag 20% toward the next page and hold. That is past Pager's 56dp position threshold
+            // (~13.6% of the 412dp page), where `targetPage` already flips to the next page, while
+            // `currentPage` — which only flips at 50% — is still the page being read.
             composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER).performTouchInput {
                 down(Offset(width * 0.70f, centerY))
                 moveBy(Offset(-width * 0.20f, 0f), delayMillis = 32)
@@ -4428,10 +4626,42 @@ class UnifiedReaderScreenTest {
         seedTwoChapterNovel()
         setReaderFillingWindow()
         waitForFirstPage()
-        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput { click(center) }
-        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).performClick()
-        composeTestRule.waitForIdle()
+        openTypographyStudio()
+        assertTypographyStudioStaysBelowTopHudBar()
+        composeTestRule.onNodeWithTag(ReaderTestTags.SLIDER_FONT_SIZE).assertIsDisplayed()
+    }
 
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h380dp")
+    fun shortSplitScreenPane_withBottomNavigationBar_typographyStudioStaysBelowTopHudBar() {
+        seedTwoChapterNovel()
+        setReaderFillingWindow()
+        waitForFirstPage()
+        openTypographyStudio()
+
+        // Bottom half of a top/bottom split-screen: the system keeps a 24dp status bar and a 48dp
+        // three-button navigation bar on screen. Both push the HUD stack inwards, so the panel's
+        // height cap has to account for them as well.
+        // (Delivered after the studio is open: Robolectric re-dispatches the window's real, empty
+        // insets on its next traversal, which would undo an earlier delivery.)
+        dispatchWindowInsets(
+            WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, 24, 0, 0))
+                .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 0, 48))
+                .setVisible(WindowInsetsCompat.Type.systemBars(), true)
+                .build(),
+        )
+        composeTestRule.waitForIdle()
+        assertTypographyStudioStaysBelowTopHudBar()
+    }
+
+    /**
+     * Overlap check only. The font-size slider's reachability is asserted separately in
+     * [shortSplitScreenPane_typographyStudio_staysBelowTopHudBarInsteadOfCoveringIt]: with both
+     * system bar insets reserved, the capped panel is shorter than its content and scrolls
+     * internally, so a strict displayed-assertion on the slider would be flaky by design.
+     */
+    private fun assertTypographyStudioStaysBelowTopHudBar() {
         val topHudBounds = composeTestRule.onNodeWithTag(ReaderTestTags.HUD_TOP_BAR).getUnclippedBoundsInRoot()
         val panelBounds = composeTestRule.onNodeWithTag(ReaderTestTags.TYPOGRAPHY_PANEL).getUnclippedBoundsInRoot()
         assertTrue(
@@ -4440,7 +4670,6 @@ class UnifiedReaderScreenTest {
             panelBounds.top >= topHudBounds.bottom,
         )
         composeTestRule.onNodeWithTag(ReaderTestTags.HUD_BACK_BUTTON).assertIsDisplayed()
-        composeTestRule.onNodeWithTag(ReaderTestTags.SLIDER_FONT_SIZE).assertIsDisplayed()
     }
 
     @Test
@@ -4455,6 +4684,37 @@ class UnifiedReaderScreenTest {
 
         composeTestRule.onNodeWithTag(ReaderTestTags.SEARCH_INPUT).assertIsDisplayed()
         composeTestRule.onNodeWithTag(ReaderTestTags.SEARCH_SCOPE_CURRENT_CHIP).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h380dp")
+    fun shortSplitScreenPane_tableOfContentsSheet_opensFullyExpanded() {
+        val firstCid = 7101
+        seedManyChapterNovel(aid = 2604, vid = 964, chapterCount = 24, firstCid = firstCid)
+        setReaderFillingWindow(
+            ReaderLaunchRequest(
+                aid = 2604,
+                vid = 964,
+                cid = firstCid,
+                novelTitle = "多章节目录测试",
+                volumeTitle = "第一卷",
+                chapterTitle = "第一章 测试章节",
+            ),
+        )
+        waitForFirstPage()
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput { click(center) }
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TOC).performClick()
+        composeTestRule.waitForIdle()
+
+        // The sheet is taller than half of the 380dp pane. Fully expanded its title sits near the
+        // top of the pane, instead of at the half-height "partially expanded" stop that leaves
+        // most of the chapters below the fold.
+        val headerBounds = composeTestRule.onNodeWithTag(ReaderTestTags.TOC_HEADER_TITLE).getUnclippedBoundsInRoot()
+        assertTrue(
+            "Table of contents must open fully expanded, its title is at top=${headerBounds.top}",
+            headerBounds.top < 100.dp,
+        )
+        composeTestRule.onNodeWithTag(ReaderTestTags.TOC_CHAPTER_ITEM_PREFIX + firstCid).assertIsDisplayed()
     }
 }
 
