@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -35,6 +36,25 @@ data class ReviewThreadListResult(
     val currentPage: Int,
     val totalPages: Int,
     val items: List<ReviewThreadCardItem>,
+)
+
+/**
+ * Process-scoped active review thread list session state for a single `(aid, appLanguage)`.
+ *
+ * Keeps loaded pages and exact scroll position intact while the user drills into
+ * `ReviewThreadScreen` or temporary overlays (`#236`), while allowing new-thread publishing
+ * to flag a mandatory refresh-from-top and reply submission to sync card metadata in-place.
+ */
+data class ReviewThreadListSession(
+    val aid: Int,
+    val appLanguage: Wenku8API.AppLanguage,
+    val items: List<ReviewThreadCardItem> = emptyList(),
+    val currentPage: Int = 0,
+    val totalPages: Int = 1,
+    val hasLoadedOnce: Boolean = false,
+    val firstVisibleItemIndex: Int = 0,
+    val firstVisibleItemScrollOffset: Int = 0,
+    val needsRefreshFromTop: Boolean = false,
 )
 
 data class ReviewReplyFloorItem(
@@ -149,6 +169,155 @@ class ReviewsRepository(
     private val submitMutex = Mutex()
     private val _cooldownUntilMonotonicMs = MutableStateFlow(0L)
     val cooldownUntilMonotonicMs: StateFlow<Long> = _cooldownUntilMonotonicMs.asStateFlow()
+
+    private val _threadListSession = MutableStateFlow<ReviewThreadListSession?>(null)
+    val threadListSession: StateFlow<ReviewThreadListSession?> = _threadListSession.asStateFlow()
+
+    fun getThreadListSession(
+        aid: Int,
+        appLanguage: Wenku8API.AppLanguage,
+    ): ReviewThreadListSession? {
+        val current = _threadListSession.value ?: return null
+        return if (current.aid == aid && current.appLanguage == appLanguage) current else null
+    }
+
+    fun saveThreadListSession(
+        aid: Int,
+        appLanguage: Wenku8API.AppLanguage,
+        currentPage: Int,
+        totalPages: Int,
+        items: List<ReviewThreadCardItem>,
+        resetScrollToTop: Boolean = false,
+    ) {
+        if (aid <= 0) return
+        val safePage = currentPage.coerceAtLeast(1)
+        val safeTotalPages = totalPages.coerceAtLeast(safePage)
+        _threadListSession.update { existing ->
+            val keepExistingScroll = !resetScrollToTop &&
+                existing != null &&
+                existing.aid == aid &&
+                existing.appLanguage == appLanguage &&
+                !existing.needsRefreshFromTop
+            ReviewThreadListSession(
+                aid = aid,
+                appLanguage = appLanguage,
+                items = items,
+                currentPage = safePage,
+                totalPages = safeTotalPages,
+                hasLoadedOnce = true,
+                firstVisibleItemIndex = if (keepExistingScroll) existing.firstVisibleItemIndex else 0,
+                firstVisibleItemScrollOffset = if (keepExistingScroll) existing.firstVisibleItemScrollOffset else 0,
+                needsRefreshFromTop = false,
+            )
+        }
+    }
+
+    fun updateThreadListScrollPosition(
+        aid: Int,
+        appLanguage: Wenku8API.AppLanguage,
+        firstVisibleItemIndex: Int,
+        firstVisibleItemScrollOffset: Int,
+    ) {
+        val clampedIndex = firstVisibleItemIndex.coerceAtLeast(0)
+        val clampedOffset = firstVisibleItemScrollOffset.coerceAtLeast(0)
+        _threadListSession.update { existing ->
+            if (existing == null ||
+                existing.aid != aid ||
+                existing.appLanguage != appLanguage ||
+                !existing.hasLoadedOnce ||
+                existing.needsRefreshFromTop
+            ) {
+                existing
+            } else if (existing.firstVisibleItemIndex == clampedIndex &&
+                existing.firstVisibleItemScrollOffset == clampedOffset
+            ) {
+                existing
+            } else {
+                existing.copy(
+                    firstVisibleItemIndex = clampedIndex,
+                    firstVisibleItemScrollOffset = clampedOffset,
+                )
+            }
+        }
+    }
+
+    fun markThreadListNeedsRefreshFromTop(aid: Int) {
+        if (aid <= 0) return
+        _threadListSession.update { existing ->
+            if (existing == null || existing.aid != aid) {
+                existing
+            } else {
+                existing.copy(
+                    firstVisibleItemIndex = 0,
+                    firstVisibleItemScrollOffset = 0,
+                    needsRefreshFromTop = true,
+                )
+            }
+        }
+    }
+
+    fun updateCachedThreadMetadata(
+        aid: Int,
+        rid: Int,
+        replyCount: Int,
+        lastReplyTimeFormatted: String? = null,
+    ) {
+        if (aid <= 0 || rid <= 0) return
+        val normalizedReplyTime = lastReplyTimeFormatted?.trim().orEmpty()
+        _threadListSession.update { existing ->
+            if (existing == null || existing.aid != aid || existing.items.isEmpty()) {
+                existing
+            } else {
+                var changed = false
+                val updatedItems = existing.items.map { item ->
+                    if (item.rid != rid) {
+                        item
+                    } else {
+                        val nextReplyCount = maxOf(item.replyCount, replyCount.coerceAtLeast(0))
+                        val nextReplyTime = if (normalizedReplyTime.isNotEmpty()) {
+                            normalizedReplyTime
+                        } else {
+                            item.lastReplyTimeFormatted
+                        }
+                        if (nextReplyCount != item.replyCount || nextReplyTime != item.lastReplyTimeFormatted) {
+                            changed = true
+                            item.copy(
+                                replyCount = nextReplyCount,
+                                lastReplyTimeFormatted = nextReplyTime,
+                            )
+                        } else {
+                            item
+                        }
+                    }
+                }
+                if (changed) existing.copy(items = updatedItems) else existing
+            }
+        }
+    }
+
+    fun resetThreadListSession() {
+        _threadListSession.value = null
+    }
+
+    private fun incrementCachedThreadReplyCount(aid: Int, rid: Int) {
+        if (aid <= 0 || rid <= 0) return
+        _threadListSession.update { existing ->
+            if (existing == null || existing.aid != aid || existing.items.isEmpty()) {
+                existing
+            } else {
+                var changed = false
+                val updatedItems = existing.items.map { item ->
+                    if (item.rid != rid) {
+                        item
+                    } else {
+                        changed = true
+                        item.copy(replyCount = item.replyCount + 1)
+                    }
+                }
+                if (changed) existing.copy(items = updatedItems) else existing
+            }
+        }
+    }
 
     val isReviewsApiConfigured: Boolean
         get() = catalogGateway.isApiConfigured
@@ -336,6 +505,9 @@ class ReviewsRepository(
                 novelTitleHint = novelTitleHint,
                 result = postResult,
             )
+            if (outcome is ReviewSubmitOutcome.Success) {
+                markThreadListNeedsRefreshFromTop(aid)
+            }
             org.mewx.wenku8.util.AnalyticsTracker.logReviewPost(
                 aid = aid,
                 success = outcome is ReviewSubmitOutcome.Success,
@@ -392,6 +564,9 @@ class ReviewsRepository(
                 novelTitleHint = novelTitleHint,
                 result = postResult,
             )
+            if (outcome is ReviewSubmitOutcome.Success) {
+                incrementCachedThreadReplyCount(aid = aid, rid = rid)
+            }
             org.mewx.wenku8.util.AnalyticsTracker.logReviewReply(
                 aid = aid,
                 success = outcome is ReviewSubmitOutcome.Success,

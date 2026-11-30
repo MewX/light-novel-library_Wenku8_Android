@@ -347,6 +347,166 @@ class ReviewsScreenAndRepositoryTest {
     }
 
     @Test
+    fun repository_threadListSession_preservesScrollSyncsRepliesAndFlagsNewThreadRefresh() = runTest {
+        var fakeClockMs = 50_000L
+        val gateway = FakeReviewCatalogGateway()
+        val repo = ReviewsRepository(
+            database = database,
+            catalogGateway = gateway,
+            userSessionRepository = null,
+            monotonicClockMs = { fakeClockMs },
+            wallClockMs = { fakeClockMs },
+        )
+
+        val item1 = ReviewThreadCardItem(
+            rid = 5001,
+            title = "书评一",
+            uid = 101,
+            userName = "读者甲",
+            avatarUrl = "",
+            replyCount = 3,
+            postTimeFormatted = "2026-11-28 10:00",
+            lastReplyTimeFormatted = "2026-11-28 11:00",
+        )
+        val item2 = ReviewThreadCardItem(
+            rid = 5002,
+            title = "书评二",
+            uid = 102,
+            userName = "读者乙",
+            avatarUrl = "",
+            replyCount = 5,
+            postTimeFormatted = "2026-11-28 09:00",
+            lastReplyTimeFormatted = "2026-11-28 09:30",
+        )
+
+        // 1. Empty / invalid guards are safe no-ops.
+        assertNull(repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC))
+        repo.saveThreadListSession(0, Wenku8API.AppLanguage.SC, 1, 1, listOf(item1))
+        assertNull(repo.threadListSession.value)
+        repo.updateThreadListScrollPosition(1306, Wenku8API.AppLanguage.SC, 4, 80)
+        repo.markThreadListNeedsRefreshFromTop(0)
+        repo.markThreadListNeedsRefreshFromTop(1306)
+        repo.updateCachedThreadMetadata(0, 5001, 10)
+        repo.updateCachedThreadMetadata(1306, 0, 10)
+        repo.updateCachedThreadMetadata(1306, 5001, 10)
+        assertNull(repo.threadListSession.value)
+
+        // 2. Save session, enforce (aid, appLanguage) scoping, and record/clamp scroll position.
+        repo.saveThreadListSession(
+            aid = 1306,
+            appLanguage = Wenku8API.AppLanguage.SC,
+            currentPage = 2,
+            totalPages = 1, // coerced to >= currentPage
+            items = listOf(item1, item2),
+        )
+        val initial = repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC)!!
+        assertEquals(2, initial.currentPage)
+        assertEquals(2, initial.totalPages)
+        assertTrue(initial.hasLoadedOnce)
+        assertEquals(0, initial.firstVisibleItemIndex)
+        assertEquals(0, initial.firstVisibleItemScrollOffset)
+        assertFalse(initial.needsRefreshFromTop)
+        assertNull(repo.getThreadListSession(1306, Wenku8API.AppLanguage.TC))
+        assertNull(repo.getThreadListSession(9999, Wenku8API.AppLanguage.SC))
+
+        // Scroll updates apply only to matching (aid, appLanguage) and clamp negatives to 0.
+        repo.updateThreadListScrollPosition(9999, Wenku8API.AppLanguage.SC, 8, 99)
+        repo.updateThreadListScrollPosition(1306, Wenku8API.AppLanguage.TC, 8, 99)
+        repo.updateThreadListScrollPosition(1306, Wenku8API.AppLanguage.SC, -3, -20)
+        assertEquals(0, repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC)!!.firstVisibleItemIndex)
+        repo.updateThreadListScrollPosition(1306, Wenku8API.AppLanguage.SC, 12, 140)
+        // Idempotent duplicate scroll update is a clean no-op.
+        repo.updateThreadListScrollPosition(1306, Wenku8API.AppLanguage.SC, 12, 140)
+        assertEquals(12, repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC)!!.firstVisibleItemIndex)
+        assertEquals(140, repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC)!!.firstVisibleItemScrollOffset)
+
+        // Appending page 3 without resetScrollToTop keeps saved scroll position intact.
+        repo.saveThreadListSession(
+            aid = 1306,
+            appLanguage = Wenku8API.AppLanguage.SC,
+            currentPage = 3,
+            totalPages = 4,
+            items = listOf(item1, item2),
+            resetScrollToTop = false,
+        )
+        assertEquals(12, repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC)!!.firstVisibleItemIndex)
+        assertEquals(140, repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC)!!.firstVisibleItemScrollOffset)
+
+        // 3. Submitting a reply updates matching item's replyCount in-place WITHOUT moving it or resetting scroll.
+        gateway.replyResponses.addLast(WenkuApiResult.Success(Unit))
+        val replyOutcome = repo.submitReply(
+            aid = 1306,
+            rid = 5002,
+            content = "这是一条测试回复内容",
+        )
+        assertEquals(ReviewSubmitOutcome.Success, replyOutcome)
+        val afterReply = repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC)!!
+        assertFalse(afterReply.needsRefreshFromTop)
+        assertEquals(12, afterReply.firstVisibleItemIndex)
+        assertEquals(listOf(5001, 5002), afterReply.items.map { it.rid })
+        assertEquals(3, afterReply.items[0].replyCount)
+        assertEquals(6, afterReply.items[1].replyCount)
+
+        // Metadata sync is monotonic (never decreases replyCount) and updates lastReplyTimeFormatted in-place.
+        repo.updateCachedThreadMetadata(aid = 9999, rid = 5002, replyCount = 99, lastReplyTimeFormatted = "2026-11-30 12:00")
+        repo.updateCachedThreadMetadata(aid = 1306, rid = 5002, replyCount = 4, lastReplyTimeFormatted = "   ")
+        assertEquals(6, repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC)!!.items[1].replyCount)
+        assertEquals("2026-11-28 09:30", repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC)!!.items[1].lastReplyTimeFormatted)
+        repo.updateCachedThreadMetadata(aid = 1306, rid = 5002, replyCount = 7, lastReplyTimeFormatted = "2026-11-30 12:34")
+        val afterMetaSync = repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC)!!
+        assertEquals(7, afterMetaSync.items[1].replyCount)
+        assertEquals("2026-11-30 12:34", afterMetaSync.items[1].lastReplyTimeFormatted)
+        // Unknown rid or non-matching aid does not alter session.
+        repo.updateCachedThreadMetadata(aid = 1306, rid = 99999, replyCount = 10)
+        assertEquals(afterMetaSync, repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC))
+
+        // 4. Failed new-thread submission does NOT dirty or reset scroll position.
+        fakeClockMs += 21_000L
+        gateway.newThreadResponses.addLast(WenkuApiResult.NetworkError("timeout"))
+        val failedPost = repo.submitNewThread(aid = 1306, title = "新帖失败标题", content = "新帖失败正文内容")
+        assertTrue(failedPost is ReviewSubmitOutcome.NetworkOrServerError)
+        assertFalse(repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC)!!.needsRefreshFromTop)
+        assertEquals(12, repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC)!!.firstVisibleItemIndex)
+
+        // 5. Successful new-thread submission flags needsRefreshFromTop and resets scroll to (0, 0),
+        //    blocking stale scroll writes until refreshed page 1 saves.
+        gateway.newThreadResponses.addLast(WenkuApiResult.Success(Unit))
+        val successPost = repo.submitNewThread(aid = 1306, title = "全新书评标题", content = "全新书评正文内容")
+        assertEquals(ReviewSubmitOutcome.Success, successPost)
+        val dirtySession = repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC)!!
+        assertTrue(dirtySession.needsRefreshFromTop)
+        assertEquals(0, dirtySession.firstVisibleItemIndex)
+        assertEquals(0, dirtySession.firstVisibleItemScrollOffset)
+        // Stale scroll write while dirty must be ignored.
+        repo.updateThreadListScrollPosition(1306, Wenku8API.AppLanguage.SC, 12, 140)
+        assertEquals(0, repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC)!!.firstVisibleItemIndex)
+        // Mark refresh on another aid does not touch 1306.
+        repo.markThreadListNeedsRefreshFromTop(9999)
+        // Saving fresh page 1 clears needsRefreshFromTop and keeps scroll at (0, 0).
+        repo.saveThreadListSession(
+            aid = 1306,
+            appLanguage = Wenku8API.AppLanguage.SC,
+            currentPage = 1,
+            totalPages = 2,
+            items = listOf(item1),
+            resetScrollToTop = true,
+        )
+        val refreshed = repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC)!!
+        assertFalse(refreshed.needsRefreshFromTop)
+        assertEquals(0, refreshed.firstVisibleItemIndex)
+        assertEquals(1, refreshed.currentPage)
+
+        // 6. Empty-items session safely handles metadata/reply calls and reset clears everything.
+        repo.saveThreadListSession(1306, Wenku8API.AppLanguage.SC, 1, 1, emptyList(), resetScrollToTop = true)
+        repo.updateCachedThreadMetadata(1306, 5001, 8)
+        fakeClockMs += 21_000L
+        gateway.replyResponses.addLast(WenkuApiResult.Success(Unit))
+        assertEquals(ReviewSubmitOutcome.Success, repo.submitReply(aid = 1306, rid = 5001, content = "空列表回复测试"))
+        repo.resetThreadListSession()
+        assertNull(repo.threadListSession.value)
+    }
+
+    @Test
     fun composeScreens_renderThreadsQuoteFloorsAutoSaveDraftsAndUpdateStatusChips() = runTest {
         val gateway = FakeReviewCatalogGateway().apply {
             threadPages[1] = ParsedReviewThreadPage(
