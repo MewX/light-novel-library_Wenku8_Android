@@ -4570,6 +4570,72 @@ class UnifiedReaderScreenTest {
     }
 
     @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h892dp")
+    fun paneSmallerThanItsInsets_fallsBackToAMinimumUsableViewport_afterGracePeriod() {
+        val aid = 2605
+        val cid = 9651
+        seedRemoteChapterNovel(aid = aid, vid = 965, cid = cid, title = "矮窗格回退测试")
+
+        // Start unmeasured (0 x 0) and stay below the insets: 60dp pane - 72dp of bars < 0, and no
+        // resize is coming, so the viewport is permanently negative.
+        var boxHeight by mutableStateOf(0.dp)
+        setReaderInSizedPane(
+            width = { 412.dp },
+            height = { boxHeight },
+            launchRequest = ReaderLaunchRequest(
+                aid = aid,
+                vid = 965,
+                cid = cid,
+                novelTitle = "矮窗格回退测试",
+                volumeTitle = "第一卷",
+                chapterTitle = "第一章 远端加载",
+            ),
+        )
+        // Virtual time only moves via advanceTimeFrom here, so the grace assertions below are exact.
+        composeTestRule.mainClock.autoAdvance = false
+        try {
+            composeTestRule.waitForIdle()
+            switchMultiWindowMode(true)
+            dispatchWindowInsets(
+                WindowInsetsCompat.Builder()
+                    .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, 24, 0, 0))
+                    .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 0, 48))
+                    .setVisible(WindowInsetsCompat.Type.systemBars(), true)
+                    .build(),
+            )
+            composeTestRule.waitForIdle()
+
+            composeTestRule.mainClock.advanceTimeBy(UNMEASURED_VIEWPORT_GRACE_MS - 100)
+            composeTestRule.waitForIdle()
+            assertEquals(
+                "Nothing may open while the viewport is unmeasured, even permanently",
+                0,
+                fakeGateway.fetchCountByCid[cid] ?: 0,
+            )
+
+            composeTestRule.mainClock.advanceTimeBy(UNMEASURED_VIEWPORT_GRACE_MS)
+            composeTestRule.waitForIdle()
+            assertEquals(
+                "The chapter must open against the minimum usable viewport once the grace period lapses",
+                1,
+                fakeGateway.fetchCountByCid[cid],
+            )
+            // The grace assertions are proven; restore frame auto-advance so the text pipeline can
+            // lay out and compose the first page.
+            composeTestRule.mainClock.autoAdvance = true
+            releaseGatedChapter(cid)
+            composeTestRule.waitForIdle()
+            // The clamped viewport (160dp) is taller than the host window (60dp): the composed page
+            // is clipped, so only existence — not display — can be asserted here.
+            composeTestRule
+                .onNodeWithTag("${ReaderTestTags.PAGE_CANVAS_PREFIX}CURRENT_0")
+                .assertExists()
+        } finally {
+            composeTestRule.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
     fun reflowDuringPartialSwipe_anchorsToThePageBeingRead_notTheSwipeTarget() {
         seedTwoChapterNovel()
         var boxHeight by mutableStateOf(892.dp)
@@ -4584,6 +4650,7 @@ class UnifiedReaderScreenTest {
         composeTestRule.waitForIdle()
         val secondPageAnchor = readingProgressOf(1587)
         assertTrue("Expected to be past the first page before the swipe", secondPageAnchor > firstPageAnchor)
+        val pageCountBeforeReflow = currentChapterPageCount()
 
         composeTestRule.mainClock.autoAdvance = false
         try {
@@ -4599,6 +4666,16 @@ class UnifiedReaderScreenTest {
             // A viewport change (split-screen divider drag, system bars, rotation) lands mid-swipe.
             composeTestRule.runOnUiThread { boxHeight = 600.dp }
             repeat(12) { composeTestRule.mainClock.advanceTimeBy(32) }
+
+            // The viewport change must actually have re-paginated: shrinking the pane makes every
+            // page strictly shorter, so the total page count strictly grows. Without this guard the
+            // anchor assertions below would pass trivially against an unchanged layout.
+            val pageCountAfterReflow = currentChapterPageCount()
+            assertTrue(
+                "The mid-swipe viewport change must have re-paginated " +
+                    "($pageCountBeforeReflow -> $pageCountAfterReflow pages)",
+                pageCountAfterReflow > pageCountBeforeReflow,
+            )
 
             // The reflowed active page is persisted as soon as the new snapshot is published.
             // Shrinking the pane makes every new page strictly shorter than an old one, so the page
