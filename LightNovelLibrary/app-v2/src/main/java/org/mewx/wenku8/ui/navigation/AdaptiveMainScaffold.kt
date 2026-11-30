@@ -96,6 +96,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.mewx.wenku8.api.Wenku8API
@@ -437,6 +439,8 @@ fun AdaptiveMainScaffold(
     onOpenNetworkDiagnostics: () -> Unit = {},
     exitBackClockMonoMs: () -> Long = SystemClock::elapsedRealtime,
     readerSessionClockMonoMs: () -> Long = SystemClock::elapsedRealtime,
+    readerIoDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    readerComputeDispatcher: CoroutineDispatcher = Dispatchers.Default,
     onReaderSessionEndedAnalytics: (aid: Int, durationSec: Long) -> Unit =
         org.mewx.wenku8.util.AnalyticsTracker::logReaderSessionEnd,
     onRequestExitApp: (() -> Unit)? = null,
@@ -1875,6 +1879,8 @@ fun AdaptiveMainScaffold(
                                         ?: (org.mewx.wenku8.BuildConfig.DISTRIBUTION_CHANNEL == "playstore"),
                                     onOpenNetworkDiagnostics = handleOpenNetworkDiagnostics,
                                     monotonicClockElapsedMs = latestReaderSessionClock,
+                                    ioDispatcher = readerIoDispatcher,
+                                    computeDispatcher = readerComputeDispatcher,
                                     onNavigateBack = {
                                         val nowMono = latestReaderSessionClock()
                                         activeReaderSegmentStartedAtMonoMs?.let { startedAt ->

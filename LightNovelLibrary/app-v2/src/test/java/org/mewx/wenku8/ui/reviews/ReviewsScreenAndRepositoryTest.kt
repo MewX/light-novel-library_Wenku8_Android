@@ -79,8 +79,11 @@ class ReviewsScreenAndRepositoryTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        val directExecutor = java.util.concurrent.Executor { runnable -> runnable.run() }
         database = Room.inMemoryDatabaseBuilder(context, Wenku8Database::class.java)
             .allowMainThreadQueries()
+            .setQueryExecutor(directExecutor)
+            .setTransactionExecutor(directExecutor)
             .build()
         tempAssetRoot = File(context.cacheDir, "review_test_assets_${System.nanoTime()}").apply {
             mkdirs()

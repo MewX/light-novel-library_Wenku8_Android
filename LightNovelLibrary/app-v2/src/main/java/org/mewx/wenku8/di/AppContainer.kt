@@ -9,6 +9,7 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -556,5 +557,14 @@ class AppContainer(context: Context) {
                 _migrationProgressFlow.value = null
             }
         }
+    }
+
+    /**
+     * Cancels application-scoped startup/sync coroutines during emulated/Robolectric teardown
+     * (`Application.onTerminate`) so background tasks do not continue writing into the test dataDir
+     * after a test completes.
+     */
+    fun shutdown() {
+        applicationScope.cancel()
     }
 }

@@ -1,5 +1,6 @@
 package org.mewx.wenku8.util
 
+import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.test.runTest
@@ -26,7 +27,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], application = Application::class)
 class TelemetryWrappersTest {
 
     private class FakeCrashlyticsBackend : CrashReporter.Backend {

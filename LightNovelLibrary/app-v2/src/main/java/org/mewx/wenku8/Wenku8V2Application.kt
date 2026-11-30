@@ -52,4 +52,11 @@ class Wenku8V2Application : Application(), SingletonImageLoader.Factory {
     override fun newImageLoader(context: PlatformContext): ImageLoader {
         return appContainer.buildOfflineFirstImageLoader()
     }
+
+    override fun onTerminate() {
+        if (::appContainer.isInitialized) {
+            appContainer.shutdown()
+        }
+        super.onTerminate()
+    }
 }
