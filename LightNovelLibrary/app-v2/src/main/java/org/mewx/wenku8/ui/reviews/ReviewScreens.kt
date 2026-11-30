@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -81,6 +82,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -97,6 +99,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.R
@@ -117,6 +120,7 @@ import org.mewx.wenku8.ui.theme.einkHairlineBorder
 object ReviewScreensTestTags {
     const val REVIEW_LIST_SCREEN = "review_list_screen"
     const val REVIEW_LIST_BACK_BUTTON = "review_list_back_button"
+    const val REVIEW_LIST_REFRESH_BUTTON = "review_list_refresh_button"
     const val REVIEW_LIST_NEW_THREAD_FAB = "review_list_new_thread_fab"
     const val REVIEW_LIST_LOADING_INDICATOR = "review_list_loading_indicator"
     const val REVIEW_LIST_APPEND_ERROR = "review_list_append_error"
@@ -180,11 +184,30 @@ fun ReviewListScreen(
     val isEinkMode = LocalEinkMode.current
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    val listState = rememberLazyListState()
+    val initialSession = remember(aid, appLanguage, reviewsRepository) {
+        reviewsRepository.getThreadListSession(aid = aid, appLanguage = appLanguage)
+    }
+    val listState = rememberSaveable(aid, appLanguage, saver = LazyListState.Saver) {
+        LazyListState(
+            firstVisibleItemIndex = initialSession?.firstVisibleItemIndex ?: 0,
+            firstVisibleItemScrollOffset = initialSession?.firstVisibleItemScrollOffset ?: 0,
+        )
+    }
 
-    var threadItems by remember(aid, appLanguage) { mutableStateOf<List<ReviewThreadCardItem>>(emptyList()) }
-    var currentPage by remember(aid, appLanguage) { mutableIntStateOf(0) }
-    var totalPages by remember(aid, appLanguage) { mutableIntStateOf(1) }
+    var threadItems by remember(aid, appLanguage) {
+        mutableStateOf(initialSession?.items.orEmpty())
+    }
+    var currentPage by remember(aid, appLanguage) {
+        mutableIntStateOf(initialSession?.currentPage ?: 0)
+    }
+    var totalPages by remember(aid, appLanguage) {
+        mutableIntStateOf(initialSession?.totalPages ?: 1)
+    }
+    var hasLoadedOnce by remember(aid, appLanguage) {
+        mutableStateOf(initialSession?.hasLoadedOnce ?: false)
+    }
+    var pendingScrollToTop by remember(aid, appLanguage) { mutableStateOf(false) }
+    var scrollToTopNonce by remember(aid, appLanguage) { mutableIntStateOf(0) }
     var isInitialOrRefreshLoading by remember(aid, appLanguage) { mutableStateOf(false) }
     var isLoadingNextPage by remember(aid, appLanguage) { mutableStateOf(false) }
     var errorType by remember(aid, appLanguage) { mutableStateOf(ReviewLoadErrorType.NONE) }
@@ -204,7 +227,22 @@ fun ReviewListScreen(
         sessionState is AccountSessionState.OfflineWithSavedAccount ||
         sessionState is AccountSessionState.RestoringSession
 
-    fun launchLoadPage(targetPage: Int, replaceExisting: Boolean) {
+    fun snapshotCurrentScrollPosition() {
+        if (threadItems.isNotEmpty() && !pendingScrollToTop) {
+            reviewsRepository.updateThreadListScrollPosition(
+                aid = aid,
+                appLanguage = appLanguage,
+                firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+            )
+        }
+    }
+
+    fun launchLoadPage(
+        targetPage: Int,
+        replaceExisting: Boolean,
+        scrollToTopOnSuccess: Boolean = false,
+    ) {
         if (replaceExisting) {
             activeLoadJob?.cancel()
         } else if (isInitialOrRefreshLoading || isLoadingNextPage) {
@@ -232,13 +270,27 @@ fun ReviewListScreen(
                 ) {
                     is WenkuApiResult.Success -> {
                         if (activeLoadGeneration != generation) return@launch
-                        currentPage = res.data.currentPage
-                        totalPages = res.data.totalPages
-                        threadItems = if (replaceExisting) {
+                        val updatedItems = if (replaceExisting) {
                             res.data.items
                         } else {
                             val existingIds = threadItems.asSequence().map { it.rid }.toHashSet()
                             threadItems + res.data.items.filter { it.rid !in existingIds }
+                        }
+                        currentPage = res.data.currentPage
+                        totalPages = res.data.totalPages
+                        threadItems = updatedItems
+                        hasLoadedOnce = true
+                        reviewsRepository.saveThreadListSession(
+                            aid = aid,
+                            appLanguage = appLanguage,
+                            currentPage = res.data.currentPage,
+                            totalPages = res.data.totalPages,
+                            items = updatedItems,
+                            resetScrollToTop = scrollToTopOnSuccess,
+                        )
+                        if (scrollToTopOnSuccess) {
+                            pendingScrollToTop = true
+                            scrollToTopNonce++
                         }
                     }
                     WenkuApiResult.ApiNotConfigured -> {
@@ -274,12 +326,63 @@ fun ReviewListScreen(
     }
 
     LaunchedEffect(aid, appLanguage) {
-        launchLoadPage(targetPage = 1, replaceExisting = true)
+        val currentSession = reviewsRepository.getThreadListSession(aid = aid, appLanguage = appLanguage)
+        when {
+            currentSession?.needsRefreshFromTop == true -> {
+                launchLoadPage(
+                    targetPage = 1,
+                    replaceExisting = true,
+                    scrollToTopOnSuccess = true,
+                )
+            }
+            !hasLoadedOnce -> {
+                launchLoadPage(
+                    targetPage = 1,
+                    replaceExisting = true,
+                    scrollToTopOnSuccess = false,
+                )
+            }
+        }
     }
 
-    val shouldAppendNextPage by remember(listState, threadItems.size) {
+    // Run scroll-to-top AFTER Compose commits the refreshed `threadItems` into composition so
+    // `LazyColumn(key = { it.rid })` clears `lastKnownFirstItemKey` and never pushes a newly
+    // published top thread off-screen above index 0.
+    LaunchedEffect(scrollToTopNonce) {
+        if (scrollToTopNonce > 0) {
+            listState.scrollToItem(0, 0)
+            pendingScrollToTop = false
+            reviewsRepository.updateThreadListScrollPosition(
+                aid = aid,
+                appLanguage = appLanguage,
+                firstVisibleItemIndex = 0,
+                firstVisibleItemScrollOffset = 0,
+            )
+        }
+    }
+
+    val hasLoadedThreads = threadItems.isNotEmpty()
+    LaunchedEffect(aid, appLanguage, listState, hasLoadedThreads) {
+        if (!hasLoadedThreads) return@LaunchedEffect
+        snapshotFlow {
+            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        }
+            .distinctUntilChanged()
+            .collect { (index, offset) ->
+                if (!pendingScrollToTop) {
+                    reviewsRepository.updateThreadListScrollPosition(
+                        aid = aid,
+                        appLanguage = appLanguage,
+                        firstVisibleItemIndex = index,
+                        firstVisibleItemScrollOffset = offset,
+                    )
+                }
+            }
+    }
+
+    val shouldAppendNextPage by remember(listState, threadItems.size, pendingScrollToTop) {
         derivedStateOf {
-            if (threadItems.isEmpty()) {
+            if (threadItems.isEmpty() || pendingScrollToTop) {
                 false
             } else {
                 val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
@@ -292,6 +395,7 @@ fun ReviewListScreen(
         aid,
         appLanguage,
         shouldAppendNextPage,
+        pendingScrollToTop,
         currentPage,
         totalPages,
         isInitialOrRefreshLoading,
@@ -299,6 +403,7 @@ fun ReviewListScreen(
         errorType,
     ) {
         if (shouldAppendNextPage &&
+            !pendingScrollToTop &&
             !isInitialOrRefreshLoading &&
             !isLoadingNextPage &&
             errorType == ReviewLoadErrorType.NONE &&
@@ -357,9 +462,14 @@ fun ReviewListScreen(
                         tooltipText = refreshLabel,
                         onClick = {
                             if (!isInitialOrRefreshLoading) {
-                                launchLoadPage(targetPage = 1, replaceExisting = true)
+                                launchLoadPage(
+                                    targetPage = 1,
+                                    replaceExisting = true,
+                                    scrollToTopOnSuccess = true,
+                                )
                             }
                         },
+                        modifier = Modifier.testTag(ReviewScreensTestTags.REVIEW_LIST_REFRESH_BUTTON),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Refresh,
@@ -390,7 +500,11 @@ fun ReviewListScreen(
         PullToRefreshBox(
             isRefreshing = isInitialOrRefreshLoading && threadItems.isNotEmpty(),
             onRefresh = {
-                launchLoadPage(targetPage = 1, replaceExisting = true)
+                launchLoadPage(
+                    targetPage = 1,
+                    replaceExisting = true,
+                    scrollToTopOnSuccess = true,
+                )
             },
             modifier = Modifier
                 .fillMaxSize()
@@ -440,7 +554,10 @@ fun ReviewListScreen(
                         ) { thread ->
                             ReviewThreadSummaryCard(
                                 thread = thread,
-                                onClick = { onOpenThread(thread) },
+                                onClick = {
+                                    snapshotCurrentScrollPosition()
+                                    onOpenThread(thread)
+                                },
                             )
                         }
 
@@ -463,7 +580,10 @@ fun ReviewListScreen(
                                                 replaceExisting = false,
                                             )
                                         },
-                                        onOpenNetworkDiagnostics = onOpenNetworkDiagnostics,
+                                        onOpenNetworkDiagnostics = {
+                                            snapshotCurrentScrollPosition()
+                                            onOpenNetworkDiagnostics()
+                                        },
                                     )
                                 }
                             }
@@ -487,7 +607,11 @@ fun ReviewListScreen(
             onDismiss = { isNewThreadSheetOpen = false },
             onThreadPublished = {
                 isNewThreadSheetOpen = false
-                launchLoadPage(targetPage = 1, replaceExisting = true)
+                launchLoadPage(
+                    targetPage = 1,
+                    replaceExisting = true,
+                    scrollToTopOnSuccess = true,
+                )
                 coroutineScope.launch {
                     snackbarHostState.showSnackbar(threadPublishedMsg)
                 }
@@ -643,6 +767,12 @@ fun ReviewThreadScreen(
                                 displayedReplyCount,
                                 (floorItems.size - 1).coerceAtLeast(0),
                             )
+                            reviewsRepository.updateCachedThreadMetadata(
+                                aid = aid,
+                                rid = thread.rid,
+                                replyCount = displayedReplyCount,
+                                lastReplyTimeFormatted = floorItems.last().replyTimeFormatted,
+                            )
                         }
                     }
                     WenkuApiResult.ApiNotConfigured -> {
@@ -737,6 +867,12 @@ fun ReviewThreadScreen(
                                 displayedReplyCount = maxOf(
                                     displayedReplyCount,
                                     (accumulatedFloors.size - 1).coerceAtLeast(0),
+                                )
+                                reviewsRepository.updateCachedThreadMetadata(
+                                    aid = aid,
+                                    rid = thread.rid,
+                                    replyCount = displayedReplyCount,
+                                    lastReplyTimeFormatted = accumulatedFloors.last().replyTimeFormatted,
                                 )
                             }
 
@@ -882,6 +1018,11 @@ fun ReviewThreadScreen(
                                     lastPersistedDraftContent = ""
                                     draftSavedIndicatorVisible = false
                                     displayedReplyCount += 1
+                                    reviewsRepository.updateCachedThreadMetadata(
+                                        aid = aid,
+                                        rid = thread.rid,
+                                        replyCount = displayedReplyCount,
+                                    )
                                     launchRefreshAfterReply()
                                     snackbarHostState.showSnackbar(replySuccessMsg)
                                 }
