@@ -106,6 +106,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -136,6 +138,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import coil3.BitmapImage
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.mewx.wenku8.R
@@ -988,6 +991,9 @@ fun ReaderViewportHost(
     onTapZoneAction: (ReaderTapZoneAction) -> Unit,
     onBrightnessDragDelta: (Float) -> Unit,
     onIllustrationClicked: (imageUrl: String, imageIndexInChapter: Int) -> Unit,
+    onIllustrationClickedWithAnchor: ((imageUrl: String, imageIndexInChapter: Int, anchor: ArtbookSourceAnchor?) -> Unit)? = null,
+    hiddenIllustrationKey: Pair<Int, Int>? = null,
+    illustrationAnchorRegistry: ReaderIllustrationAnchorRegistry? = null,
     onContinuousScrollAnchorChanged: (ReadingAnchor, Float) -> Unit,
     onRequestNextChapterInContinuousMode: () -> Unit,
     onRequestPrevChapterInContinuousMode: () -> Unit,
@@ -1201,6 +1207,9 @@ fun ReaderViewportHost(
                     pageEdgeDistanceDp = pageEdgeDistanceDp,
                     onToggleHud = { onTapZoneAction(ReaderTapZoneAction.TOGGLE_HUD) },
                     onIllustrationClicked = onIllustrationClicked,
+                    onIllustrationClickedWithAnchor = onIllustrationClickedWithAnchor,
+                    hiddenIllustrationKey = hiddenIllustrationKey,
+                    illustrationAnchorRegistry = illustrationAnchorRegistry,
                     onAnchorChanged = onContinuousScrollAnchorChanged,
                     onRequestNextChapter = onRequestNextChapterInContinuousMode,
                     onRequestPrevChapter = onRequestPrevChapterInContinuousMode,
@@ -1281,6 +1290,9 @@ fun ReaderViewportHost(
                                     novelTitle = novelTitle,
                                     isRtlBunkobon = isRtlBunkobon,
                                     onIllustrationClicked = onIllustrationClicked,
+                                    onIllustrationClickedWithAnchor = onIllustrationClickedWithAnchor,
+                                    hiddenIllustrationKey = hiddenIllustrationKey,
+                                    illustrationAnchorRegistry = illustrationAnchorRegistry,
                                     onRetryFailedSlot = onRetryFailedSlot,
                                     onOpenNetworkDiagnostics = onOpenNetworkDiagnostics,
                                     onOpenChapterInBrowser = onOpenChapterInBrowser,
@@ -1916,6 +1928,9 @@ private fun ReaderResolvedPageSurface(
     novelTitle: String = "",
     isRtlBunkobon: Boolean = false,
     onIllustrationClicked: (imageUrl: String, imageIndexInChapter: Int) -> Unit,
+    onIllustrationClickedWithAnchor: ((imageUrl: String, imageIndexInChapter: Int, anchor: ArtbookSourceAnchor?) -> Unit)? = null,
+    hiddenIllustrationKey: Pair<Int, Int>? = null,
+    illustrationAnchorRegistry: ReaderIllustrationAnchorRegistry? = null,
     onRetryFailedSlot: (cid: Int) -> Unit,
     onOpenNetworkDiagnostics: () -> Unit,
     onOpenChapterInBrowser: (url: String) -> Unit = {},
@@ -1935,6 +1950,9 @@ private fun ReaderResolvedPageSurface(
                     isActiveViewportPage = isActiveViewportPage,
                     tagSuffix = "${resolution.role.name}_${resolution.pageIndexInSlot}",
                     onIllustrationClicked = onIllustrationClicked,
+                    onIllustrationClickedWithAnchor = onIllustrationClickedWithAnchor,
+                    hiddenIllustrationKey = hiddenIllustrationKey,
+                    illustrationAnchorRegistry = illustrationAnchorRegistry,
                 )
             }
         }
@@ -2057,6 +2075,9 @@ private fun ReaderCanvasPage(
     isActiveViewportPage: Boolean,
     tagSuffix: String,
     onIllustrationClicked: (imageUrl: String, imageIndexInChapter: Int) -> Unit,
+    onIllustrationClickedWithAnchor: ((imageUrl: String, imageIndexInChapter: Int, anchor: ArtbookSourceAnchor?) -> Unit)? = null,
+    hiddenIllustrationKey: Pair<Int, Int>? = null,
+    illustrationAnchorRegistry: ReaderIllustrationAnchorRegistry? = null,
 ) {
     val density = LocalDensity.current
     val progressPercent = remember(page.pageIndexInChapter, page.totalPagesInChapter) {
@@ -2564,6 +2585,14 @@ private fun ReaderCanvasPage(
                         onOpenLightbox = {
                             onIllustrationClicked(element.imageUrl, element.imageIndexInChapter)
                         },
+                        cornerRadiusDp = if (palette.isEinkMonochrome) 4f else 8f,
+                        hostCid = page.cid,
+                        isHostVisibleForAnchor = isActiveViewportPage,
+                        isArtworkHiddenForLightbox = hiddenIllustrationKey == (page.cid to element.imageIndexInChapter),
+                        illustrationAnchorRegistry = illustrationAnchorRegistry,
+                        onOpenLightboxWithAnchor = onIllustrationClickedWithAnchor?.let { callback ->
+                            { anchor -> callback(element.imageUrl, element.imageIndexInChapter, anchor) }
+                        },
                         modifier = slotModifier,
                     )
                 }
@@ -2667,6 +2696,9 @@ private fun ContinuousScrollReaderDelegate(
     pageEdgeDistanceDp: Int,
     onToggleHud: () -> Unit,
     onIllustrationClicked: (imageUrl: String, imageIndexInChapter: Int) -> Unit,
+    onIllustrationClickedWithAnchor: ((imageUrl: String, imageIndexInChapter: Int, anchor: ArtbookSourceAnchor?) -> Unit)? = null,
+    hiddenIllustrationKey: Pair<Int, Int>? = null,
+    illustrationAnchorRegistry: ReaderIllustrationAnchorRegistry? = null,
     onAnchorChanged: (ReadingAnchor, Float) -> Unit,
     onRequestNextChapter: () -> Unit,
     onRequestPrevChapter: () -> Unit,
@@ -2690,6 +2722,9 @@ private fun ContinuousScrollReaderDelegate(
                     contentHighlight = contentHighlight,
                     isActiveViewportPage = true,
                     onIllustrationClicked = onIllustrationClicked,
+                    onIllustrationClickedWithAnchor = onIllustrationClickedWithAnchor,
+                    hiddenIllustrationKey = hiddenIllustrationKey,
+                    illustrationAnchorRegistry = illustrationAnchorRegistry,
                     onRetryFailedSlot = onRetryFailedSlot,
                     onOpenNetworkDiagnostics = onOpenNetworkDiagnostics,
                     onOpenChapterInBrowser = onOpenChapterInBrowser,
@@ -2942,6 +2977,14 @@ private fun ContinuousScrollReaderDelegate(
                                 surfaceAlpha = 0.5f,
                                 onOpenLightbox = {
                                     onIllustrationClicked(block.imageUrl, block.imageIndexInChapter)
+                                },
+                                cornerRadiusDp = if (palette.isEinkMonochrome) 6f else 16f,
+                                hostCid = ast.cid,
+                                isHostVisibleForAnchor = true,
+                                isArtworkHiddenForLightbox = hiddenIllustrationKey == (ast.cid to block.imageIndexInChapter),
+                                illustrationAnchorRegistry = illustrationAnchorRegistry,
+                                onOpenLightboxWithAnchor = onIllustrationClickedWithAnchor?.let { callback ->
+                                    { anchor -> callback(block.imageUrl, block.imageIndexInChapter, anchor) }
                                 },
                                 onImageAspectRatioResolved = { aspect ->
                                     localResolvedRatio = aspect
@@ -3239,17 +3282,74 @@ internal fun ReaderInlineIllustrationCard(
     surfaceAlpha: Float,
     onOpenLightbox: () -> Unit,
     modifier: Modifier = Modifier,
+    cornerRadiusDp: Float = 8f,
+    hostCid: Int = 0,
+    isHostVisibleForAnchor: Boolean = true,
+    isArtworkHiddenForLightbox: Boolean = false,
+    illustrationAnchorRegistry: ReaderIllustrationAnchorRegistry? = null,
+    onOpenLightboxWithAnchor: ((ArtbookSourceAnchor?) -> Unit)? = null,
     onImageAspectRatioResolved: ((Float) -> Unit)? = null,
 ) {
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val latestOnOpenLightbox by rememberUpdatedState(onOpenLightbox)
+    val latestOnOpenLightboxWithAnchor by rememberUpdatedState(onOpenLightboxWithAnchor)
     val latestOnAspectRatioResolved by rememberUpdatedState(onImageAspectRatioResolved)
     val openLightboxLabel = stringResource(R.string.reader_action_open_illustration_lightbox)
     val hasValidUrl = imageUrl.isNotBlank()
     val cachedAspectRatio = ReaderIllustrationAspectRatioCache.observe(imageUrl)
     var localLoadedAspectRatio by remember(imageUrl) { mutableStateOf<Float?>(null) }
     val loadedAspectRatio = localLoadedAspectRatio ?: cachedAspectRatio
+
+    val cardCoordsRef = remember(imageUrl, imageIndexInChapter) { arrayOfNulls<LayoutCoordinates>(1) }
+    val cardBitmapRef = remember(imageUrl, imageIndexInChapter) { arrayOfNulls<Bitmap>(1) }
+    val latestCornerRadiusDp by rememberUpdatedState(cornerRadiusDp)
+    val latestImageUrl by rememberUpdatedState(imageUrl)
+    val latestImageIndex by rememberUpdatedState(imageIndexInChapter)
+
+    val readLiveAnchor: () -> ArtbookSourceAnchor? = remember(imageUrl, imageIndexInChapter) {
+        {
+            captureArtbookSourceAnchorFromCoordinates(
+                coordinates = cardCoordsRef[0],
+                cornerRadiusDp = latestCornerRadiusDp,
+                imageUrl = latestImageUrl,
+                imageIndex = latestImageIndex,
+                cachedBitmap = cardBitmapRef[0],
+            )
+        }
+    }
+
+    fun triggerOpenLightbox() {
+        val withAnchor = latestOnOpenLightboxWithAnchor
+        if (withAnchor != null) {
+            withAnchor(readLiveAnchor())
+        } else {
+            latestOnOpenLightbox()
+        }
+    }
+
+    DisposableEffect(imageUrl, imageIndexInChapter) {
+        onDispose {
+            cardCoordsRef[0] = null
+        }
+    }
+
+    DisposableEffect(
+        illustrationAnchorRegistry,
+        hostCid,
+        imageUrl,
+        imageIndexInChapter,
+        isHostVisibleForAnchor,
+    ) {
+        if (illustrationAnchorRegistry != null && hasValidUrl && isHostVisibleForAnchor) {
+            illustrationAnchorRegistry.register(hostCid, imageIndexInChapter, readLiveAnchor)
+        }
+        onDispose {
+            if (illustrationAnchorRegistry != null && hasValidUrl && isHostVisibleForAnchor) {
+                illustrationAnchorRegistry.unregister(hostCid, imageIndexInChapter, readLiveAnchor)
+            }
+        }
+    }
 
     // Outer container preserves the paginator's exact slot bounds while the inner frame shrinks to
     // the image's exact `ContentScale.Fit` rendered size so the bottom-right lightbox badge (and
@@ -3269,13 +3369,16 @@ internal fun ReaderInlineIllustrationCard(
         Box(
             modifier = Modifier
                 .size(width = fittedWidthDp, height = fittedHeightDp)
+                .onGloballyPositioned { coords ->
+                    cardCoordsRef[0] = coords
+                }
                 .then(
                     if (hasValidUrl) {
                         Modifier.readerIllustrationLongPress(
                             key = imageUrl to imageIndexInChapter,
                             onLongPress = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                latestOnOpenLightbox()
+                                triggerOpenLightbox()
                             },
                         )
                     } else {
@@ -3298,6 +3401,7 @@ internal fun ReaderInlineIllustrationCard(
                         contentDescription = "插图 ${imageIndexInChapter + 1}",
                         contentScale = ContentScale.Fit,
                         onSuccess = { success ->
+                            cardBitmapRef[0] = (success.result.image as? BitmapImage)?.bitmap
                             val ratio = resolveLoadedImageAspectRatio(
                                 imageWidth = success.result.image.width,
                                 imageHeight = success.result.image.height,
@@ -3309,16 +3413,23 @@ internal fun ReaderInlineIllustrationCard(
                                 latestOnAspectRatioResolved?.invoke(ratio)
                             }
                         },
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = if (isArtworkHiddenForLightbox) 0f else 1f
+                            },
                     )
                 }
             }
             if (hasValidUrl) {
                 ReaderIllustrationLightboxBadge(
                     contentDescription = openLightboxLabel,
-                    onClick = { latestOnOpenLightbox() },
+                    onClick = { triggerOpenLightbox() },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
+                        .graphicsLayer {
+                            alpha = if (isArtworkHiddenForLightbox) 0f else 1f
+                        }
                         .testTag("${ReaderTestTags.INLINE_IMAGE_LIGHTBOX_BUTTON_PREFIX}$imageIndexInChapter"),
                 )
             }

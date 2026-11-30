@@ -58,6 +58,15 @@ data class ArtbookSourceAnchor(
             unclippedBoundsInWindow.top.isFinite() &&
             unclippedBoundsInWindow.right.isFinite() &&
             unclippedBoundsInWindow.bottom.isFinite()
+
+    val hasVisibleBounds: Boolean
+        get() = hasValidGeometry &&
+            visibleBoundsInWindow.width >= 4f &&
+            visibleBoundsInWindow.height >= 4f &&
+            visibleBoundsInWindow.left.isFinite() &&
+            visibleBoundsInWindow.top.isFinite() &&
+            visibleBoundsInWindow.right.isFinite() &&
+            visibleBoundsInWindow.bottom.isFinite()
 }
 
 /**
@@ -100,6 +109,45 @@ internal fun captureArtbookSourceAnchorFromCoordinates(
         coverAid = coverAid,
         cachedBitmap = safeBitmap,
     )
+}
+
+/**
+ * Lightweight, identity-safe registry of live inline illustration anchor providers keyed by
+ * `(cid, imageIndexInChapter)`.
+ *
+ * Storing lazy `() -> ArtbookSourceAnchor?` providers instead of eager `Rect` snapshots avoids
+ * per-frame allocations during `LazyColumn` (`CONTINUOUS_SCROLL`) and `HorizontalPager` scrolling
+ * while guaranteeing up-to-the-pixel coordinates after scrolling, rotation, or multi-pane resizing.
+ */
+class ReaderIllustrationAnchorRegistry {
+    private val providers = HashMap<Pair<Int, Int>, () -> ArtbookSourceAnchor?>()
+
+    fun register(
+        cid: Int,
+        imageIndexInChapter: Int,
+        provider: () -> ArtbookSourceAnchor?,
+    ) {
+        providers[cid to imageIndexInChapter] = provider
+    }
+
+    fun unregister(
+        cid: Int,
+        imageIndexInChapter: Int,
+        provider: () -> ArtbookSourceAnchor?,
+    ) {
+        val key = cid to imageIndexInChapter
+        if (providers[key] === provider) {
+            providers.remove(key)
+        }
+    }
+
+    fun resolve(cid: Int, imageIndexInChapter: Int): ArtbookSourceAnchor? {
+        return providers[cid to imageIndexInChapter]?.invoke()
+    }
+
+    fun clear() {
+        providers.clear()
+    }
 }
 
 /**

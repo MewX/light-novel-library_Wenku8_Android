@@ -1307,7 +1307,7 @@ fun ArtbookLightboxOverlay(
     }
     val canRunEnterHero = !disableMotion &&
         sourceAnchor != null &&
-        sourceAnchor.hasValidGeometry &&
+        sourceAnchor.hasVisibleBounds &&
         initialCachedBitmap != null
 
     var transitionPhase by remember {
