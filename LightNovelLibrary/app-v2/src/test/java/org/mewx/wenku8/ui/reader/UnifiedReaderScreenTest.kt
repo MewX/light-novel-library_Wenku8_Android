@@ -16,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.SaverScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -28,6 +29,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
@@ -39,6 +41,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
@@ -100,9 +103,11 @@ import org.mewx.wenku8.reader.model.ReaderColumnMode
 import org.mewx.wenku8.reader.model.ReaderPageTurnMode
 import org.mewx.wenku8.reader.model.ReaderPaperPreset
 import org.mewx.wenku8.ui.detail.ReaderLaunchRequest
+import org.mewx.wenku8.ui.theme.AppScreenOrientationMode
 import org.mewx.wenku8.ui.theme.Wenku8ExpressiveTheme
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.mewx.wenku8.ui.theme.Wenku8TypographyAndShapes
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
@@ -4004,6 +4009,130 @@ class UnifiedReaderScreenTest {
             "Trailing lineDistanceDp must be trimmed so paragraphDistanceDp=0 keeps 0dp container gap; got ${gapWithWideLineZeroParaDp}dp",
             gapWithWideLineZeroParaDp <= 1f,
         )
+    }
+
+    @Test
+    fun resolveReaderTypographyPanelMaxHeightDp_clampsSafelyForLandscapePhonesAndPreservesPortraitBudget() {
+        assertEquals(460.dp, resolveReaderTypographyPanelMaxHeightDp(892.dp))
+        assertEquals(460.dp, resolveReaderTypographyPanelMaxHeightDp(600.dp))
+        assertEquals(304.dp, resolveReaderTypographyPanelMaxHeightDp(412.dp))
+        assertEquals(252.dp, resolveReaderTypographyPanelMaxHeightDp(360.dp))
+        assertEquals(140.dp, resolveReaderTypographyPanelMaxHeightDp(200.dp))
+    }
+
+    @Test
+    fun readerTypographyPanel_syncsGlobalScreenOrientation_andClampsHeightOnLandscapePhone() {
+        seedTwoChapterNovel()
+        var prefs by mutableStateOf(
+            Wenku8UserPreferences(
+                screenOrientationMode = AppScreenOrientationMode.AUTO,
+            ),
+        )
+        val orientationSelections = mutableListOf<AppScreenOrientationMode>()
+        var isMultiWindowHost by mutableStateOf(false)
+        val hostActivity = Robolectric.buildActivity(ReaderMultiWindowTestActivity::class.java).setup().get()
+
+        composeTestRule.setContent {
+            hostActivity.inMultiWindow = isMultiWindowHost
+            Wenku8ExpressiveTheme {
+                CompositionLocalProvider(LocalContext provides ContextWrapper(hostActivity)) {
+                    // Simulate a landscape phone viewport (840dp wide x 360dp tall).
+                    Box(modifier = Modifier.size(width = 840.dp, height = 360.dp)) {
+                        UnifiedReaderScreen(
+                            launchRequest = ReaderLaunchRequest(
+                                aid = 1587,
+                                vid = 501,
+                                cid = 6001,
+                                novelTitle = "无职转生",
+                                volumeTitle = "第一卷",
+                                chapterTitle = "第一章 序章",
+                            ),
+                            database = database,
+                            catalogGateway = fakeGateway,
+                            novelTocSyncRepository = tocSyncRepository,
+                            preferences = prefs,
+                            onReaderTypographyChanged = { _, _, _, _ -> },
+                            onScreenOrientationModeSelected = { selected ->
+                                orientationSelections.add(selected)
+                                prefs = prefs.copy(screenOrientationMode = selected)
+                            },
+                            onNavigateBack = {},
+                            lineBreaker = DeterministicCellLineBreaker,
+                            ioDispatcher = Dispatchers.Main.immediate,
+                            computeDispatcher = Dispatchers.Main.immediate,
+                        )
+                    }
+                }
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+
+        // Open HUD via center tap, then open Typography Studio.
+        composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER).performTouchInput {
+            click(Offset(width * 0.5f, height * 0.5f))
+        }
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule.onAllNodesWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).performClick()
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule.onAllNodesWithTag(ReaderTestTags.TYPOGRAPHY_PANEL).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Verify the clamped Typography panel stays strictly below the Top HUD bar on landscape phones.
+        val topBarBounds = composeTestRule.onNodeWithTag(ReaderTestTags.HUD_TOP_BAR).getUnclippedBoundsInRoot()
+        val panelBounds = composeTestRule.onNodeWithTag(ReaderTestTags.TYPOGRAPHY_PANEL).getUnclippedBoundsInRoot()
+        assertTrue(
+            "Expected typography panel top (${panelBounds.top}) to clear top HUD bottom (${topBarBounds.bottom}) on 360dp-tall landscape phone",
+            panelBounds.top >= topBarBounds.bottom - 1.dp,
+        )
+
+        val autoTag = "${ReaderTestTags.ORIENTATION_MODE_CHIP_PREFIX}${AppScreenOrientationMode.AUTO.name}"
+        val portraitTag = "${ReaderTestTags.ORIENTATION_MODE_CHIP_PREFIX}${AppScreenOrientationMode.PORTRAIT.name}"
+        val landscapeTag = "${ReaderTestTags.ORIENTATION_MODE_CHIP_PREFIX}${AppScreenOrientationMode.LANDSCAPE.name}"
+
+        // Scroll the outer verticalScroll column past the orientation section so the inner horizontal
+        // chip row is completely inside the 252dp-clamped landscape panel viewport.
+        composeTestRule.onNodeWithTag(ReaderTestTags.SWITCH_VOLUME_KEYS).performScrollTo()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag(autoTag).assertIsSelected()
+        assertTrue(
+            composeTestRule.onAllNodesWithTag(ReaderTestTags.ORIENTATION_SYSTEM_MANAGED_NOTE)
+                .fetchSemanticsNodes()
+                .isEmpty(),
+        )
+
+        composeTestRule.onNodeWithTag(portraitTag).performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(portraitTag).assertIsSelected()
+
+        composeTestRule.onNodeWithTag(landscapeTag).performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(landscapeTag).assertIsSelected()
+
+        // In multi-window mode, the system-managed note appears inside the reader panel too.
+        composeTestRule.runOnIdle { isMultiWindowHost = true }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.ORIENTATION_SYSTEM_MANAGED_NOTE)
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        assertEquals(
+            listOf(AppScreenOrientationMode.PORTRAIT, AppScreenOrientationMode.LANDSCAPE),
+            orientationSelections,
+        )
+    }
+
+    class ReaderMultiWindowTestActivity : androidx.activity.ComponentActivity() {
+        var inMultiWindow: Boolean = false
+        override fun isInMultiWindowMode(): Boolean = inMultiWindow
     }
 }
 
