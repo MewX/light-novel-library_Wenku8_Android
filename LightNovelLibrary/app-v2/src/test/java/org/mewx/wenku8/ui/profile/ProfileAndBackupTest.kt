@@ -1,5 +1,6 @@
 package org.mewx.wenku8.ui.profile
 
+import android.app.Activity
 import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
@@ -14,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -23,6 +25,8 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -94,8 +98,10 @@ import org.mewx.wenku8.ui.navigation.AdaptiveMainScaffold
 import org.mewx.wenku8.ui.navigation.DefaultHomeDestination
 import org.mewx.wenku8.ui.navigation.MainScaffoldTestTags
 import org.mewx.wenku8.ui.navigation.TopLevelDestination
+import org.mewx.wenku8.ui.theme.AppScreenOrientationMode
 import org.mewx.wenku8.ui.theme.Wenku8ExpressiveTheme
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
@@ -1954,6 +1960,114 @@ class ProfileAndBackupTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test
+    fun appearanceSettingsSubscreen_selectsScreenOrientationAndReflectsLockedStateInProfileSummary() {
+        var prefs by mutableStateOf(Wenku8UserPreferences())
+        val selectedHistory = mutableListOf<AppScreenOrientationMode>()
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = prefs.themeMode) {
+                ProfileAndStudioScreen(
+                    preferences = prefs,
+                    onThemeModeSelected = { prefs = prefs.copy(themeMode = it) },
+                    onDefaultHomeSelected = { prefs = prefs.copy(defaultHomeDestination = it) },
+                    onScreenOrientationModeSelected = { mode ->
+                        selectedHistory.add(mode)
+                        prefs = prefs.copy(screenOrientationMode = mode)
+                    },
+                )
+            }
+        }
+
+        // AUTO is the default and should stay compact without cluttering the Appearance summary.
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.ENTRY_APPEARANCE)
+            .assertIsDisplayed()
+            .performClick()
+        composeTestRule.waitForIdle()
+
+        // Normal full-screen API 34 phone must NOT show the Android 16+/multi-window system-managed note.
+        assertTrue(
+            composeTestRule
+                .onAllNodesWithTag(ProfileStudioTestTags.ORIENTATION_SYSTEM_MANAGED_NOTE)
+                .fetchSemanticsNodes()
+                .isEmpty(),
+        )
+
+        val autoChipTag = "${ProfileStudioTestTags.ORIENTATION_CHIP_PREFIX}${AppScreenOrientationMode.AUTO.name}"
+        val portraitChipTag = "${ProfileStudioTestTags.ORIENTATION_CHIP_PREFIX}${AppScreenOrientationMode.PORTRAIT.name}"
+        val landscapeChipTag = "${ProfileStudioTestTags.ORIENTATION_CHIP_PREFIX}${AppScreenOrientationMode.LANDSCAPE.name}"
+
+        composeTestRule.onNodeWithTag(autoChipTag).assertIsSelected()
+
+        composeTestRule.onNodeWithTag(portraitChipTag).performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(portraitChipTag).assertIsSelected()
+
+        composeTestRule.onNodeWithTag(landscapeChipTag).performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(landscapeChipTag).assertIsSelected()
+
+        // Navigate back to Profile Hub -> locked orientation surfaces in the Appearance summary.
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_BACK_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.ENTRY_APPEARANCE)
+            .assertTextContains("锁定横屏", substring = true)
+
+        // Return to Appearance and reset to AUTO -> summary omits the orientation suffix again.
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.ENTRY_APPEARANCE).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(autoChipTag).performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_BACK_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(
+            listOf(
+                AppScreenOrientationMode.PORTRAIT,
+                AppScreenOrientationMode.LANDSCAPE,
+                AppScreenOrientationMode.AUTO,
+            ),
+            selectedHistory,
+        )
+    }
+
+    @Test
+    fun appearanceSettingsSubscreen_showsSystemManagedNoteInMultiWindowMode() {
+        val multiWindowActivity = Robolectric.buildActivity(MultiWindowTestActivity::class.java).setup().get()
+        multiWindowActivity.inMultiWindow = true
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme {
+                CompositionLocalProvider(LocalContext provides ContextWrapper(multiWindowActivity)) {
+                    ProfileSettingsSubscreen(
+                        section = ProfileSettingsSection.APPEARANCE,
+                        preferences = Wenku8UserPreferences(
+                            screenOrientationMode = AppScreenOrientationMode.PORTRAIT,
+                        ),
+                        onNavigateBack = {},
+                        onThemeModeSelected = {},
+                        onDefaultHomeSelected = {},
+                        onAppLanguageSelected = {},
+                        onEinkModeChanged = {},
+                        onReaderTypographyChanged = { _, _, _, _ -> },
+                        onReaderCustomFontPathChanged = {},
+                        onReaderCustomBackgroundPathChanged = {},
+                        onVolumeKeyPagingChanged = {},
+                    )
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.ORIENTATION_SYSTEM_MANAGED_NOTE)
+            .performScrollTo()
+            .assertIsDisplayed()
+    }
+
+    class MultiWindowTestActivity : Activity() {
+        var inMultiWindow: Boolean = false
+        override fun isInMultiWindowMode(): Boolean = inMultiWindow
     }
 
     private fun Modifier.composeTestTagForLazyList(): Modifier =

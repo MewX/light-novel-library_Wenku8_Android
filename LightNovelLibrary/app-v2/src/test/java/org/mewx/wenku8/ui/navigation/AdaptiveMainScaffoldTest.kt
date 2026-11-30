@@ -1,5 +1,6 @@
 package org.mewx.wenku8.ui.navigation
 
+import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.ActivityInfo
@@ -7,8 +8,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.SaverScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -22,6 +25,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
@@ -48,6 +52,7 @@ import org.mewx.wenku8.data.download.NovelDownloadRepository
 import org.mewx.wenku8.data.local.db.Wenku8Database
 import org.mewx.wenku8.data.local.db.entity.ChapterContentEntity
 import org.mewx.wenku8.data.local.db.entity.NovelEntity
+import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.data.remote.api.OnlineSearchField
 import org.mewx.wenku8.data.remote.api.WenkuApiResult
 import org.mewx.wenku8.data.remote.api.WenkuCatalogGateway
@@ -68,11 +73,15 @@ import org.mewx.wenku8.data.repository.ReviewThreadCardItem
 import org.mewx.wenku8.data.repository.ReviewsRepository
 import org.mewx.wenku8.ui.detail.NovelDetailTestTags
 import org.mewx.wenku8.ui.detail.ReaderLaunchRequest
+import org.mewx.wenku8.ui.profile.ProfileStudioTestTags
 import org.mewx.wenku8.ui.reader.ReaderTestTags
 import org.mewx.wenku8.ui.reviews.ReviewScreensTestTags
+import org.mewx.wenku8.ui.theme.AppScreenOrientationMode
 import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.Wenku8ExpressiveTheme
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
+import org.mewx.wenku8.ui.theme.applyScreenOrientationMode
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.nio.file.Files
@@ -866,6 +875,79 @@ class AdaptiveMainScaffoldTest {
             db.close()
             tempAssetRoot.deleteRecursively()
         }
+    }
+
+    @Test
+    fun manifestMainActivity_keepsStaticScreenOrientationUnspecified_andScaffoldSyncsGlobalOrientation() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val activityInfo = context.packageManager.getActivityInfo(
+            ComponentName(context, MainActivity::class.java),
+            0,
+        )
+        assertEquals(
+            "MainActivity must not hardcode a static manifest orientation lock (#238)",
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+            activityInfo.screenOrientation,
+        )
+
+        val hostActivity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        var prefs by mutableStateOf(Wenku8UserPreferences())
+
+        composeTestRule.setContent {
+            LaunchedEffect(prefs.screenOrientationMode) {
+                hostActivity.applyScreenOrientationMode(prefs.screenOrientationMode)
+            }
+            Wenku8ExpressiveTheme {
+                AdaptiveMainScaffold(
+                    preferredHomeDestination = DefaultHomeDestination.LATEST,
+                    isNetworkAvailableOnColdStart = true,
+                    currentThemeMode = prefs.themeMode,
+                    onThemeModeSelected = { prefs = prefs.copy(themeMode = it) },
+                    onDefaultHomeSelected = { prefs = prefs.copy(defaultHomeDestination = it) },
+                    userPreferences = prefs,
+                    onScreenOrientationModeSelected = { mode ->
+                        prefs = prefs.copy(screenOrientationMode = mode)
+                    },
+                )
+            }
+        }
+
+        // Open Profile tab -> Appearance subscreen -> switch orientation modes.
+        composeTestRule.onNodeWithTag(MainScaffoldTestTags.NAV_ITEM_PREFIX + TopLevelDestination.PROFILE.routeKey)
+            .performClick()
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule.onAllNodesWithTag(ProfileStudioTestTags.ENTRY_APPEARANCE)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.ENTRY_APPEARANCE).performClick()
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag("${ProfileStudioTestTags.ORIENTATION_CHIP_PREFIX}${AppScreenOrientationMode.PORTRAIT.name}")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+
+        composeTestRule
+            .onNodeWithTag("${ProfileStudioTestTags.ORIENTATION_CHIP_PREFIX}${AppScreenOrientationMode.PORTRAIT.name}")
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, hostActivity.requestedOrientation)
+
+        composeTestRule
+            .onNodeWithTag("${ProfileStudioTestTags.ORIENTATION_CHIP_PREFIX}${AppScreenOrientationMode.LANDSCAPE.name}")
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, hostActivity.requestedOrientation)
+
+        composeTestRule
+            .onNodeWithTag("${ProfileStudioTestTags.ORIENTATION_CHIP_PREFIX}${AppScreenOrientationMode.AUTO.name}")
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, hostActivity.requestedOrientation)
     }
 }
 
