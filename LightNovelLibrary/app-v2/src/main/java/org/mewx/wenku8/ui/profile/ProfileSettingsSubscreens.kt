@@ -79,6 +79,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -113,8 +114,11 @@ import org.mewx.wenku8.reader.model.ReaderColumnMode
 import org.mewx.wenku8.ui.components.TooltipIconButton
 import org.mewx.wenku8.ui.navigation.DefaultHomeDestination
 import org.mewx.wenku8.ui.reader.resolveReaderFlowBodyTextStyle
+import org.mewx.wenku8.ui.theme.AppScreenOrientationMode
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
+import org.mewx.wenku8.ui.theme.findOrientationHostActivity
+import org.mewx.wenku8.ui.theme.isSystemIgnoringAppOrientationLock
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -446,6 +450,7 @@ fun ProfileSettingsSubscreen(
     onReaderCustomFontPathChanged: (String) -> Unit,
     onReaderCustomBackgroundPathChanged: (String) -> Unit,
     onVolumeKeyPagingChanged: (Boolean) -> Unit,
+    onScreenOrientationModeSelected: (AppScreenOrientationMode) -> Unit = {},
     onReaderColumnModeChanged: (ReaderColumnMode) -> Unit = {},
     ttsPreferencesActions: TtsPreferencesActions = TtsPreferencesActions(),
     storageAndCacheRepository: StorageAndCacheRepository? = null,
@@ -519,6 +524,7 @@ fun ProfileSettingsSubscreen(
                         horizontalPadding = horizontalPadding,
                         onDefaultHomeSelected = onDefaultHomeSelected,
                         onAppLanguageSelected = onAppLanguageSelected,
+                        onScreenOrientationModeSelected = onScreenOrientationModeSelected,
                         onThemeModeSelected = onThemeModeSelected,
                         onEinkModeChanged = onEinkModeChanged,
                         modifier = containerModifier,
@@ -590,10 +596,19 @@ private fun AppearanceSettingsBody(
     horizontalPadding: androidx.compose.ui.unit.Dp,
     onDefaultHomeSelected: (DefaultHomeDestination) -> Unit,
     onAppLanguageSelected: (Wenku8API.AppLanguage) -> Unit,
+    onScreenOrientationModeSelected: (AppScreenOrientationMode) -> Unit,
     onThemeModeSelected: (Wenku8ThemeMode) -> Unit,
     onEinkModeChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isOrientationSystemManaged = isSystemIgnoringAppOrientationLock(
+        sdkInt = Build.VERSION.SDK_INT,
+        smallestScreenWidthDp = configuration.smallestScreenWidthDp,
+        isInMultiWindowMode = context.findOrientationHostActivity()?.isInMultiWindowMode == true,
+    )
+
     LazyColumn(
         modifier = modifier.testTag(ProfileStudioTestTags.SUBSCREEN_LIST),
         contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = 16.dp),
@@ -658,6 +673,45 @@ private fun AppearanceSettingsBody(
                                 onClick = { onAppLanguageSelected(Wenku8API.AppLanguage.TC) },
                                 label = { Text(stringResource(R.string.profile_lang_tc)) },
                                 modifier = Modifier.testTag(ProfileStudioTestTags.LANG_CHIP_TC),
+                            )
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    // Global Screen Orientation (`AUTO` / `PORTRAIT` / `LANDSCAPE`)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = stringResource(R.string.setting_screen_orientation_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = stringResource(R.string.setting_screen_orientation_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            AppScreenOrientationMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = mode == preferences.screenOrientationMode,
+                                    onClick = { onScreenOrientationModeSelected(mode) },
+                                    label = { Text(stringResource(mode.labelResId)) },
+                                    modifier = Modifier.testTag(
+                                        "${ProfileStudioTestTags.ORIENTATION_CHIP_PREFIX}${mode.name}",
+                                    ),
+                                )
+                            }
+                        }
+                        if (isOrientationSystemManaged) {
+                            Text(
+                                text = stringResource(R.string.setting_screen_orientation_system_managed_note),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag(ProfileStudioTestTags.ORIENTATION_SYSTEM_MANAGED_NOTE),
                             )
                         }
                     }

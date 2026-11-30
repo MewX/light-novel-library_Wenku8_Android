@@ -161,6 +161,7 @@ import org.mewx.wenku8.ui.reader.UnifiedReaderScreen
 import org.mewx.wenku8.ui.reviews.ReviewListScreen
 import org.mewx.wenku8.ui.reviews.ReviewThreadScreen
 import org.mewx.wenku8.ui.search.UnifiedSearchScreen
+import org.mewx.wenku8.ui.theme.AppScreenOrientationMode
 import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.ProvideWenku8SharedTransition
 import org.mewx.wenku8.ui.theme.Wenku8ScreenTransitions
@@ -408,6 +409,7 @@ fun AdaptiveMainScaffold(
     onBookshelfSortModeSelected: (BookshelfSortMode) -> Unit = {},
     onAppLanguageSelected: (Wenku8API.AppLanguage) -> Unit = {},
     onEinkModeChanged: (Boolean) -> Unit = {},
+    onScreenOrientationModeSelected: (AppScreenOrientationMode) -> Unit = {},
     onReaderTypographyChanged: (
         fontSizeSp: Int,
         lineDistanceDp: Int,
@@ -1392,6 +1394,7 @@ fun AdaptiveMainScaffold(
                                                 preferences = effectivePreferences,
                                                 onThemeModeSelected = onThemeModeSelected,
                                                 onDefaultHomeSelected = onDefaultHomeSelected,
+                                                onScreenOrientationModeSelected = onScreenOrientationModeSelected,
                                                 onAutoOptimizeConnectionChanged = onAutoOptimizeConnectionChanged,
                                                 onAppLanguageSelected = onAppLanguageSelected,
                                                 onEinkModeChanged = onEinkModeChanged,
@@ -1560,6 +1563,7 @@ fun AdaptiveMainScaffold(
                                                     preferences = effectivePreferences,
                                                     onThemeModeSelected = onThemeModeSelected,
                                                     onDefaultHomeSelected = onDefaultHomeSelected,
+                                                    onScreenOrientationModeSelected = onScreenOrientationModeSelected,
                                                     onAutoOptimizeConnectionChanged = onAutoOptimizeConnectionChanged,
                                                     onAppLanguageSelected = onAppLanguageSelected,
                                                     onEinkModeChanged = onEinkModeChanged,
@@ -1740,6 +1744,7 @@ fun AdaptiveMainScaffold(
                                 },
                                 onThemeModeSelected = onThemeModeSelected,
                                 onDefaultHomeSelected = onDefaultHomeSelected,
+                                onScreenOrientationModeSelected = onScreenOrientationModeSelected,
                                 onAppLanguageSelected = onAppLanguageSelected,
                                 onEinkModeChanged = onEinkModeChanged,
                                 onReaderTypographyChanged = onReaderTypographyChanged,
@@ -1856,6 +1861,7 @@ fun AdaptiveMainScaffold(
                                     onReaderCustomBackgroundPathChanged = onReaderCustomBackgroundPathChanged,
                                     onReaderPageTurnModeChanged = onReaderPageTurnModeChanged,
                                     onReaderColumnModeChanged = onReaderColumnModeChanged,
+                                    onScreenOrientationModeSelected = onScreenOrientationModeSelected,
                                     onReaderPaperPresetChanged = onReaderPaperPresetChanged,
                                     onThemeModeSelected = onThemeModeSelected,
                                     onReaderKeepScreenOnChanged = onReaderKeepScreenOnChanged,
@@ -2039,6 +2045,7 @@ private fun MainDestinationBody(
     preferences: Wenku8UserPreferences,
     onThemeModeSelected: (Wenku8ThemeMode) -> Unit,
     onDefaultHomeSelected: (DefaultHomeDestination) -> Unit,
+    onScreenOrientationModeSelected: (AppScreenOrientationMode) -> Unit,
     onAutoOptimizeConnectionChanged: (Boolean) -> Unit,
     onAppLanguageSelected: (Wenku8API.AppLanguage) -> Unit,
     onEinkModeChanged: (Boolean) -> Unit,
@@ -2205,6 +2212,7 @@ private fun MainDestinationBody(
             preferences = preferences,
             onThemeModeSelected = onThemeModeSelected,
             onDefaultHomeSelected = onDefaultHomeSelected,
+            onScreenOrientationModeSelected = onScreenOrientationModeSelected,
             showOfflineFallbackBanner = showOfflineFallbackBanner,
             onDismissOfflineBanner = onDismissOfflineBanner,
             totalReadingSeconds = totalReadingSeconds,

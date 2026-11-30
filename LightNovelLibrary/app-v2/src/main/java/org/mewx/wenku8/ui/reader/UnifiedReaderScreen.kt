@@ -129,6 +129,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
@@ -190,9 +191,12 @@ import org.mewx.wenku8.ui.components.TooltipIconButton
 import org.mewx.wenku8.ui.components.horizontalScrollFadeEdge
 import org.mewx.wenku8.ui.detail.ReaderLaunchRequest
 import org.mewx.wenku8.ui.profile.openSafeBrowserUrl
+import org.mewx.wenku8.ui.theme.AppScreenOrientationMode
 import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
+import org.mewx.wenku8.ui.theme.findOrientationHostActivity
+import org.mewx.wenku8.ui.theme.isSystemIgnoringAppOrientationLock
 import java.io.File
 import java.time.LocalDate
 import kotlin.math.roundToInt
@@ -235,6 +239,8 @@ object ReaderTestTags {
     const val PAGE_MODE_ITEM_PREFIX = "reader_page_mode_item_"
     const val PAPER_PRESET_CHIP_PREFIX = "reader_paper_preset_"
     const val COLUMN_MODE_CHIP_PREFIX = "reader_column_mode_chip_"
+    const val ORIENTATION_MODE_CHIP_PREFIX = "reader_orientation_mode_chip_"
+    const val ORIENTATION_SYSTEM_MANAGED_NOTE = "reader_orientation_system_managed_note"
     const val TOC_SHEET = "reader_toc_sheet"
     const val TOC_HEADER_TITLE = "reader_toc_header_title"
     const val TOC_VOLUME_SUBTITLE = "reader_toc_volume_subtitle"
@@ -555,6 +561,7 @@ fun UnifiedReaderScreen(
     onReaderCustomBackgroundPathChanged: (String) -> Unit = {},
     onReaderPageTurnModeChanged: (ReaderPageTurnMode) -> Unit = {},
     onReaderColumnModeChanged: (ReaderColumnMode) -> Unit = {},
+    onScreenOrientationModeSelected: (AppScreenOrientationMode) -> Unit = {},
     onReaderPaperPresetChanged: (ReaderPaperPreset) -> Unit = {},
     onThemeModeSelected: (Wenku8ThemeMode) -> Unit = {},
     onReaderKeepScreenOnChanged: (Boolean) -> Unit = {},
@@ -2916,6 +2923,8 @@ fun UnifiedReaderScreen(
                     activeDraggingSlider = activeDraggingSlider,
                     selectedPaperPreset = effectivePaperPreset,
                     selectedColumnMode = preferences.readerColumnMode,
+                    selectedScreenOrientationMode = preferences.screenOrientationMode,
+                    panelMaxHeightDp = resolveReaderTypographyPanelMaxHeightDp(this@BoxWithConstraints.maxHeight),
                     isDualColumnActive = spreadGeometry.isDualColumn && !isContinuousScrollMode,
                     isContinuousScrollMode = isContinuousScrollMode,
                     isBuiltinSerifFont = preferences.isBuiltinSerifFont,
@@ -2954,6 +2963,7 @@ fun UnifiedReaderScreen(
                     },
                     onSelectPaperPreset = applyPaperPresetAndSyncGlobalTheme,
                     onSelectColumnMode = onReaderColumnModeChanged,
+                    onSelectScreenOrientationMode = onScreenOrientationModeSelected,
                     onSelectBuiltinSerifFont = {
                         onReaderCustomFontPathChanged(Wenku8UserPreferences.BUILTIN_SERIF_FONT_TOKEN)
                     },
@@ -3932,6 +3942,16 @@ private fun ReaderToolbarActionButton(
  * slider renders inside a **`92%`-opaque `surfaceContainerHighest` pill capsule** so the reader
  * watches live Bunkobon text reflow underneath with zero text-on-text overlap!
  */
+/**
+ * Caps the Reader Typography & Paper Studio overlay height so landscape phones (`360–412dp` tall)
+ * never overlap the top HUD bar while portrait phones and tablets retain the full `460.dp` budget.
+ */
+internal fun resolveReaderTypographyPanelMaxHeightDp(viewportHeightDp: Dp): Dp {
+    val topHudReserveDp = 108.dp
+    val availableHeightDp = (viewportHeightDp - topHudReserveDp).coerceAtLeast(140.dp)
+    return minOf(460.dp, availableHeightDp)
+}
+
 @Composable
 private fun ReaderTypographyReflowOverlay(
     fontSizeSp: Int,
@@ -3941,6 +3961,8 @@ private fun ReaderTypographyReflowOverlay(
     activeDraggingSlider: ReaderTypographySliderField?,
     selectedPaperPreset: ReaderPaperPreset,
     selectedColumnMode: ReaderColumnMode,
+    selectedScreenOrientationMode: AppScreenOrientationMode,
+    panelMaxHeightDp: Dp,
     isDualColumnActive: Boolean,
     isContinuousScrollMode: Boolean,
     isBuiltinSerifFont: Boolean,
@@ -3954,6 +3976,7 @@ private fun ReaderTypographyReflowOverlay(
     onSliderDragFinished: () -> Unit,
     onSelectPaperPreset: (ReaderPaperPreset) -> Unit,
     onSelectColumnMode: (ReaderColumnMode) -> Unit,
+    onSelectScreenOrientationMode: (AppScreenOrientationMode) -> Unit,
     onSelectBuiltinSerifFont: () -> Unit,
     onPickCustomFont: () -> Unit,
     onResetCustomFont: () -> Unit,
@@ -3963,6 +3986,13 @@ private fun ReaderTypographyReflowOverlay(
     onKeepScreenOnChanged: (Boolean) -> Unit,
     onEdgeBrightnessDragChanged: (Boolean) -> Unit,
 ) {
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isOrientationSystemManaged = isSystemIgnoringAppOrientationLock(
+        sdkInt = Build.VERSION.SDK_INT,
+        smallestScreenWidthDp = configuration.smallestScreenWidthDp,
+        isInMultiWindowMode = context.findOrientationHostActivity()?.isInMultiWindowMode == true,
+    )
     val isEinkMode = LocalEinkMode.current
     val isCapsuleMode = activeDraggingSlider != null
     val panelScrollState = rememberScrollState()
@@ -4016,7 +4046,7 @@ private fun ReaderTypographyReflowOverlay(
         modifier = Modifier
             .widthIn(max = 640.dp)
             .fillMaxWidth()
-            .then(if (isCapsuleMode) Modifier else Modifier.heightIn(max = 460.dp))
+            .then(if (isCapsuleMode) Modifier else Modifier.heightIn(max = panelMaxHeightDp))
             .einkHairlineBorder(containerShape)
             .testTag(
                 if (isCapsuleMode) {
@@ -4227,6 +4257,53 @@ private fun ReaderTypographyReflowOverlay(
                 }
 
                 HorizontalDivider()
+
+                // 3-way global screen orientation selector (Auto / Portrait / Landscape)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = stringResource(R.string.setting_screen_orientation_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    val orientationScrollState = rememberScrollState()
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScrollFadeEdge(
+                                scrollState = orientationScrollState,
+                                fadeColor = containerColor,
+                                isEink = isEinkMode,
+                                einkIndicatorColor = MaterialTheme.colorScheme.outlineVariant,
+                            )
+                            .horizontalScroll(orientationScrollState),
+                    ) {
+                        AppScreenOrientationMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = selectedScreenOrientationMode == mode,
+                                onClick = { onSelectScreenOrientationMode(mode) },
+                                label = { Text(stringResource(mode.labelResId), maxLines = 1, softWrap = false) },
+                                modifier = Modifier.testTag("${ReaderTestTags.ORIENTATION_MODE_CHIP_PREFIX}${mode.name}"),
+                            )
+                        }
+                    }
+                    Text(
+                        text = stringResource(
+                            if (isOrientationSystemManaged) {
+                                R.string.setting_screen_orientation_system_managed_note
+                            } else {
+                                R.string.setting_screen_orientation_reader_desc
+                            },
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = if (isOrientationSystemManaged) {
+                            Modifier.testTag(ReaderTestTags.ORIENTATION_SYSTEM_MANAGED_NOTE)
+                        } else {
+                            Modifier
+                        },
+                    )
+                }
 
                 ReaderToggleSettingRow(
                     title = "音量键翻页",

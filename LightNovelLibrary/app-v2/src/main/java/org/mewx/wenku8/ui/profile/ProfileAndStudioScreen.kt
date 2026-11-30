@@ -85,6 +85,7 @@ import org.mewx.wenku8.tts.TtsEngineDiscovery
 import org.mewx.wenku8.ui.components.TooltipIconButton
 import org.mewx.wenku8.ui.navigation.DefaultHomeDestination
 import org.mewx.wenku8.ui.navigation.MainScaffoldTestTags
+import org.mewx.wenku8.ui.theme.AppScreenOrientationMode
 import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
@@ -103,6 +104,8 @@ object ProfileStudioTestTags {
     const val RESET_DEFAULT_ROUTE_BUTTON = "profile_reset_default_route_button"
     const val LANG_CHIP_SC = "profile_lang_chip_sc"
     const val LANG_CHIP_TC = "profile_lang_chip_tc"
+    const val ORIENTATION_CHIP_PREFIX = "profile_orientation_chip_"
+    const val ORIENTATION_SYSTEM_MANAGED_NOTE = "profile_orientation_system_managed_note"
     const val EINK_SWITCH = "profile_eink_switch"
     const val TYPOGRAPHY_PREVIEW_BOX = "profile_typography_preview_box"
     const val FONT_SIZE_SLIDER = "profile_font_size_slider"
@@ -174,6 +177,7 @@ fun ProfileAndStudioScreen(
     onThemeModeSelected: (Wenku8ThemeMode) -> Unit,
     onDefaultHomeSelected: (DefaultHomeDestination) -> Unit,
     modifier: Modifier = Modifier,
+    onScreenOrientationModeSelected: (AppScreenOrientationMode) -> Unit = {},
     showOfflineFallbackBanner: Boolean = false,
     onDismissOfflineBanner: () -> Unit = {},
     totalReadingSeconds: Long = 0L,
@@ -231,6 +235,7 @@ fun ProfileAndStudioScreen(
             onNavigateBack = { localOpenSection = null },
             onThemeModeSelected = onThemeModeSelected,
             onDefaultHomeSelected = onDefaultHomeSelected,
+            onScreenOrientationModeSelected = onScreenOrientationModeSelected,
             onAppLanguageSelected = onAppLanguageSelected,
             onEinkModeChanged = onEinkModeChanged,
             onReaderTypographyChanged = onReaderTypographyChanged,
@@ -534,6 +539,9 @@ private fun buildAppearanceSummary(preferences: Wenku8UserPreferences): String {
         add(themeLabel)
         add(langLabel)
         add(homeLabel)
+        if (preferences.screenOrientationMode != AppScreenOrientationMode.AUTO) {
+            add(stringResource(preferences.screenOrientationMode.labelResId))
+        }
         if (preferences.einkModeEnabled && preferences.themeMode != Wenku8ThemeMode.E_INK) {
             add(stringResource(R.string.profile_summary_eink_on))
         }

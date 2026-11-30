@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -37,6 +38,7 @@ import org.mewx.wenku8.ui.navigation.Wenku8DeepLinks
 import org.mewx.wenku8.ui.profile.TtsPreferencesActions
 import org.mewx.wenku8.ui.reader.HardwareVolumeKeyHost
 import org.mewx.wenku8.ui.theme.Wenku8ExpressiveTheme
+import org.mewx.wenku8.ui.theme.applyScreenOrientationMode
 import org.mewx.wenku8.ui.theme.applyTransparentEdgeToEdge
 import org.mewx.wenku8.util.AdConsentDebugConfig
 import org.mewx.wenku8.widget.ContinueReadingAppWidgetProvider
@@ -168,6 +170,12 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
             val coroutineScope = rememberCoroutineScope()
             val activePreferences = nullablePreferences ?: Wenku8UserPreferences()
 
+            val loadedPreferences = nullablePreferences
+            LaunchedEffect(loadedPreferences?.screenOrientationMode) {
+                val mode = loadedPreferences?.screenOrientationMode ?: return@LaunchedEffect
+                applyScreenOrientationMode(mode)
+            }
+
             Wenku8ExpressiveTheme(
                 themeMode = activePreferences.themeMode,
                 einkModeOverride = activePreferences.einkModeEnabled,
@@ -175,7 +183,6 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
                 CompositionLocalProvider(LocalAdConsentCanRequestAds provides canRequestAds) {
                     // Wait for the initial DataStore snapshot (~1-3ms off disk) before locking in the
                     // cold-start destination so a user who chose "本地书架" never flashes "最新" first.
-                    val loadedPreferences = nullablePreferences
                     if (loadedPreferences == null) {
                         Box(
                             modifier = Modifier
@@ -196,6 +203,11 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
                                 onDefaultHomeSelected = { selectedHome ->
                                     coroutineScope.launch {
                                         preferencesRepository.setDefaultHomeDestination(selectedHome)
+                                    }
+                                },
+                                onScreenOrientationModeSelected = { selectedOrientation ->
+                                    coroutineScope.launch {
+                                        preferencesRepository.setScreenOrientationMode(selectedOrientation)
                                     }
                                 },
                                 userPreferences = loadedPreferences,
