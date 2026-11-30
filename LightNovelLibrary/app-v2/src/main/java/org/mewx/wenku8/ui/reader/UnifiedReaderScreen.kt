@@ -162,6 +162,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -219,6 +220,15 @@ import kotlin.math.roundToInt
 
 /** Vertical padding of the bottom HUD `Column`; the typography-panel height cap reserves it on both sides. */
 private val ReaderHudColumnVerticalPadding = 10.dp
+
+/**
+ * Grace period before a permanently unmeasured viewport (insets larger than the pane itself) falls
+ * back to [MinUsableReaderViewport], so a collapsed freeform window cannot blank the reader forever.
+ */
+internal const val UNMEASURED_VIEWPORT_GRACE_MS = 2_000L
+
+/** Best-effort pagination size for the degenerate-pane fallback; any real resize supersedes it. */
+private val MinUsableReaderViewport = 160.dp
 
 /** Semantic UI test tags for Robolectric & instrumented tests on `UnifiedReaderScreen` (`P5.2`). */
 object ReaderTestTags {
@@ -1191,23 +1201,23 @@ fun UnifiedReaderScreen(
     // In multi-window (split-screen / freeform / picture-in-picture) the system owns the bars (#37):
     // the reader neither hides them nor drives their icon appearance until it is fullscreen again.
     val isInMultiWindowMode = rememberIsInMultiWindowMode(context.findHostActivity())
-    val systemBars = remember(context, view) {
+    val readerSystemBars = remember(context, view) {
         ReaderSystemBars(context.findHostActivity()?.window, view)
     }
 
-    DisposableEffect(systemBars, view, lifecycleOwner) {
-        systemBars.apply(isInMultiWindowMode.value, shouldUseLightBarAppearance, shouldShowStatusBar)
+    DisposableEffect(readerSystemBars, view, lifecycleOwner) {
+        readerSystemBars.apply(isInMultiWindowMode.value, shouldUseLightBarAppearance, shouldShowStatusBar)
 
         val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
             if (hasFocus) {
-                systemBars.apply(isInMultiWindowMode.value, latestShouldUseLightBars, latestShouldShowStatusBar)
+                readerSystemBars.apply(isInMultiWindowMode.value, latestShouldUseLightBars, latestShouldShowStatusBar)
             }
         }
         view.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
 
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                systemBars.apply(isInMultiWindowMode.value, latestShouldUseLightBars, latestShouldShowStatusBar)
+                readerSystemBars.apply(isInMultiWindowMode.value, latestShouldUseLightBars, latestShouldShowStatusBar)
             }
         }
         lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
@@ -1215,13 +1225,13 @@ fun UnifiedReaderScreen(
         onDispose {
             runCatching { view.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener) }
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
-            systemBars.restore()
+            readerSystemBars.restore()
         }
     }
 
     val currentOrientation = LocalConfiguration.current.orientation
     LaunchedEffect(shouldUseLightBarAppearance, shouldShowStatusBar, currentOrientation, isInMultiWindowMode.value) {
-        systemBars.apply(isInMultiWindowMode.value, shouldUseLightBarAppearance, shouldShowStatusBar)
+        readerSystemBars.apply(isInMultiWindowMode.value, shouldUseLightBarAppearance, shouldShowStatusBar)
     }
 
     LaunchedEffect(Unit) {
@@ -1286,9 +1296,42 @@ fun UnifiedReaderScreen(
         // while a split-screen divider settles or a freeform window is collapsed. Nothing is laid
         // out for such a frame, but everything below stays mounted: tearing it down mid-reading would
         // reset the pager, cancel the chapter open in flight and close an open lightbox or sheet.
-        val viewportWidthPx = constraints.maxWidth - safeLeftPx - safeRightPx
-        val viewportHeightPx = constraints.maxHeight - safeTopPx - safeBottomPx
+        val rawViewportWidthPx = constraints.maxWidth - safeLeftPx - safeRightPx
+        val rawViewportHeightPx = constraints.maxHeight - safeTopPx - safeBottomPx
         val paneMaxHeightDp = with(density) { constraints.maxHeight.toDp() }
+        // Liveness fallback (#37 follow-up): a pane whose safe insets exceed its own size (a
+        // freeform window collapsed below its caption bar, a divider slammed against the screen
+        // edge) never reaches a positive viewport, and waiting forever would leave the reader blank
+        // for as long as that window shape lasts. After a grace period — long enough to never catch
+        // a settling divider — pagination falls back to [MinUsableReaderViewport] so the chapter
+        // still opens and reading state stays live; the moment the real viewport turns positive,
+        // pagination converges onto it. Positive (real) viewports are never fabricated: a valid but
+        // tiny pane paginates against its true, small size.
+        var degradeToMinimumViewport by remember { mutableStateOf(false) }
+        val isViewportMeasuredNow = rememberUpdatedState(
+            rawViewportWidthPx > 0 && rawViewportHeightPx > 0,
+        )
+        LaunchedEffect(Unit) {
+            snapshotFlow { isViewportMeasuredNow.value }.collectLatest { measured ->
+                if (measured) {
+                    degradeToMinimumViewport = false
+                } else {
+                    delay(UNMEASURED_VIEWPORT_GRACE_MS)
+                    degradeToMinimumViewport = true
+                }
+            }
+        }
+        val minUsableViewportPx = with(density) { MinUsableReaderViewport.toPx() }.roundToInt()
+        val viewportWidthPx = if (degradeToMinimumViewport && rawViewportWidthPx <= 0) {
+            minUsableViewportPx
+        } else {
+            rawViewportWidthPx
+        }
+        val viewportHeightPx = if (degradeToMinimumViewport && rawViewportHeightPx <= 0) {
+            minUsableViewportPx
+        } else {
+            rawViewportHeightPx
+        }
         val isViewportMeasured = viewportWidthPx > 0 && viewportHeightPx > 0
 
         val spreadGeometry = remember(
