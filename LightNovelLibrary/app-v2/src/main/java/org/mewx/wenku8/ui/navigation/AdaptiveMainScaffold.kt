@@ -221,6 +221,7 @@ private sealed interface ScaffoldSceneState {
     }
 
     data class ReviewList(
+        val sessionId: Int,
         val aid: Int,
         val novelTitle: String,
     ) : ScaffoldSceneState {
@@ -254,7 +255,7 @@ private fun ScaffoldSceneState.saveableKey(): String = when (this) {
     is ScaffoldSceneState.ReadingFootprint -> "scene_footprint_${initialTab.name}"
     is ScaffoldSceneState.ProfileSettings -> "scene_profile_settings_${section.name}"
     is ScaffoldSceneState.CompactNovelDetail -> "scene_detail_${aid}_$sharedOrigin"
-    is ScaffoldSceneState.ReviewList -> "scene_review_list_${aid}_$novelTitle"
+    is ScaffoldSceneState.ReviewList -> "scene_review_list_${sessionId}_$aid"
     is ScaffoldSceneState.ReviewThread -> "scene_review_thread_${aid}_${thread.rid}"
     is ScaffoldSceneState.Reader -> {
         "scene_reader_${request.aid}_${request.vid}_${request.cid}_${request.startWithTts}_" +
@@ -514,6 +515,9 @@ fun AdaptiveMainScaffold(
     var activeDetailSeedItem by androidx.compose.runtime.remember {
         mutableStateOf<DiscoveryNovelCardItem?>(null)
     }
+    var reviewsSessionId by rememberSaveable {
+        mutableIntStateOf(0)
+    }
     var activeReviewsAid by rememberSaveable {
         mutableStateOf(initialOpenReviewsAid)
     }
@@ -562,6 +566,39 @@ fun AdaptiveMainScaffold(
             activeCoverLightboxTitle = title
             activeCoverLightboxUrl = coverUrl
         }
+    }
+
+    val clearActiveReviewsSession: () -> Unit = {
+        if (activeReviewsAid > 0) {
+            sceneSaveableStateHolder.removeState(
+                ScaffoldSceneState.ReviewList(
+                    sessionId = reviewsSessionId,
+                    aid = activeReviewsAid,
+                    novelTitle = activeReviewsNovelTitle,
+                ).saveableKey(),
+            )
+            activeReviewThread?.let { thread ->
+                sceneSaveableStateHolder.removeState(
+                    ScaffoldSceneState.ReviewThread(
+                        aid = activeReviewsAid,
+                        novelTitle = activeReviewsNovelTitle,
+                        thread = thread,
+                    ).saveableKey(),
+                )
+            }
+        }
+        reviewsRepository?.resetThreadListSession()
+        activeReviewsAid = 0
+        activeReviewsNovelTitle = ""
+        activeReviewThread = null
+    }
+
+    val handleOpenReviews: (Int, String) -> Unit = { aid, title ->
+        clearActiveReviewsSession()
+        reviewsSessionId++
+        activeReviewsAid = aid
+        activeReviewsNovelTitle = title
+        activeReviewThread = null
     }
 
     val handleOpenReader: (ReaderLaunchRequest) -> Unit = { request ->
@@ -639,8 +676,7 @@ fun AdaptiveMainScaffold(
             activeReaderAccumulatedForegroundMs = 0L
             activeReaderSegmentStartedAtMonoMs = null
             activeReaderRequest = null
-            activeReviewsAid = 0
-            activeReviewThread = null
+            clearActiveReviewsSession()
             isLoginBottomSheetOpen = false
             activeCoverLightboxUrl = ""
             activeCoverLightboxTitle = ""
@@ -822,6 +858,7 @@ fun AdaptiveMainScaffold(
                     )
                 } else {
                     ScaffoldSceneState.ReviewList(
+                        sessionId = reviewsSessionId,
                         aid = activeReviewsAid,
                         novelTitle = activeReviewsNovelTitle,
                     )
@@ -1589,11 +1626,7 @@ fun AdaptiveMainScaffold(
                                                     activeDetailSeedItem = null
                                                 },
                                                 onOpenReader = handleOpenReader,
-                                                onOpenReviews = { aid, title ->
-                                                    activeReviewsAid = aid
-                                                    activeReviewsNovelTitle = title
-                                                    activeReviewThread = null
-                                                },
+                                                onOpenReviews = handleOpenReviews,
                                                 onAuthorClicked = { author ->
                                                     handleOpenSearchWithSeed(author, UnifiedSearchMode.AUTHOR_NAME)
                                                 },
@@ -1713,11 +1746,7 @@ fun AdaptiveMainScaffold(
                                         activeDetailSeedItem = null
                                     },
                                     onOpenReader = handleOpenReader,
-                                    onOpenReviews = { aid, title ->
-                                        activeReviewsAid = aid
-                                        activeReviewsNovelTitle = title
-                                        activeReviewThread = null
-                                    },
+                                    onOpenReviews = handleOpenReviews,
                                     onAuthorClicked = { author ->
                                         handleOpenSearchWithSeed(author, UnifiedSearchMode.AUTHOR_NAME)
                                     },
@@ -1743,12 +1772,7 @@ fun AdaptiveMainScaffold(
                                     reviewsRepository = reviewsRepository,
                                     appLanguage = appLanguage,
                                     userSessionRepository = userSessionRepository,
-                                    onNavigateBack = {
-                                        sceneSaveableStateHolder.removeState(scene.saveableKey())
-                                        activeReviewsAid = 0
-                                        activeReviewsNovelTitle = ""
-                                        activeReviewThread = null
-                                    },
+                                    onNavigateBack = clearActiveReviewsSession,
                                     onOpenThread = { thread -> activeReviewThread = thread },
                                     onOpenLoginSheet = { isLoginBottomSheetOpen = true },
                                     onOpenNetworkDiagnostics = handleOpenNetworkDiagnostics,
