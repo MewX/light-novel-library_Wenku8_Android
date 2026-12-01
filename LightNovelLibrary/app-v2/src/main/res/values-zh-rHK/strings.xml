@@ -652,6 +652,7 @@
     <string name="donor_logout_confirm_title">退出本機贊助者認證？</string>
     <string name="donor_logout_confirm_body">退出後將釋放目前裝置名額並恢復預設橫幅顯示，之後可隨時透過電郵驗證碼重新啟用。</string>
     <string name="donor_logout_confirm_action">確認退出</string>
+    <string name="donor_future_perks_note">感謝持續支持，後續還將陸續解鎖更多贊助者專屬功能。</string>
     <string name="donor_invite_card_title">支持伺服器運作</string>
     <string name="donor_invite_card_subtitle">已贊助用戶可透過電郵驗證解鎖無廣告與專屬徽章</string>
     <string name="donor_invite_verify_button">驗證贊助者電郵</string>
@@ -698,6 +699,7 @@
     <string name="donor_hidden_hide_banners_on_desc">已啟用實驗性無橫幅模式</string>
     <string name="donor_hidden_hide_banners_off_desc">目前保持預設橫幅顯示，電郵驗證狀態不受影響</string>
     <string name="donor_hidden_refresh_action">重新整理狀態</string>
+    <string name="donor_hidden_future_perks_note">後續版本還將陸續開放更多實驗性功能。</string>
     <string name="donor_hidden_help_card_body">同步可能存在 1–5 分鐘延遲，請稍後重試；亦請檢查垃圾郵件箱（寄件人 admin@wenku8.app）並確認電郵地址無誤。</string>
     <string name="donor_hidden_help_email_subject">[Wenku8] 測試電郵驗證協助</string>
     <string name="donor_card_collapse_desc">收起卡片</string>

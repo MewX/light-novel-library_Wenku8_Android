@@ -652,6 +652,7 @@
     <string name="donor_logout_confirm_title">退出本机赞助者认证？</string>
     <string name="donor_logout_confirm_body">退出后将释放当前设备名额并恢复默认横幅展示，之后可随时通过邮箱验证码重新激活。</string>
     <string name="donor_logout_confirm_action">确认退出</string>
+    <string name="donor_future_perks_note">感谢持续支持，后续还将陆续解锁更多赞助者专属功能。</string>
     <string name="donor_invite_card_title">支持服务器运行</string>
     <string name="donor_invite_card_subtitle">已赞助用户可通过邮箱验证解锁去广告与专属徽章</string>
     <string name="donor_invite_verify_button">验证赞助者邮箱</string>
@@ -698,6 +699,7 @@
     <string name="donor_hidden_hide_banners_on_desc">已启用实验性无横幅模式</string>
     <string name="donor_hidden_hide_banners_off_desc">当前保持默认横幅展示，邮箱验证状态不受影响</string>
     <string name="donor_hidden_refresh_action">刷新状态</string>
+    <string name="donor_hidden_future_perks_note">后续版本还将陆续开放更多实验性功能。</string>
     <string name="donor_hidden_help_card_body">同步可能存在 1–5 分钟延迟，请稍后重试；也请检查垃圾箱（发件人 admin@wenku8.app）并确认邮箱地址无误。</string>
     <string name="donor_hidden_help_email_subject">[Wenku8] 测试邮箱验证协助</string>
     <string name="donor_card_collapse_desc">收起卡片</string>

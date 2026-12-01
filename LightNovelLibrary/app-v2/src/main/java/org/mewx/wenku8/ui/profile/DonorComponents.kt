@@ -1187,6 +1187,19 @@ fun DonorHonorCard(
                     Text(text = stringResource(R.string.donor_logout_action))
                 }
             }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = stringResource(
+                    if (entryMode.isNeutralCopyOnly) {
+                        R.string.donor_hidden_future_perks_note
+                    } else {
+                        R.string.donor_future_perks_note
+                    },
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isEink) Color.Black else secondaryTextColor.copy(alpha = 0.82f),
+            )
         }
     }
 
