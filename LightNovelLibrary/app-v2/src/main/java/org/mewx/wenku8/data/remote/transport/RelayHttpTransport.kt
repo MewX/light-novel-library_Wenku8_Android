@@ -284,9 +284,13 @@ class RelayHttpTransport(
     private val generationLock = Any()
     @Volatile private var activeGenerationEntry: GenerationClientEntry? = null
     private val retiredEntries = ConcurrentHashMap<Long, GenerationClientEntry>()
+    @Volatile private var learnedServerClockOffsetMs: Long = 0L
 
     override val isEndpointConfigured: Boolean
         get() = endpointConfiguredResolver()
+
+    override fun currentAdjustedEpochMs(): Long =
+        System.currentTimeMillis() + learnedServerClockOffsetMs
 
     override suspend fun postSealedAction(
         rawActionQuery: String,
@@ -335,6 +339,7 @@ class RelayHttpTransport(
                     }
 
                     is AttemptOutcome.HttpClockSkew -> {
+                        learnedServerClockOffsetMs = firstAttempt.serverTimeMs - System.currentTimeMillis()
                         serverClockOffsetUpdater(firstAttempt.serverTimeMs)
                         val remainingMs = remainingBudgetMs(overallStartedAtMs)
                         if (remainingMs < MIN_REMAINING_BUDGET_FOR_FALLBACK_MS) {

@@ -70,6 +70,12 @@ interface WenkuTransport {
      */
     fun clearSessionCookie() {}
 
+    /**
+     * Returns current epoch time adjusted by any learned transport clock-skew offset so signed
+     * client proofs stay aligned with sealed envelope timestamps even on drifted device clocks.
+     */
+    fun currentAdjustedEpochMs(): Long = System.currentTimeMillis()
+
     companion object {
         const val UNKNOWN_ENDPOINT_SENTINEL: String = "Unknown"
     }

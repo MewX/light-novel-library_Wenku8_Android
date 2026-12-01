@@ -89,10 +89,14 @@ android {
         'default' {
             dimension "channel"
             buildConfigField "String", "DISTRIBUTION_CHANNEL", "\"default\""
+            // Email verification entry mode: "visible" | "hidden" | "neutral_visible" | "disabled".
+            buildConfigField "String", "DONOR_ENTRY_MODE", "\"visible\""
         }
         playstore {
             dimension "channel"
             buildConfigField "String", "DISTRIBUTION_CHANNEL", "\"playstore\""
+            // Email verification entry mode: "hidden" | "neutral_visible" | "disabled".
+            buildConfigField "String", "DONOR_ENTRY_MODE", "\"hidden\""
         }
     }
 
