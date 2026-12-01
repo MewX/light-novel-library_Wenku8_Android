@@ -1920,6 +1920,17 @@ internal fun ProfileAboutWenkuDialog(onDismiss: () -> Unit) {
                             .padding(vertical = 4.dp),
                     )
                     Text(
+                        text = stringResource(R.string.about_ack_santachains),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable { openSafeBrowserUrl(context, "https://github.com/SantaChains") }
+                            .padding(vertical = 4.dp),
+                    )
+                    Text(
                         text = stringResource(R.string.about_ack_zero),
                         style = MaterialTheme.typography.bodyMedium,
                         textAlign = TextAlign.Center,
