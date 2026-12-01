@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -30,6 +32,8 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Email
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Refresh
@@ -78,6 +82,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -114,6 +119,8 @@ internal const val DONOR_SPONSOR_PAGE_URL = "https://buymeacoffee.com/mewx"
 /** Semantic UI test tags for supporter verification, collector pass, and rank emblem components. */
 object DonorProfileTestTags {
     const val HONOR_CARD = "donor_honor_card"
+    const val HONOR_CARD_COLLAPSE_TOGGLE = "donor_honor_card_collapse_toggle"
+    const val HONOR_CARD_COLLAPSED_STRIP = "donor_honor_card_collapsed_strip"
     const val PASS_SERIAL_TEXT = "donor_pass_serial_text"
     const val RANK_EMBLEM_ROW = "donor_rank_emblem_row"
     const val SERVER_COUNT_TEXT = "donor_server_count_text"
@@ -726,6 +733,8 @@ fun DonorHonorCard(
     onRefreshLease: suspend () -> RenewLeaseOutcome,
     onLogoutConfirmed: suspend () -> Unit,
     modifier: Modifier = Modifier,
+    isCollapsed: Boolean = false,
+    onCollapsedChanged: (Boolean) -> Unit = {},
 ) {
     val isEink = LocalEinkMode.current
     val scope = rememberCoroutineScope()
@@ -737,7 +746,21 @@ fun DonorHonorCard(
     val palette = remember(rank.highestTier) { donorPassPaletteFor(rank.highestTier) }
     val passSerial = remember(state.donorId) { formatDonorSerialNumber(state.donorId) }
 
-    val cardShape = RoundedCornerShape(22.dp)
+    val headlineText = if (entryMode.isNeutralCopyOnly) {
+        if (state.serverCount > 0) {
+            stringResource(R.string.donor_hidden_verified_servers_format, state.serverCount)
+        } else {
+            stringResource(R.string.donor_hidden_verified_title)
+        }
+    } else {
+        if (state.serverCount > 0) {
+            stringResource(R.string.donor_honor_servers_format, state.serverCount)
+        } else {
+            stringResource(R.string.donor_honor_special_title)
+        }
+    }
+
+    val cardShape = if (isCollapsed) RoundedCornerShape(16.dp) else RoundedCornerShape(22.dp)
     val innerBookplateShape = RoundedCornerShape(18.dp)
 
     val outerModifier = if (isEink) {
@@ -760,6 +783,82 @@ fun DonorHonorCard(
     val primaryTextColor = if (isEink) Color.Black else Color.White
     val secondaryTextColor = if (isEink) Color.Black else Color(0xD6F1F5F9)
     val accentTextColor = if (isEink) Color.Black else palette.accentGold
+
+    if (isCollapsed) {
+        val expandDesc = stringResource(R.string.donor_card_expand_desc)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = modifier
+                .fillMaxWidth()
+                .clip(cardShape)
+                .then(outerModifier)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = expandDesc,
+                    onClick = { onCollapsedChanged(false) },
+                )
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .testTag(DonorProfileTestTags.HONOR_CARD),
+        ) {
+            DonorRankEmblemRow(
+                serverCount = state.serverCount,
+                iconSize = 18.dp,
+                spacing = 3.dp,
+                onDarkPassSurface = !isEink,
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag(DonorProfileTestTags.HONOR_CARD_COLLAPSED_STRIP),
+            ) {
+                Text(
+                    text = headlineText,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontFeatureSettings = "tnum",
+                    ),
+                    fontWeight = FontWeight.Bold,
+                    color = primaryTextColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag(DonorProfileTestTags.SERVER_COUNT_TEXT),
+                )
+                Text(
+                    text = passSerial,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFeatureSettings = "tnum",
+                        letterSpacing = 0.9.sp,
+                    ),
+                    fontWeight = FontWeight.SemiBold,
+                    color = accentTextColor,
+                    maxLines = 1,
+                    modifier = Modifier.testTag(DonorProfileTestTags.PASS_SERIAL_TEXT),
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(if (isEink) Color.White else palette.badgeTrayBg)
+                    .border(
+                        width = 0.8.dp,
+                        color = if (isEink) Color.Black else palette.badgeTrayBorder,
+                        shape = CircleShape,
+                    )
+                    .testTag(DonorProfileTestTags.HONOR_CARD_COLLAPSE_TOGGLE),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ExpandMore,
+                    contentDescription = expandDesc,
+                    tint = accentTextColor,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        return
+    }
 
     Box(
         modifier = modifier
@@ -788,7 +887,8 @@ fun DonorHonorCard(
                     },
                 ),
         ) {
-            // 1. Collector Pass Header Strip: Brand Seal + Unique Supporter Serial
+            // 1. Collector Pass Header Strip: Brand Seal + Unique Supporter Serial + Collapse Toggle
+            val collapseDesc = stringResource(R.string.donor_card_collapse_desc)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -834,35 +934,49 @@ fun DonorHonorCard(
                     )
                 }
 
-                Text(
-                    text = passSerial,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontFeatureSettings = "tnum",
-                        letterSpacing = 1.1.sp,
-                    ),
-                    fontWeight = FontWeight.SemiBold,
-                    color = accentTextColor,
-                    modifier = Modifier.testTag(DonorProfileTestTags.PASS_SERIAL_TEXT),
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = passSerial,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFeatureSettings = "tnum",
+                            letterSpacing = 1.1.sp,
+                        ),
+                        fontWeight = FontWeight.SemiBold,
+                        color = accentTextColor,
+                        modifier = Modifier.testTag(DonorProfileTestTags.PASS_SERIAL_TEXT),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(if (isEink) Color.White else palette.badgeTrayBg)
+                            .border(
+                                width = 0.8.dp,
+                                color = if (isEink) Color.Black else palette.badgeTrayBorder,
+                                shape = CircleShape,
+                            )
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = collapseDesc,
+                                onClick = { onCollapsedChanged(true) },
+                            )
+                            .testTag(DonorProfileTestTags.HONOR_CARD_COLLAPSE_TOGGLE),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ExpandLess,
+                            contentDescription = collapseDesc,
+                            tint = accentTextColor,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
 
             // 2. Hero Server Count + Luminous QQ Vector Emblem Showcase Tray
-            val headlineText = if (entryMode.isNeutralCopyOnly) {
-                if (state.serverCount > 0) {
-                    stringResource(R.string.donor_hidden_verified_servers_format, state.serverCount)
-                } else {
-                    stringResource(R.string.donor_hidden_verified_title)
-                }
-            } else {
-                if (state.serverCount > 0) {
-                    stringResource(R.string.donor_honor_servers_format, state.serverCount)
-                } else {
-                    stringResource(R.string.donor_honor_special_title)
-                }
-            }
-
             Text(
                 text = headlineText,
                 style = MaterialTheme.typography.headlineSmall.copy(

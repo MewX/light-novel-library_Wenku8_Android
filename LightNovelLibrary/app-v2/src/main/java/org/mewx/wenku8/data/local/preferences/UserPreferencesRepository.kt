@@ -86,6 +86,7 @@ data class Wenku8UserPreferences(
     val ttsFollowReadingPage: Boolean = true,
     val ttsPauseOnAudioFocusLoss: Boolean = true,
     val donorHideAdsEnabled: Boolean = true,
+    val donorCardCollapsed: Boolean = false,
 ) {
     val isBuiltinSerifFont: Boolean
         get() = readerCustomFontPath == BUILTIN_SERIF_FONT_TOKEN
@@ -241,6 +242,10 @@ class UserPreferencesRepository(
 
     suspend fun setDonorHideAdsEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.DONOR_HIDE_ADS_ENABLED] = enabled }
+    }
+
+    suspend fun setDonorCardCollapsed(collapsed: Boolean) {
+        dataStore.edit { it[Keys.DONOR_CARD_COLLAPSED] = collapsed }
     }
 
     suspend fun setDefaultHomeDestination(destination: DefaultHomeDestination) {
@@ -687,6 +692,7 @@ class UserPreferencesRepository(
             ttsFollowReadingPage = prefs[Keys.TTS_FOLLOW_READING_PAGE] ?: true,
             ttsPauseOnAudioFocusLoss = prefs[Keys.TTS_PAUSE_ON_AUDIO_FOCUS_LOSS] ?: true,
             donorHideAdsEnabled = prefs[Keys.DONOR_HIDE_ADS_ENABLED] ?: true,
+            donorCardCollapsed = prefs[Keys.DONOR_CARD_COLLAPSED] ?: false,
         )
     }
 
@@ -740,6 +746,7 @@ class UserPreferencesRepository(
         val TTS_FOLLOW_READING_PAGE = booleanPreferencesKey("tts_follow_reading_page")
         val TTS_PAUSE_ON_AUDIO_FOCUS_LOSS = booleanPreferencesKey("tts_pause_on_audio_focus_loss")
         val DONOR_HIDE_ADS_ENABLED = booleanPreferencesKey("donor_hide_ads_enabled")
+        val DONOR_CARD_COLLAPSED = booleanPreferencesKey("donor_card_collapsed")
     }
 
     companion object {

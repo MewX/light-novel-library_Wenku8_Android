@@ -248,6 +248,11 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
                                         preferencesRepository.setDonorHideAdsEnabled(enabled)
                                     }
                                 },
+                                onDonorCardCollapsedChanged = { collapsed ->
+                                    coroutineScope.launch {
+                                        preferencesRepository.setDonorCardCollapsed(collapsed)
+                                    }
+                                },
                                 serverNoticeAndUpdateRepository = appContainer.serverNoticeAndUpdateRepository,
                                 appUpdateCoordinator = appContainer.appUpdateCoordinator,
                                 onLaunchPlayFlexibleUpdate = {

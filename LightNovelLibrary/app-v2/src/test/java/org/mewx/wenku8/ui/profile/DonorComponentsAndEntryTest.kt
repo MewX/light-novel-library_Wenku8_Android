@@ -91,6 +91,44 @@ class DonorComponentsAndEntryTest {
     }
 
     @Test
+    fun `DonorHonorCard collapses to compact strip and expands back on tap`() {
+        var collapsed by mutableStateOf(false)
+
+        composeRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.CLASSIC_BLUE) {
+                DonorHonorCard(
+                    state = sampleVerified(serverCount = 10),
+                    hideAdsEnabled = true,
+                    entryMode = DonorEntryMode.VISIBLE,
+                    isCollapsed = collapsed,
+                    onCollapsedChanged = { collapsed = it },
+                    onHideAdsChanged = {},
+                    onRefreshLease = { RenewLeaseOutcome.SkippedNotDue },
+                    onLogoutConfirmed = {},
+                )
+            }
+        }
+
+        // Expanded by default
+        composeRule.onNodeWithTag(DonorProfileTestTags.HIDE_ADS_SWITCH).assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag(DonorProfileTestTags.HONOR_CARD_COLLAPSED_STRIP).fetchSemanticsNodes().size)
+
+        // Tap collapse button -> compact collector strip with serial & emblems, controls hidden
+        composeRule.onNodeWithTag(DonorProfileTestTags.HONOR_CARD_COLLAPSE_TOGGLE).performClick()
+        assertTrue(collapsed)
+        composeRule.onNodeWithTag(DonorProfileTestTags.HONOR_CARD_COLLAPSED_STRIP, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag(DonorProfileTestTags.PASS_SERIAL_TEXT, useUnmergedTree = true).assertTextContains("NO. 0034")
+        composeRule.onNodeWithTag(DonorProfileTestTags.SERVER_COUNT_TEXT, useUnmergedTree = true).assertTextContains("10", substring = true)
+        composeRule.onNodeWithContentDescription("1 个太阳 1 颗星星", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag(DonorProfileTestTags.HIDE_ADS_SWITCH).fetchSemanticsNodes().size)
+
+        // Tap collapsed strip -> expands back to full collector pass
+        composeRule.onNodeWithTag(DonorProfileTestTags.HONOR_CARD).performClick()
+        assertFalse(collapsed)
+        composeRule.onNodeWithTag(DonorProfileTestTags.HIDE_ADS_SWITCH).assertIsDisplayed()
+    }
+
+    @Test
     fun `DonorRankEmblemRow renders cleanly in E-Ink mode and collapses large crown counts`() {
         composeRule.setContent {
             Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.E_INK, einkModeOverride = true) {

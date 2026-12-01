@@ -701,4 +701,6 @@
     <string name="donor_hidden_refresh_action">刷新状态</string>
     <string name="donor_hidden_help_card_body">同步可能存在 1–5 分钟延迟，请稍后重试；也请检查垃圾箱（发件人 admin@wenku8.app）并确认邮箱地址无误。</string>
     <string name="donor_hidden_help_email_subject">[Wenku8] 测试邮箱验证协助</string>
+    <string name="donor_card_collapse_desc">收起卡片</string>
+    <string name="donor_card_expand_desc">展开卡片</string>
 </resources>
