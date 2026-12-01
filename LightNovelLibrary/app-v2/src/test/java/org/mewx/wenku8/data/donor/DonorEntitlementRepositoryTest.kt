@@ -5,6 +5,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -14,6 +15,7 @@ import org.junit.rules.TemporaryFolder
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.data.remote.transport.RelayPostResult
 import org.mewx.wenku8.data.remote.transport.WenkuTransport
+import java.io.File
 import java.net.URLDecoder
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
@@ -299,15 +301,27 @@ class DonorEntitlementRepositoryTest {
     }
 
     @Test
-    fun `AndroidDonorDeviceKeyManager persists fallback software key across restarts`() {
-        val dir = tempFolder.newFolder("fallback_key")
-        val km1 = AndroidDonorDeviceKeyManager(dir)
+    fun `AndroidDonorDeviceKeyManager persists device-bound AES-GCM sealed key across restarts`() {
+        val dir = tempFolder.newFolder("sealed_key")
+        val legacyFile = File(dir, AndroidDonorDeviceKeyManager.LEGACY_FALLBACK_KEY_FILE_NAME).apply {
+            writeText("stale-legacy")
+        }
+        val deviceAMaterial = "ssaid-device-a|org.mewx.wenku8|Xiaomi|Xiaomi|24031PN0DC|houji|qcom|pineapple"
+        val km1 = AndroidDonorDeviceKeyManager(dir, deviceBindingMaterialProvider = { deviceAMaterial })
         val fp1 = km1.getDeviceFingerprintHex()
         val sig1 = km1.signProofOfPossessionP1363("hello".toByteArray())
         assertEquals(64, sig1.size)
+        assertFalse("Legacy fallback key file should be cleaned up", legacyFile.exists())
 
-        // New instance pointing at same directory loads the identical keypair
-        val km2 = AndroidDonorDeviceKeyManager(dir)
+        val keyFile = File(dir, AndroidDonorDeviceKeyManager.KEY_FILE_NAME)
+        assertTrue(keyFile.isFile)
+        val lines = keyFile.readText(Charsets.UTF_8).trim().lines()
+        assertEquals(4, lines.size)
+        assertEquals("v2", lines[0])
+
+        // New instance on the same device loads the identical keypair
+        val km2 = AndroidDonorDeviceKeyManager(dir, deviceBindingMaterialProvider = { deviceAMaterial })
+        assertFalse(km2.purgeForeignKeyIfPresent())
         assertEquals(fp1, km2.getDeviceFingerprintHex())
         val pub = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(km2.getPublicKeySpkiBytes()))
         val der = DonorCryptoCodec.p1363ToDer(sig1)!!
@@ -318,5 +332,127 @@ class DonorEntitlementRepositoryTest {
                 update("hello".toByteArray())
             }.verify(der),
         )
+    }
+
+    @Test
+    fun `copied donor_device key and entitlement file on another device are immediately detected and wiped`() = runTest {
+        val dirA = tempFolder.newFolder("device_a")
+        val dirB = tempFolder.newFolder("device_b")
+        // Same phone model, different ANDROID_ID (simulates root/backup clone onto another Xiaomi 14)
+        val deviceAMaterial = "ssaid-phone-a|org.mewx.wenku8|Xiaomi|Xiaomi|24031PN0DC|houji|qcom|pineapple"
+        val deviceBMaterial = "ssaid-phone-b|org.mewx.wenku8|Xiaomi|Xiaomi|24031PN0DC|houji|qcom|pineapple"
+
+        val nowMs = 1_780_000_000_000L
+        val ttlMs = 30L * 24 * 60 * 60 * 1000
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val serverKp = generateServerKeyPair()
+        val verifier = DonorTokenVerifier(mapOf("k1" to serverKp.public))
+        val transport = FakeDonorTransport()
+
+        // 1. Activate honestly on Device A
+        val kmA = AndroidDonorDeviceKeyManager(dirA, deviceBindingMaterialProvider = { deviceAMaterial })
+        val storeA = DonorEntitlementStore(dirA)
+        val repoA = DonorEntitlementRepository(
+            transport = transport,
+            store = storeA,
+            keyProvider = kmA,
+            tokenVerifier = verifier,
+            clockMs = { nowMs },
+            ioDispatcher = dispatcher,
+        )
+        transport.handler = {
+            val token = signToken(
+                serverPrivateKey = serverKp.private,
+                donorId = 34L,
+                maskedEmail = "i***@mewx.org",
+                serverCount = 5,
+                activeDevices = 1,
+                deviceFp = kmA.getDeviceFingerprintHex(),
+                iatMs = nowMs,
+                expMs = nowMs + ttlMs,
+            )
+            RelayPostResult.Success("""{"ok":true,"token":"$token","serverTimeMs":$nowMs}""".toByteArray())
+        }
+        assertTrue(repoA.verifyOtp("i@mewx.org", "123456") is VerifyOtpOutcome.Activated)
+        val fpA = kmA.getDeviceFingerprintHex()
+
+        // 2. Restart on Device A -> still Verified
+        val repoARestart = DonorEntitlementRepository(
+            transport = transport,
+            store = DonorEntitlementStore(dirA),
+            keyProvider = AndroidDonorDeviceKeyManager(dirA, deviceBindingMaterialProvider = { deviceAMaterial }),
+            tokenVerifier = verifier,
+            clockMs = { nowMs + 60_000L },
+            ioDispatcher = dispatcher,
+        )
+        assertTrue(repoARestart.isVerifiedNow())
+
+        // 3. Copy BOTH donor_device.key and donor_entitlement.json onto Device B
+        File(dirA, AndroidDonorDeviceKeyManager.KEY_FILE_NAME)
+            .copyTo(File(dirB, AndroidDonorDeviceKeyManager.KEY_FILE_NAME), overwrite = true)
+        File(dirA, DonorEntitlementStore.ENTITLEMENT_FILE_NAME)
+            .copyTo(File(dirB, DonorEntitlementStore.ENTITLEMENT_FILE_NAME), overwrite = true)
+
+        val kmB = AndroidDonorDeviceKeyManager(dirB, deviceBindingMaterialProvider = { deviceBMaterial })
+        val repoB = DonorEntitlementRepository(
+            transport = transport,
+            store = DonorEntitlementStore(dirB),
+            keyProvider = kmB,
+            tokenVerifier = verifier,
+            clockMs = { nowMs + 60_000L },
+            ioDispatcher = dispatcher,
+        )
+        // Cold start immediately detects foreign key, rotates key for Device B, and deletes copied lease
+        assertFalse(repoB.isVerifiedNow())
+        assertFalse(File(dirB, DonorEntitlementStore.ENTITLEMENT_FILE_NAME).exists())
+        assertTrue(File(dirB, AndroidDonorDeviceKeyManager.KEY_FILE_NAME).exists())
+        assertNotEquals(fpA, kmB.getDeviceFingerprintHex())
+
+        // 4. Copy ONLY donor_device.key (without entitlement) onto a third device -> deleted on cold start
+        val dirC = tempFolder.newFolder("device_c")
+        val deviceCMaterial = "ssaid-boox-c|org.mewx.wenku8|ONYX|ONYX|Leaf3|Leaf3|rk356x|rk356x"
+        val copiedKeyOnly = File(dirC, AndroidDonorDeviceKeyManager.KEY_FILE_NAME)
+        File(dirA, AndroidDonorDeviceKeyManager.KEY_FILE_NAME).copyTo(copiedKeyOnly, overwrite = true)
+        assertTrue(copiedKeyOnly.exists())
+        val repoC = DonorEntitlementRepository(
+            transport = transport,
+            store = DonorEntitlementStore(dirC),
+            keyProvider = AndroidDonorDeviceKeyManager(dirC, deviceBindingMaterialProvider = { deviceCMaterial }),
+            tokenVerifier = verifier,
+            clockMs = { nowMs + 60_000L },
+            ioDispatcher = dispatcher,
+        )
+        assertFalse(repoC.isVerifiedNow())
+        assertFalse("Foreign lone key file should be purged immediately on cold start", copiedKeyOnly.exists())
+    }
+
+    @Test
+    fun `tampered donor_device key file is rejected by AES-GCM AAD and rotated`() {
+        val dir = tempFolder.newFolder("tampered_key")
+        val deviceMaterial = "ssaid-phone-t|org.mewx.wenku8|OnePlus|OnePlus|PJZ110|OP5D0DL1|qcom|sun"
+        val km1 = AndroidDonorDeviceKeyManager(dir, deviceBindingMaterialProvider = { deviceMaterial })
+        val originalFp = km1.getDeviceFingerprintHex()
+
+        val keyFile = File(dir, AndroidDonorDeviceKeyManager.KEY_FILE_NAME)
+        val lines = keyFile.readText(Charsets.UTF_8).trim().lines().toMutableList()
+        // Flip a character in the authenticated ciphertext line
+        val mutatedCiphertext = lines[2].toCharArray().apply {
+            this[0] = if (this[0] == 'A') 'B' else 'A'
+        }.concatToString()
+        lines[2] = mutatedCiphertext
+        keyFile.writeText(lines.joinToString("\n") + "\n", Charsets.UTF_8)
+
+        val km2 = AndroidDonorDeviceKeyManager(dir, deviceBindingMaterialProvider = { deviceMaterial })
+        val rotatedFp = km2.getDeviceFingerprintHex()
+        assertNotEquals(originalFp, rotatedFp)
+
+        // Also flip a byte in the public key SPKI line -> AES-GCM AAD must reject & rotate
+        val lines2 = keyFile.readText(Charsets.UTF_8).trim().lines().toMutableList()
+        lines2[3] = lines2[3].toCharArray().apply {
+            this[2] = if (this[2] == 'A') 'B' else 'A'
+        }.concatToString()
+        keyFile.writeText(lines2.joinToString("\n") + "\n", Charsets.UTF_8)
+        val km3 = AndroidDonorDeviceKeyManager(dir, deviceBindingMaterialProvider = { deviceMaterial })
+        assertNotEquals(rotatedFp, km3.getDeviceFingerprintHex())
     }
 }

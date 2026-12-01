@@ -2,11 +2,13 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="donor_entitlement.json" />
+        <exclude domain="file" path="donor_device.key" />
         <exclude domain="file" path="donor_device_fallback.key" />
         <exclude domain="file" path="saves/cert.wk8" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="donor_entitlement.json" />
+        <exclude domain="file" path="donor_device.key" />
         <exclude domain="file" path="donor_device_fallback.key" />
         <exclude domain="file" path="saves/cert.wk8" />
     </device-transfer>

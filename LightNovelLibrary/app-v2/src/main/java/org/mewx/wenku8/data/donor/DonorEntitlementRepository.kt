@@ -128,7 +128,11 @@ class DonorEntitlementRepository(
     }
 
     private fun restoreFromStoreSynchronously() {
-        val stored = store.load() ?: return
+        val stored = store.load()
+        if (stored == null) {
+            runCatching { keyProvider.purgeForeignKeyIfPresent() }
+            return
+        }
         val nowMs = clockMs()
         val fp = runCatching { keyProvider.getDeviceFingerprintHex() }.getOrNull() ?: return
         val result = tokenVerifier.verify(

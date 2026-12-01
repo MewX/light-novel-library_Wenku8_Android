@@ -280,7 +280,7 @@ class AppContainer(context: Context) {
         DonorEntitlementRepository(
             transport = wenkuTransport,
             store = DonorEntitlementStore(appContext.filesDir),
-            keyProvider = AndroidDonorDeviceKeyManager(appContext.filesDir),
+            keyProvider = AndroidDonorDeviceKeyManager.create(appContext),
             tokenVerifier = DonorTokenVerifier.production(),
         )
     }

@@ -2,6 +2,7 @@
 <full-backup-content>
     <!-- Exclude device-bound credentials and local verification leases from Auto Backup -->
     <exclude domain="file" path="donor_entitlement.json" />
+    <exclude domain="file" path="donor_device.key" />
     <exclude domain="file" path="donor_device_fallback.key" />
     <exclude domain="file" path="saves/cert.wk8" />
 </full-backup-content>
