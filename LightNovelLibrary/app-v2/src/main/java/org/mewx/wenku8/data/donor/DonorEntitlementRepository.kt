@@ -274,115 +274,121 @@ class DonorEntitlementRepository(
         force: Boolean = false,
         minIntervalMs: Long = RENEWAL_INTERVAL_MS,
         failureBackoffMs: Long = RENEWAL_FAILURE_BACKOFF_MS,
-    ): RenewLeaseOutcome = withContext(ioDispatcher) {
-        renewMutex.withLock {
-            if (!transport.isEndpointConfigured) return@withLock RenewLeaseOutcome.UnavailableStub
-            val stored = store.load() ?: run {
-                _state.value = DonorEntitlementState.Unverified
-                return@withLock RenewLeaseOutcome.NotVerified
-            }
-            val currentVerified = _state.value as? DonorEntitlementState.Verified
-                ?: return@withLock RenewLeaseOutcome.NotVerified
-
-            val nowMs = clockMs()
-            if (!force) {
-                val sinceSuccess = nowMs - stored.lastRenewalSuccessMs
-                val sinceAttempt = nowMs - stored.lastRenewalAttemptMs
-                if (sinceSuccess in 0 until minIntervalMs ||
-                    sinceAttempt in 0 until failureBackoffMs
-                ) {
-                    return@withLock RenewLeaseOutcome.SkippedNotDue
+    ): RenewLeaseOutcome {
+        // Fast-path zero-I/O, zero-network exit for non-verified users.
+        if (_state.value !is DonorEntitlementState.Verified) {
+            return RenewLeaseOutcome.NotVerified
+        }
+        return withContext(ioDispatcher) {
+            renewMutex.withLock {
+                if (!transport.isEndpointConfigured) return@withLock RenewLeaseOutcome.UnavailableStub
+                val currentVerified = _state.value as? DonorEntitlementState.Verified
+                    ?: return@withLock RenewLeaseOutcome.NotVerified
+                val stored = store.load() ?: run {
+                    _state.value = DonorEntitlementState.Unverified
+                    return@withLock RenewLeaseOutcome.NotVerified
                 }
-            }
 
-            val fpHex = keyProvider.getDeviceFingerprintHex()
-            val nonceHex = generateRandomHex16Bytes()
-            val popMessage = "renew|${currentVerified.donorId}|$fpHex|$nowMs|$nonceHex"
-            val popSigB64Url = DonorCryptoCodec.base64UrlEncode(
-                keyProvider.signProofOfPossessionP1363(popMessage.toByteArray(Charsets.UTF_8)),
-            )
-
-            val query = buildFormQuery(
-                "action" to DONOR_ACTION_NAME,
-                "do" to "renew",
-                "donor_id" to currentVerified.donorId.toString(),
-                "device_fp" to fpHex,
-                "nonce" to nonceHex,
-                "ts_ms" to nowMs.toString(),
-                "pop_sig" to popSigB64Url,
-            )
-
-            // Record attempt timestamp before returning on transient faults.
-            val nextHighWater = maxOf(stored.highWaterMarkEpochMs, nowMs)
-            when (val res = transport.postSealedAction(query, isIdempotentReadOnly = true)) {
-                is RelayPostResult.Success -> {
-                    val body = parseJson(res.bodyBytes)
-                    if (body == null) {
-                        store.save(stored.copy(lastRenewalAttemptMs = nowMs, highWaterMarkEpochMs = nextHighWater))
-                        return@withLock RenewLeaseOutcome.NetworkError
+                val nowMs = clockMs()
+                if (!force) {
+                    val sinceSuccess = nowMs - stored.lastRenewalSuccessMs
+                    val sinceAttempt = nowMs - stored.lastRenewalAttemptMs
+                    if (sinceSuccess in 0 until minIntervalMs ||
+                        sinceAttempt in 0 until failureBackoffMs
+                    ) {
+                        return@withLock RenewLeaseOutcome.SkippedNotDue
                     }
-                    if (body.ok && !body.token.isNullOrBlank()) {
-                        val effectiveNow = maxOf(nextHighWater, body.serverTimeMs ?: nowMs)
-                        when (
-                            val verified = tokenVerifier.verify(
-                                token = body.token,
-                                expectedDeviceFingerprintHex = fpHex,
-                                currentEpochMs = effectiveNow,
-                                highWaterMarkEpochMs = effectiveNow,
-                            )
-                        ) {
-                            is DonorTokenVerifyResult.Valid -> {
-                                store.save(
-                                    StoredDonorEntitlement(
-                                        token = body.token,
-                                        lastRenewalSuccessMs = effectiveNow,
-                                        lastRenewalAttemptMs = effectiveNow,
-                                        highWaterMarkEpochMs = effectiveNow,
-                                    ),
+                }
+
+                val fpHex = keyProvider.getDeviceFingerprintHex()
+                val nonceHex = generateRandomHex16Bytes()
+                val popMessage = "renew|${currentVerified.donorId}|$fpHex|$nowMs|$nonceHex"
+                val popSigB64Url = DonorCryptoCodec.base64UrlEncode(
+                    keyProvider.signProofOfPossessionP1363(popMessage.toByteArray(Charsets.UTF_8)),
+                )
+
+                val query = buildFormQuery(
+                    "action" to DONOR_ACTION_NAME,
+                    "do" to "renew",
+                    "donor_id" to currentVerified.donorId.toString(),
+                    "device_fp" to fpHex,
+                    "nonce" to nonceHex,
+                    "ts_ms" to nowMs.toString(),
+                    "pop_sig" to popSigB64Url,
+                )
+
+                // Record attempt timestamp before returning on transient faults.
+                val nextHighWater = maxOf(stored.highWaterMarkEpochMs, nowMs)
+                when (val res = transport.postSealedAction(query, isIdempotentReadOnly = true)) {
+                    is RelayPostResult.Success -> {
+                        val body = parseJson(res.bodyBytes)
+                        if (body == null) {
+                            store.save(stored.copy(lastRenewalAttemptMs = nowMs, highWaterMarkEpochMs = nextHighWater))
+                            return@withLock RenewLeaseOutcome.NetworkError
+                        }
+                        if (body.ok && !body.token.isNullOrBlank()) {
+                            val effectiveNow = maxOf(nextHighWater, body.serverTimeMs ?: nowMs)
+                            when (
+                                val verified = tokenVerifier.verify(
+                                    token = body.token,
+                                    expectedDeviceFingerprintHex = fpHex,
+                                    currentEpochMs = effectiveNow,
+                                    highWaterMarkEpochMs = effectiveNow,
                                 )
-                                val refreshed = verified.payload.toVerifiedState(lastSyncedAtMs = effectiveNow)
-                                _state.value = refreshed
-                                RenewLeaseOutcome.Refreshed(refreshed)
+                            ) {
+                                is DonorTokenVerifyResult.Valid -> {
+                                    store.save(
+                                        StoredDonorEntitlement(
+                                            token = body.token,
+                                            lastRenewalSuccessMs = effectiveNow,
+                                            lastRenewalAttemptMs = effectiveNow,
+                                            highWaterMarkEpochMs = effectiveNow,
+                                        ),
+                                    )
+                                    val refreshed = verified.payload.toVerifiedState(lastSyncedAtMs = effectiveNow)
+                                    _state.value = refreshed
+                                    RenewLeaseOutcome.Refreshed(refreshed)
+                                }
+                                is DonorTokenVerifyResult.Invalid -> {
+                                    store.save(stored.copy(lastRenewalAttemptMs = nowMs, highWaterMarkEpochMs = nextHighWater))
+                                    RenewLeaseOutcome.NetworkError
+                                }
                             }
-                            is DonorTokenVerifyResult.Invalid -> {
-                                store.save(stored.copy(lastRenewalAttemptMs = nowMs, highWaterMarkEpochMs = nextHighWater))
-                                RenewLeaseOutcome.NetworkError
-                            }
-                        }
-                    } else {
-                        when (body.code) {
-                            "DEVICE_EVICTED" -> {
-                                store.clear()
-                                _state.value = DonorEntitlementState.Unverified
-                                _noticeEvent.value = DonorNoticeEvent.DEVICE_EVICTED
-                                RenewLeaseOutcome.DeviceEvicted
-                            }
-                            "ENTITLEMENT_REVOKED" -> {
-                                store.clear()
-                                _state.value = DonorEntitlementState.Unverified
-                                _noticeEvent.value = DonorNoticeEvent.ENTITLEMENT_REVOKED
-                                RenewLeaseOutcome.EntitlementRevoked
-                            }
-                            "DEVICE_REVOKED" -> {
-                                store.clear()
-                                _state.value = DonorEntitlementState.Unverified
-                                _noticeEvent.value = DonorNoticeEvent.ENTITLEMENT_REVOKED
-                                RenewLeaseOutcome.DeviceRevoked
-                            }
-                            else -> {
-                                store.save(stored.copy(lastRenewalAttemptMs = nowMs, highWaterMarkEpochMs = nextHighWater))
-                                RenewLeaseOutcome.NetworkError
+                        } else {
+                            when (body.code) {
+                                "DEVICE_EVICTED" -> {
+                                    store.clear()
+                                    _state.value = DonorEntitlementState.Unverified
+                                    _noticeEvent.value = DonorNoticeEvent.DEVICE_EVICTED
+                                    RenewLeaseOutcome.DeviceEvicted
+                                }
+                                "ENTITLEMENT_REVOKED" -> {
+                                    store.clear()
+                                    _state.value = DonorEntitlementState.Unverified
+                                    _noticeEvent.value = DonorNoticeEvent.ENTITLEMENT_REVOKED
+                                    RenewLeaseOutcome.EntitlementRevoked
+                                }
+                                "DEVICE_REVOKED" -> {
+                                    store.clear()
+                                    _state.value = DonorEntitlementState.Unverified
+                                    _noticeEvent.value = DonorNoticeEvent.ENTITLEMENT_REVOKED
+                                    RenewLeaseOutcome.DeviceRevoked
+                                }
+                                else -> {
+                                    store.save(stored.copy(lastRenewalAttemptMs = nowMs, highWaterMarkEpochMs = nextHighWater))
+                                    RenewLeaseOutcome.NetworkError
+                                }
                             }
                         }
                     }
-                }
-                RelayPostResult.RateLimited,
-                is RelayPostResult.UpgradeRequired,
-                RelayPostResult.AuthRejected,
-                is RelayPostResult.NetworkFailure,
-                -> {
-                    store.save(stored.copy(lastRenewalAttemptMs = nowMs, highWaterMarkEpochMs = nextHighWater))
-                    RenewLeaseOutcome.NetworkError
+                    RelayPostResult.RateLimited,
+                    is RelayPostResult.UpgradeRequired,
+                    RelayPostResult.AuthRejected,
+                    is RelayPostResult.NetworkFailure,
+                    -> {
+                        store.save(stored.copy(lastRenewalAttemptMs = nowMs, highWaterMarkEpochMs = nextHighWater))
+                        RenewLeaseOutcome.NetworkError
+                    }
                 }
             }
         }

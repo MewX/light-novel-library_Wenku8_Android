@@ -465,6 +465,7 @@ class AppContainer(context: Context) {
      * a verified offline token.
      */
     fun triggerStartupDonorLeaseRenewal() {
+        if (!donorEntitlementRepository.isVerifiedNow()) return
         applicationScope.launch {
             runCatching {
                 donorEntitlementRepository.renewIfDue(force = false)

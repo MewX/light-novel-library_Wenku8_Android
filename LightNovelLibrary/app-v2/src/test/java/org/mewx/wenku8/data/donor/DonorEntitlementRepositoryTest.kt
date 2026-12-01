@@ -143,6 +143,17 @@ class DonorEntitlementRepositoryTest {
             ioDispatcher = dispatcher,
         )
 
+        // 0. Unverified users trigger zero network requests on both 24h & 15m renew hooks
+        assertEquals(RenewLeaseOutcome.NotVerified, repo.renewIfDue(force = false))
+        assertEquals(
+            RenewLeaseOutcome.NotVerified,
+            repo.renewIfDue(
+                force = true,
+                minIntervalMs = DonorEntitlementRepository.PROFILE_ENTRY_REFRESH_INTERVAL_MS,
+            ),
+        )
+        assertTrue(transport.capturedQueries.isEmpty())
+
         // 1. verifyOtp sends real PoP signature verifiable with device SPKI
         transport.handler = { params ->
             assertEquals("verify_otp", params["do"])
