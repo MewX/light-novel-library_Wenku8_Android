@@ -178,35 +178,32 @@ class DonorComponentsAndEntryTest {
     }
 
     @Test
-    fun `DonorSupportInviteCard respects VISIBLE, NEUTRAL_VISIBLE, HIDDEN_GESTURE, and DISABLED modes`() {
+    fun `DonorSupportSegmentedRow shows verify-only entry in direct modes and hides in Play or disabled`() {
         var mode by mutableStateOf(DonorEntryMode.VISIBLE)
         var verifyClicked = 0
-        var openedUrl: String? = null
 
         composeRule.setContent {
             Wenku8ExpressiveTheme {
-                DonorSupportInviteCard(
+                DonorSupportSegmentedRow(
+                    index = 0,
+                    count = 3,
                     entryMode = mode,
                     onOpenVerificationSheet = { verifyClicked++ },
-                    onOpenExternalUrl = { openedUrl = it },
                 )
             }
         }
 
-        // VISIBLE: both verify and sponsor buttons exist
+        // VISIBLE: row and single verify button exist (no external sponsorship link)
         composeRule.onNodeWithTag(DonorProfileTestTags.INVITE_CARD).assertIsDisplayed()
-        composeRule.onNodeWithTag(DonorProfileTestTags.OPEN_VERIFICATION_BUTTON).performClick()
-        composeRule.onNodeWithTag(DonorProfileTestTags.OPEN_SPONSOR_LINK_BUTTON).performClick()
+        composeRule.onNodeWithTag(DonorProfileTestTags.OPEN_VERIFICATION_BUTTON, useUnmergedTree = true).performClick()
         assertEquals(1, verifyClicked)
-        assertEquals(DONOR_SPONSOR_PAGE_URL, openedUrl)
 
-        // NEUTRAL_VISIBLE: verify button exists, external sponsor link absent
+        // NEUTRAL_VISIBLE: row and verify button exist with neutral copy
         mode = DonorEntryMode.NEUTRAL_VISIBLE
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag(DonorProfileTestTags.OPEN_VERIFICATION_BUTTON).assertIsDisplayed()
-        assertEquals(0, composeRule.onAllNodesWithTag(DonorProfileTestTags.OPEN_SPONSOR_LINK_BUTTON).fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag(DonorProfileTestTags.OPEN_VERIFICATION_BUTTON, useUnmergedTree = true).assertIsDisplayed()
 
-        // HIDDEN_GESTURE & DISABLED: entire card absent
+        // HIDDEN_GESTURE & DISABLED: entire row absent
         mode = DonorEntryMode.HIDDEN_GESTURE
         composeRule.waitForIdle()
         assertEquals(0, composeRule.onAllNodesWithTag(DonorProfileTestTags.INVITE_CARD).fetchSemanticsNodes().size)

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,7 +28,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
@@ -42,8 +42,6 @@ import androidx.compose.material.icons.outlined.VolunteerActivism
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -80,6 +78,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -114,7 +113,6 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 internal const val DONOR_SUPPORT_EMAIL_ADDRESS = "admin@wenku8.app"
-internal const val DONOR_SPONSOR_PAGE_URL = "https://buymeacoffee.com/mewx"
 
 /** Semantic UI test tags for supporter verification, collector pass, and rank emblem components. */
 object DonorProfileTestTags {
@@ -132,7 +130,6 @@ object DonorProfileTestTags {
 
     const val INVITE_CARD = "donor_support_invite_card"
     const val OPEN_VERIFICATION_BUTTON = "donor_open_verification_button"
-    const val OPEN_SPONSOR_LINK_BUTTON = "donor_open_sponsor_link_button"
 
     const val ACCOUNT_COMPACT_BADGE = "donor_account_compact_badge"
     const val EVICTION_NOTICE_BANNER = "donor_eviction_notice_banner"
@@ -1219,112 +1216,82 @@ fun DonorHonorCard(
 }
 
 /**
- * Unverified supporter card displayed ONLY when [DonorEntryMode.isDirectVisibleEntry] is true.
- * Never shown in `HIDDEN_GESTURE` or `DISABLED` modes.
+ * Unverified supporter verification row placed at the top of the "App & Support" segmented list
+ * ONLY when [DonorEntryMode.isDirectVisibleEntry] is true. Contains solely the email verification
+ * action (no external sponsorship links) and never renders in `HIDDEN_GESTURE` or `DISABLED` modes.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun DonorSupportInviteCard(
+internal fun DonorSupportSegmentedRow(
+    index: Int,
+    count: Int,
     entryMode: DonorEntryMode,
     onOpenVerificationSheet: () -> Unit,
     modifier: Modifier = Modifier,
-    onOpenExternalUrl: ((String) -> Unit)? = null,
+    listWidthDp: Dp = 400.dp,
 ) {
     if (!entryMode.isDirectVisibleEntry) return
-    val context = LocalContext.current
+    val stackActionBelow = listWidthDp < 360.dp || LocalDensity.current.fontScale > 1.15f
 
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        ),
-        shape = MaterialTheme.shapes.large,
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag(DonorProfileTestTags.INVITE_CARD)
-            .einkHairlineBorder(MaterialTheme.shapes.large),
-    ) {
-        Column(modifier = Modifier.padding(18.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Outlined.VolunteerActivism,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp),
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = stringResource(
-                        if (entryMode.isNeutralCopyOnly) {
-                            R.string.donor_hidden_sheet_title
-                        } else {
-                            R.string.donor_invite_card_title
-                        },
-                    ),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            Spacer(modifier = Modifier.height(6.dp))
+    val verifyActionButton: @Composable () -> Unit = {
+        FilledTonalButton(
+            onClick = onOpenVerificationSheet,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.testTag(DonorProfileTestTags.OPEN_VERIFICATION_BUTTON),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Verified,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = stringResource(
                     if (entryMode.isNeutralCopyOnly) {
-                        R.string.donor_hidden_sheet_subtitle
+                        R.string.donor_hidden_verify_entry_button
                     } else {
-                        R.string.donor_invite_card_subtitle
+                        R.string.donor_invite_verify_button
                     },
                 ),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
             )
-            Spacer(modifier = Modifier.height(14.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FilledTonalButton(
-                    onClick = onOpenVerificationSheet,
-                    modifier = Modifier.testTag(DonorProfileTestTags.OPEN_VERIFICATION_BUTTON),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Verified,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(
-                            if (entryMode.isNeutralCopyOnly) {
-                                R.string.donor_hidden_verify_entry_button
-                            } else {
-                                R.string.donor_invite_verify_button
-                            },
-                        ),
-                    )
-                }
-
-                if (!entryMode.isNeutralCopyOnly) {
-                    OutlinedButton(
-                        onClick = {
-                            if (onOpenExternalUrl != null) {
-                                onOpenExternalUrl(DONOR_SPONSOR_PAGE_URL)
-                            } else {
-                                openSafeBrowserUrl(context, DONOR_SPONSOR_PAGE_URL)
-                            }
-                        },
-                        modifier = Modifier.testTag(DonorProfileTestTags.OPEN_SPONSOR_LINK_BUTTON),
-                    ) {
-                        Text(text = stringResource(R.string.donor_invite_sponsor_button))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp),
-                        )
-                    }
-                }
-            }
         }
     }
+
+    ProfileSegmentedSettingRow(
+        index = index,
+        count = count,
+        icon = Icons.Outlined.VolunteerActivism,
+        title = stringResource(
+            if (entryMode.isNeutralCopyOnly) {
+                R.string.donor_hidden_sheet_title
+            } else {
+                R.string.donor_invite_card_title
+            },
+        ),
+        subtitle = stringResource(
+            if (entryMode.isNeutralCopyOnly) {
+                R.string.donor_hidden_sheet_subtitle
+            } else {
+                R.string.donor_invite_card_subtitle
+            },
+        ),
+        onClick = onOpenVerificationSheet,
+        modifier = modifier.testTag(DonorProfileTestTags.INVITE_CARD),
+        trailingContent = if (!stackActionBelow) verifyActionButton else null,
+        bottomContent = if (stackActionBelow) {
+            {
+                Row(
+                    horizontalArrangement = Arrangement.End,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    verifyActionButton()
+                }
+            }
+        } else {
+            null
+        },
+    )
 }
 
 /**

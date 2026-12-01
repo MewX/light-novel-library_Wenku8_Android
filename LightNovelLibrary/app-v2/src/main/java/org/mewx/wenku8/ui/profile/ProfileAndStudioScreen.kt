@@ -400,28 +400,19 @@ fun ProfileAndStudioScreen(
             }
         }
 
-        // 1c. Verified Supporter Card (shown regardless of Wenku8 login) or Direct-Channel Invite Card
-        if (donorEntitlementRepository != null && donorEntryMode.isEnabled) {
-            if (verifiedDonorState != null) {
-                item(key = "profile_donor_honor_card") {
-                    DonorHonorCard(
-                        state = verifiedDonorState,
-                        hideAdsEnabled = preferences.donorHideAdsEnabled,
-                        entryMode = donorEntryMode,
-                        isCollapsed = preferences.donorCardCollapsed,
-                        onCollapsedChanged = onDonorCardCollapsedChanged,
-                        onHideAdsChanged = onDonorHideAdsChanged,
-                        onRefreshLease = { donorEntitlementRepository.renewIfDue(force = true) },
-                        onLogoutConfirmed = { donorEntitlementRepository.logoutDevice() },
-                    )
-                }
-            } else if (donorEntryMode.isDirectVisibleEntry) {
-                item(key = "profile_donor_invite_card") {
-                    DonorSupportInviteCard(
-                        entryMode = donorEntryMode,
-                        onOpenVerificationSheet = onOpenDonorVerificationSheet,
-                    )
-                }
+        // 1c. Verified Supporter Collector Pass (shown regardless of Wenku8 login)
+        if (donorEntitlementRepository != null && donorEntryMode.isEnabled && verifiedDonorState != null) {
+            item(key = "profile_donor_honor_card") {
+                DonorHonorCard(
+                    state = verifiedDonorState,
+                    hideAdsEnabled = preferences.donorHideAdsEnabled,
+                    entryMode = donorEntryMode,
+                    isCollapsed = preferences.donorCardCollapsed,
+                    onCollapsedChanged = onDonorCardCollapsedChanged,
+                    onHideAdsChanged = onDonorHideAdsChanged,
+                    onRefreshLease = { donorEntitlementRepository.renewIfDue(force = true) },
+                    onLogoutConfirmed = { donorEntitlementRepository.logoutDevice() },
+                )
             }
         }
 
@@ -532,13 +523,28 @@ fun ProfileAndStudioScreen(
 
         // 6. MD3e Segmented Group 3: App Updates, Feedback & About
         item(key = "profile_group_app_support") {
-            val groupCount = if (showUpdateEntry) 2 else 1
+            val showDonorSupportRow = donorEntitlementRepository != null &&
+                donorEntryMode.isDirectVisibleEntry &&
+                verifiedDonorState == null
+            val groupCount = (if (showDonorSupportRow) 1 else 0) +
+                (if (showUpdateEntry) 1 else 0) +
+                1
+            var rowIndex = 0
             ProfileSegmentedListSection(
                 title = stringResource(R.string.profile_group_app_support),
             ) {
+                if (showDonorSupportRow) {
+                    DonorSupportSegmentedRow(
+                        index = rowIndex++,
+                        count = groupCount,
+                        listWidthDp = listWidthDp,
+                        entryMode = donorEntryMode,
+                        onOpenVerificationSheet = onOpenDonorVerificationSheet,
+                    )
+                }
                 if (showUpdateEntry) {
                     CompactAppUpdateSegmentedRow(
-                        index = 0,
+                        index = rowIndex++,
                         count = groupCount,
                         listWidthDp = listWidthDp,
                         appUpdateUiState = appUpdateUiState,
@@ -553,7 +559,7 @@ fun ProfileAndStudioScreen(
                     )
                 }
                 ProfileSegmentedSettingRow(
-                    index = if (showUpdateEntry) 1 else 0,
+                    index = rowIndex,
                     count = groupCount,
                     icon = Icons.Outlined.Info,
                     title = stringResource(R.string.profile_about_section_title),

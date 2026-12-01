@@ -653,9 +653,8 @@
     <string name="donor_logout_confirm_body">退出后将释放当前设备名额并恢复默认横幅展示，之后可随时通过邮箱验证码重新激活。</string>
     <string name="donor_logout_confirm_action">确认退出</string>
     <string name="donor_invite_card_title">支持服务器运行</string>
-    <string name="donor_invite_card_subtitle">感谢各位读者的支持！赞助服务器后可通过邮箱验证码解锁去广告与专属等级徽章（最多支持 7 台设备）。</string>
+    <string name="donor_invite_card_subtitle">已赞助用户可通过邮箱验证解锁去广告与专属徽章</string>
     <string name="donor_invite_verify_button">验证赞助者邮箱</string>
-    <string name="donor_invite_sponsor_button">赞助服务器</string>
     <string name="donor_sheet_title">验证赞助者邮箱</string>
     <string name="donor_sheet_subtitle">输入您在 Buy Me a Coffee 赞助时使用的邮箱，接收 6 位一次性验证码。</string>
     <string name="donor_email_field_label">邮箱地址</string>

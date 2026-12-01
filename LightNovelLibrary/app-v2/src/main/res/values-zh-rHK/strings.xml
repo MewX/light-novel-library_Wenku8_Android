@@ -653,9 +653,8 @@
     <string name="donor_logout_confirm_body">退出後將釋放目前裝置名額並恢復預設橫幅顯示，之後可隨時透過電郵驗證碼重新啟用。</string>
     <string name="donor_logout_confirm_action">確認退出</string>
     <string name="donor_invite_card_title">支持伺服器運作</string>
-    <string name="donor_invite_card_subtitle">感謝各位讀者的支持！贊助伺服器後可透過電郵驗證碼解鎖無廣告閱讀與專屬等級徽章（最多支援 7 部裝置）。</string>
+    <string name="donor_invite_card_subtitle">已贊助用戶可透過電郵驗證解鎖無廣告與專屬徽章</string>
     <string name="donor_invite_verify_button">驗證贊助者電郵</string>
-    <string name="donor_invite_sponsor_button">贊助伺服器</string>
     <string name="donor_sheet_title">驗證贊助者電郵</string>
     <string name="donor_sheet_subtitle">輸入您在 Buy Me a Coffee 贊助時使用的電郵地址，接收 6 位一次性驗證碼。</string>
     <string name="donor_email_field_label">電郵地址</string>
