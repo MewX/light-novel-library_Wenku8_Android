@@ -215,7 +215,12 @@ class DonorTokenAndRankTest {
         assertFalse(rank10.useCompactCrownCounter)
 
         // 27 Servers -> 1 Crown
-        assertEquals(DonorBadgeRank(27, 1, 0, 0, 0), DonorBadgeRank.fromServerCount(27))
+        val rank27 = DonorBadgeRank.fromServerCount(27)
+        assertEquals(DonorBadgeRank(27, 1, 0, 0, 0), rank27)
+        assertEquals(DonorVisualTier.STAR, DonorBadgeRank.fromServerCount(1).highestTier)
+        assertEquals(DonorVisualTier.MOON, DonorBadgeRank.fromServerCount(3).highestTier)
+        assertEquals(DonorVisualTier.SUN, DonorBadgeRank.fromServerCount(9).highestTier)
+        assertEquals(DonorVisualTier.CROWN, rank27.highestTier)
 
         // 40 Servers -> 1 Crown + 1 Sun + 1 Moon + 1 Star
         val rank40 = DonorBadgeRank.fromServerCount(40)

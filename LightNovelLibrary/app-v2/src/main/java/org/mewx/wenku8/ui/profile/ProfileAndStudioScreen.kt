@@ -267,6 +267,14 @@ fun ProfileAndStudioScreen(
         serverNoticeAndUpdateRepository?.loadAndRefreshNotice(preferences.appLanguage)
     }
 
+    LaunchedEffect(donorEntitlementRepository) {
+        donorEntitlementRepository?.renewIfDue(
+            force = false,
+            minIntervalMs = DonorEntitlementRepository.PROFILE_ENTRY_REFRESH_INTERVAL_MS,
+            failureBackoffMs = DonorEntitlementRepository.PROFILE_ENTRY_FAILURE_BACKOFF_MS,
+        )
+    }
+
     val activeNotice = if (serverNoticeAndUpdateRepository != null) {
         val state by serverNoticeAndUpdateRepository.activeNotice.collectAsStateWithLifecycle()
         state

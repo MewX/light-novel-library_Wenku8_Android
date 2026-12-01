@@ -11,19 +11,21 @@ enum class DonorEmblemKind {
 }
 
 /**
+ * Visual theme tier determined by the supporter's highest unlocked emblem in the base-3 system.
+ */
+enum class DonorVisualTier {
+    STAR,
+    MOON,
+    SUN,
+    CROWN,
+}
+
+/**
  * Base-3 (`3-to-1`) emblem decomposition of a supporter's cumulative `serverCount`:
  * - `1` Server  = 1 Star
  * - `3` Servers = 1 Moon
  * - `9` Servers = 1 Sun
  * - `27` Servers = 1 Crown
- *
- * Examples:
- * - `1`  -> 1 Star
- * - `3`  -> 1 Moon
- * - `5`  -> 1 Moon, 2 Stars
- * - `10` -> 1 Sun, 1 Star
- * - `27` -> 1 Crown
- * - `40` -> 1 Crown, 1 Sun, 1 Moon, 1 Star
  */
 data class DonorBadgeRank(
     val serverCount: Int,
@@ -32,6 +34,15 @@ data class DonorBadgeRank(
     val moons: Int,
     val stars: Int,
 ) {
+    /** Highest unlocked emblem tier, driving the collector pass visual theme. */
+    val highestTier: DonorVisualTier
+        get() = when {
+            crowns > 0 -> DonorVisualTier.CROWN
+            suns > 0 -> DonorVisualTier.SUN
+            moons > 0 -> DonorVisualTier.MOON
+            else -> DonorVisualTier.STAR
+        }
+
     /** True when the crown count should collapse into a compact `×N` badge to keep rows bounded. */
     val useCompactCrownCounter: Boolean
         get() = crowns > MAX_INLINE_CROWNS

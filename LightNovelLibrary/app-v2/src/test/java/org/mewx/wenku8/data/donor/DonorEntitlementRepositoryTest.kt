@@ -191,9 +191,41 @@ class DonorEntitlementRepositoryTest {
         assertEquals(3, (coldRepo.state.value as DonorEntitlementState.Verified).serverCount)
         assertTrue(offlineTransport.capturedQueries.isEmpty())
 
-        // 3. Within 24h, silent renewIfDue(force = false) is throttled
+        // 3. Within 24h, silent renewIfDue(force = false) is throttled,
+        //    while Profile-entry 15m refresh window triggers cleanly after 2h
         nowMs += 2L * 60 * 60 * 1000
         assertEquals(RenewLeaseOutcome.SkippedNotDue, repo.renewIfDue(force = false))
+        transport.handler = { params ->
+            assertEquals("renew", params["do"])
+            val token = signToken(
+                serverPrivateKey = serverKp.private,
+                donorId = 34L,
+                maskedEmail = "m***@example.com",
+                serverCount = 6,
+                activeDevices = 2,
+                deviceFp = keyProvider.getDeviceFingerprintHex(),
+                iatMs = nowMs,
+                expMs = nowMs + ttlMs,
+            )
+            RelayPostResult.Success("""{"ok":true,"token":"$token","serverTimeMs":$nowMs}""".toByteArray())
+        }
+        val profileRefreshed = repo.renewIfDue(
+            force = false,
+            minIntervalMs = DonorEntitlementRepository.PROFILE_ENTRY_REFRESH_INTERVAL_MS,
+            failureBackoffMs = DonorEntitlementRepository.PROFILE_ENTRY_FAILURE_BACKOFF_MS,
+        )
+        assertTrue(profileRefreshed is RenewLeaseOutcome.Refreshed)
+        assertEquals(6, (repo.state.value as DonorEntitlementState.Verified).serverCount)
+
+        // Immediately re-entering Profile within 15m is throttled
+        assertEquals(
+            RenewLeaseOutcome.SkippedNotDue,
+            repo.renewIfDue(
+                force = false,
+                minIntervalMs = DonorEntitlementRepository.PROFILE_ENTRY_REFRESH_INTERVAL_MS,
+                failureBackoffMs = DonorEntitlementRepository.PROFILE_ENTRY_FAILURE_BACKOFF_MS,
+            ),
+        )
 
         // 4. After 24h, renew succeeds and updates serverCount from 3 -> 10
         nowMs += 24L * 60 * 60 * 1000

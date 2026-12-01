@@ -631,6 +631,7 @@
     <string name="press_twice_to_exit">"<b>退出請再戳一下返回鍵哦～</b> &lt;(=～￣▽￣)→)￣▽￣=)&gt;o "</string>
 
     <!-- Supporter Verification & Rank Emblems -->
+    <string name="donor_pass_brand_label">WENKU8 · SUPPORTER</string>
     <string name="donor_rank_special_desc">特別鳴謝徽章</string>
     <string name="donor_rank_unit_crown_format">%1$d 頂皇冠</string>
     <string name="donor_rank_unit_sun_format">%1$d 個太陽</string>
@@ -688,6 +689,7 @@
     <string name="donor_error_device_proof">裝置校驗失敗，請確認系統時間準確後重試</string>
 
     <!-- Neutral verification copy -->
+    <string name="donor_hidden_pass_brand_label">WENKU8 · VERIFIED</string>
     <string name="donor_hidden_sheet_title">測試電郵驗證</string>
     <string name="donor_hidden_sheet_subtitle">請輸入已登記的測試電郵地址以接收 6 位一次性驗證碼。</string>
     <string name="donor_hidden_verify_entry_button">電郵驗證</string>

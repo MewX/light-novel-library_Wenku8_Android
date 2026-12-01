@@ -265,10 +265,16 @@ class DonorEntitlementRepository(
     }
 
     /**
-     * Silently renews the active lease at most once per 24 hours (with 1-hour backoff on transient
-     * failures), or immediately when `force = true` (user-triggered refresh).
+     * Silently renews the active lease when due (default: 24h background throttle with 1h failure
+     * backoff; Profile-screen entry may pass a shorter [minIntervalMs] such as 15 minutes so newly
+     * added contributions appear automatically when returning to the Profile tab), or immediately
+     * when `force = true`.
      */
-    suspend fun renewIfDue(force: Boolean = false): RenewLeaseOutcome = withContext(ioDispatcher) {
+    suspend fun renewIfDue(
+        force: Boolean = false,
+        minIntervalMs: Long = RENEWAL_INTERVAL_MS,
+        failureBackoffMs: Long = RENEWAL_FAILURE_BACKOFF_MS,
+    ): RenewLeaseOutcome = withContext(ioDispatcher) {
         renewMutex.withLock {
             if (!transport.isEndpointConfigured) return@withLock RenewLeaseOutcome.UnavailableStub
             val stored = store.load() ?: run {
@@ -282,8 +288,8 @@ class DonorEntitlementRepository(
             if (!force) {
                 val sinceSuccess = nowMs - stored.lastRenewalSuccessMs
                 val sinceAttempt = nowMs - stored.lastRenewalAttemptMs
-                if (sinceSuccess in 0 until RENEWAL_INTERVAL_MS ||
-                    sinceAttempt in 0 until RENEWAL_FAILURE_BACKOFF_MS
+                if (sinceSuccess in 0 until minIntervalMs ||
+                    sinceAttempt in 0 until failureBackoffMs
                 ) {
                     return@withLock RenewLeaseOutcome.SkippedNotDue
                 }
@@ -463,6 +469,8 @@ class DonorEntitlementRepository(
         const val DEFAULT_OTP_COOLDOWN_SEC: Int = 60
         const val RENEWAL_INTERVAL_MS: Long = 24L * 60L * 60L * 1000L
         const val RENEWAL_FAILURE_BACKOFF_MS: Long = 60L * 60L * 1000L
+        const val PROFILE_ENTRY_REFRESH_INTERVAL_MS: Long = 15L * 60L * 1000L
+        const val PROFILE_ENTRY_FAILURE_BACKOFF_MS: Long = 15L * 60L * 1000L
 
         private val BASIC_EMAIL_REGEX = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$")
         private val OTP_SIX_DIGITS_REGEX = Regex("^\\d{6}$")

@@ -70,6 +70,7 @@ class DonorComponentsAndEntryTest {
         }
 
         composeRule.onNodeWithTag(DonorProfileTestTags.HONOR_CARD).assertIsDisplayed()
+        composeRule.onNodeWithTag(DonorProfileTestTags.PASS_SERIAL_TEXT).assertTextContains("NO. 0034")
         composeRule.onNodeWithTag(DonorProfileTestTags.SERVER_COUNT_TEXT).assertTextContains("10", substring = true)
         composeRule.onNodeWithContentDescription("1 个太阳 1 颗星星").assertIsDisplayed()
         composeRule.onNodeWithTag(DonorProfileTestTags.HIDE_ADS_SWITCH).assertIsOn()
@@ -98,6 +99,44 @@ class DonorComponentsAndEntryTest {
         }
         composeRule.onNodeWithText("×6").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("6 顶皇冠 1 个月亮").assertIsDisplayed()
+    }
+
+    @Test
+    fun `DonorHonorCard renders all four tier palettes and E-Ink bookplate mode cleanly`() {
+        var serverCount by mutableStateOf(1)
+        var eink by mutableStateOf(false)
+
+        composeRule.setContent {
+            Wenku8ExpressiveTheme(
+                themeMode = if (eink) Wenku8ThemeMode.E_INK else Wenku8ThemeMode.CLASSIC_BLUE,
+                einkModeOverride = eink,
+            ) {
+                DonorHonorCard(
+                    state = sampleVerified(serverCount = serverCount),
+                    hideAdsEnabled = true,
+                    entryMode = DonorEntryMode.VISIBLE,
+                    onHideAdsChanged = {},
+                    onRefreshLease = { RenewLeaseOutcome.SkippedNotDue },
+                    onLogoutConfirmed = {},
+                )
+            }
+        }
+
+        // Star (1) -> Moon (3) -> Sun (9) -> Crown (27) -> E-Ink Bookplate (40)
+        composeRule.onNodeWithContentDescription("1 颗星星").assertIsDisplayed()
+        serverCount = 3
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("1 个月亮").assertIsDisplayed()
+        serverCount = 9
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("1 个太阳").assertIsDisplayed()
+        serverCount = 27
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("1 顶皇冠").assertIsDisplayed()
+        eink = true
+        serverCount = 40
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("1 顶皇冠 1 个太阳 1 个月亮 1 颗星星").assertIsDisplayed()
     }
 
     @Test

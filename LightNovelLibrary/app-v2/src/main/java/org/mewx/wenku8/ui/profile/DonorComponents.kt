@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Email
@@ -36,12 +37,12 @@ import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material.icons.outlined.VolunteerActivism
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -49,6 +50,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -71,6 +73,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -83,6 +86,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.mewx.wenku8.BuildConfig
@@ -92,12 +96,14 @@ import org.mewx.wenku8.data.donor.DonorEmblemKind
 import org.mewx.wenku8.data.donor.DonorEntitlementState
 import org.mewx.wenku8.data.donor.DonorEntryMode
 import org.mewx.wenku8.data.donor.DonorNoticeEvent
+import org.mewx.wenku8.data.donor.DonorVisualTier
 import org.mewx.wenku8.data.donor.RenewLeaseOutcome
 import org.mewx.wenku8.data.donor.RequestOtpOutcome
 import org.mewx.wenku8.data.donor.VerifyOtpOutcome
 import org.mewx.wenku8.ui.components.TooltipIconButton
 import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -105,9 +111,10 @@ import kotlin.math.sin
 internal const val DONOR_SUPPORT_EMAIL_ADDRESS = "admin@wenku8.app"
 internal const val DONOR_SPONSOR_PAGE_URL = "https://buymeacoffee.com/mewx"
 
-/** Semantic UI test tags for supporter verification, honor card, and rank emblem components. */
+/** Semantic UI test tags for supporter verification, collector pass, and rank emblem components. */
 object DonorProfileTestTags {
     const val HONOR_CARD = "donor_honor_card"
+    const val PASS_SERIAL_TEXT = "donor_pass_serial_text"
     const val RANK_EMBLEM_ROW = "donor_rank_emblem_row"
     const val SERVER_COUNT_TEXT = "donor_server_count_text"
     const val HIDE_ADS_SWITCH = "donor_hide_ads_switch"
@@ -135,8 +142,80 @@ object DonorProfileTestTags {
 }
 
 /**
+ * Tier-adaptive collector-pass visual palette keyed by the supporter's highest unlocked emblem.
+ */
+internal data class DonorPassPalette(
+    val gradientStops: List<Color>,
+    val borderStops: List<Color>,
+    val accentGold: Color,
+    val badgeTrayBg: Color,
+    val badgeTrayBorder: Color,
+    val dockBg: Color,
+    val dockBorder: Color,
+    val watermarkColor: Color,
+    val orbitLineColor: Color,
+    val avatarHaloStops: List<Color>,
+)
+
+internal fun donorPassPaletteFor(tier: DonorVisualTier): DonorPassPalette = when (tier) {
+    DonorVisualTier.STAR -> DonorPassPalette(
+        gradientStops = listOf(Color(0xFF0E2448), Color(0xFF1B3B6F), Color(0xFF112A52)),
+        borderStops = listOf(Color(0x99FBBF24), Color(0x8893C5FD), Color(0x99FBBF24)),
+        accentGold = Color(0xFFFDE68A),
+        badgeTrayBg = Color(0x2EFFFFFF),
+        badgeTrayBorder = Color(0x4DFDE68A),
+        dockBg = Color(0x36081226),
+        dockBorder = Color(0x2EFFFFFF),
+        watermarkColor = Color(0x18FDE68A),
+        orbitLineColor = Color(0x2493C5FD),
+        avatarHaloStops = listOf(Color(0xFF60A5FA), Color(0xFFFBBF24), Color(0xFF38BDF8), Color(0xFF60A5FA)),
+    )
+    DonorVisualTier.MOON -> DonorPassPalette(
+        gradientStops = listOf(Color(0xFF1F1246), Color(0xFF3A1E7A), Color(0xFF1A1440)),
+        borderStops = listOf(Color(0xAAFCD34D), Color(0x99C4B5FD), Color(0xAAFCD34D)),
+        accentGold = Color(0xFFFEF08A),
+        badgeTrayBg = Color(0x2EFFFFFF),
+        badgeTrayBorder = Color(0x55FCD34D),
+        dockBg = Color(0x3D11092B),
+        dockBorder = Color(0x2EFFFFFF),
+        watermarkColor = Color(0x1AFCD34D),
+        orbitLineColor = Color(0x26C4B5FD),
+        avatarHaloStops = listOf(Color(0xFFC084FC), Color(0xFFFCD34D), Color(0xFF818CF8), Color(0xFFC084FC)),
+    )
+    DonorVisualTier.SUN -> DonorPassPalette(
+        gradientStops = listOf(Color(0xFF5A1D0C), Color(0xFF9A3412), Color(0xFF451905)),
+        borderStops = listOf(Color(0xCCFDE68A), Color(0xBBFB923C), Color(0xCCFBBF24)),
+        accentGold = Color(0xFFFDE68A),
+        badgeTrayBg = Color(0x2EFFFFFF),
+        badgeTrayBorder = Color(0x66FBBF24),
+        dockBg = Color(0x42240A02),
+        dockBorder = Color(0x33FDE68A),
+        watermarkColor = Color(0x1CFDE68A),
+        orbitLineColor = Color(0x2AFDBA74),
+        avatarHaloStops = listOf(Color(0xFFFB923C), Color(0xFFFDE047), Color(0xFFF97316), Color(0xFFFB923C)),
+    )
+    DonorVisualTier.CROWN -> DonorPassPalette(
+        gradientStops = listOf(Color(0xFF111115), Color(0xFF282012), Color(0xFF14110B)),
+        borderStops = listOf(Color(0xFFFDE68A), Color(0xFFD97706), Color(0xFFFBBF24), Color(0xFFFDE68A)),
+        accentGold = Color(0xFFFDE68A),
+        badgeTrayBg = Color(0x29FBBF24),
+        badgeTrayBorder = Color(0x88FDE68A),
+        dockBg = Color(0x55090806),
+        dockBorder = Color(0x40FBBF24),
+        watermarkColor = Color(0x1CFBBF24),
+        orbitLineColor = Color(0x2AFDE68A),
+        avatarHaloStops = listOf(Color(0xFFFDE68A), Color(0xFFD97706), Color(0xFFE11D48), Color(0xFFFDE68A)),
+    )
+}
+
+internal fun formatDonorSerialNumber(donorId: Long): String {
+    val safeId = donorId.coerceAtLeast(1L)
+    return String.format(Locale.US, "NO. %04d", safeId)
+}
+
+/**
  * Renders the base-3 star -> moon -> sun -> crown progression using crisp custom vector Canvas
- * emblems (warm gold/amber in standard themes, razor-sharp pure black in E-Ink mode).
+ * emblems (warm luminous gold/amber in standard themes, razor-sharp pure black in E-Ink mode).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -145,10 +224,11 @@ fun DonorRankEmblemRow(
     modifier: Modifier = Modifier,
     iconSize: Dp = 20.dp,
     spacing: Dp = 4.dp,
+    onDarkPassSurface: Boolean = false,
 ) {
     val rank = remember(serverCount) { DonorBadgeRank.fromServerCount(serverCount) }
     val isEink = LocalEinkMode.current
-    val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val isDarkSurface = onDarkPassSurface || MaterialTheme.colorScheme.surface.luminance() < 0.5f
 
     val accessibilityLabel = buildRankAccessibilityDescription(rank)
 
@@ -186,14 +266,18 @@ fun DonorRankEmblemRow(
                     isEink = isEink,
                     isDarkSurface = isDarkSurface,
                 )
-                Spacer(modifier = Modifier.width(2.dp))
+                Spacer(modifier = Modifier.width(3.dp))
                 Text(
                     text = "×${rank.crowns}",
-                    style = MaterialTheme.typography.labelMedium.copy(
+                    style = MaterialTheme.typography.labelLarge.copy(
                         fontFeatureSettings = "tnum",
                     ),
                     fontWeight = FontWeight.Bold,
-                    color = if (isEink) Color.Black else MaterialTheme.colorScheme.onSurface,
+                    color = when {
+                        isEink -> Color.Black
+                        onDarkPassSurface -> Color(0xFFFDE68A)
+                        else -> MaterialTheme.colorScheme.onSurface
+                    },
                 )
             }
             rank.toNonCrownEmblems().forEach { kind ->
@@ -230,7 +314,8 @@ private fun buildRankAccessibilityDescription(rank: DonorBadgeRank): String {
 }
 
 /**
- * Compact emblem pill rendered beside the Wenku8 account rank inside [AccountProfileCard].
+ * Compact emblem pill rendered beside the Wenku8 account rank inside [AccountProfileCard],
+ * harmonized with the supporter's collector-pass tier palette.
  */
 @Composable
 internal fun DonorCompactEmblemPill(
@@ -238,22 +323,35 @@ internal fun DonorCompactEmblemPill(
     modifier: Modifier = Modifier,
 ) {
     val isEink = LocalEinkMode.current
-    Surface(
-        color = if (isEink) Color.White else MaterialTheme.colorScheme.tertiaryContainer,
-        contentColor = if (isEink) Color.Black else MaterialTheme.colorScheme.onTertiaryContainer,
-        shape = MaterialTheme.shapes.small,
+    val rank = remember(serverCount) { DonorBadgeRank.fromServerCount(serverCount) }
+    val palette = remember(rank.highestTier) { donorPassPaletteFor(rank.highestTier) }
+    val pillShape = RoundedCornerShape(999.dp)
+
+    val containerModifier = if (isEink) {
+        Modifier
+            .background(Color.White, pillShape)
+            .border(1.dp, Color.Black, pillShape)
+    } else {
+        Modifier
+            .background(Brush.horizontalGradient(palette.gradientStops), pillShape)
+            .border(1.dp, Brush.horizontalGradient(palette.borderStops), pillShape)
+    }
+
+    Box(
         modifier = modifier
-            .testTag(DonorProfileTestTags.ACCOUNT_COMPACT_BADGE)
-            .einkHairlineBorder(MaterialTheme.shapes.small),
+            .clip(pillShape)
+            .then(containerModifier)
+            .testTag(DonorProfileTestTags.ACCOUNT_COMPACT_BADGE),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
         ) {
             DonorRankEmblemRow(
                 serverCount = serverCount,
                 iconSize = 14.dp,
                 spacing = 2.dp,
+                onDarkPassSurface = !isEink,
             )
         }
     }
@@ -268,22 +366,22 @@ private fun DonorEmblemIcon(
 ) {
     val starFill = when {
         isEink -> Color.Black
-        isDarkSurface -> Color(0xFFFBBF24)
+        isDarkSurface -> Color(0xFFFCD34D)
         else -> Color(0xFFF59E0B)
     }
     val starStroke = when {
         isEink -> Color.Black
-        isDarkSurface -> Color(0xFFFDE68A)
+        isDarkSurface -> Color(0xFFFEF3C7)
         else -> Color(0xFFB45309)
     }
     val moonFill = when {
         isEink -> Color.Black
-        isDarkSurface -> Color(0xFFFCD34D)
+        isDarkSurface -> Color(0xFFFEF08A)
         else -> Color(0xFFEAB308)
     }
     val moonStroke = when {
         isEink -> Color.Black
-        isDarkSurface -> Color(0xFFFEF08A)
+        isDarkSurface -> Color(0xFFFFFBEB)
         else -> Color(0xFFA16207)
     }
     val sunCore = when {
@@ -293,7 +391,7 @@ private fun DonorEmblemIcon(
     }
     val sunRay = when {
         isEink -> Color.Black
-        isDarkSurface -> Color(0xFFFBBF24)
+        isDarkSurface -> Color(0xFFFDE047)
         else -> Color(0xFFF59E0B)
     }
     val crownFill = when {
@@ -303,7 +401,7 @@ private fun DonorEmblemIcon(
     }
     val crownGem = when {
         isEink -> Color.White
-        else -> Color(0xFFE11D48)
+        else -> Color(0xFFFB7185)
     }
 
     Canvas(modifier = Modifier.size(size)) {
@@ -421,6 +519,141 @@ private fun DrawScope.drawRoyalCrown(fill: Color, accent: Color, isEink: Boolean
 }
 
 /**
+ * Draws subtle celestial orbital arcs, sparkle accents, and a large geometric watermark emblem
+ * across the top-right corner of the collector pass (zero animation, crisp in screenshots).
+ */
+private fun DrawScope.drawCollectorPassBackdrop(
+    tier: DonorVisualTier,
+    palette: DonorPassPalette,
+) {
+    val w = size.width
+    val h = size.height
+
+    // Subtle diagonal metallic sheen band
+    drawRect(
+        brush = Brush.linearGradient(
+            colors = listOf(
+                Color.Transparent,
+                Color(0x14FFFFFF),
+                Color.Transparent,
+            ),
+            start = Offset(w * 0.15f, 0f),
+            end = Offset(w * 0.78f, h * 0.85f),
+        ),
+    )
+
+    // Delicate orbital rings anchored near top-right corner
+    val anchor = Offset(w * 0.86f, h * 0.22f)
+    drawCircle(
+        color = palette.orbitLineColor,
+        radius = w * 0.26f,
+        center = anchor,
+        style = Stroke(width = 1.dp.toPx()),
+    )
+    drawCircle(
+        color = palette.orbitLineColor.copy(alpha = palette.orbitLineColor.alpha * 0.65f),
+        radius = w * 0.40f,
+        center = anchor,
+        style = Stroke(width = 0.8.dp.toPx()),
+    )
+
+    // Crisp 4-point sparkle accents
+    val sparkles = listOf(
+        Triple(w * 0.66f, h * 0.15f, 4.dp.toPx()),
+        Triple(w * 0.92f, h * 0.44f, 3.dp.toPx()),
+        Triple(w * 0.74f, h * 0.36f, 2.2.dp.toPx()),
+    )
+    for ((sx, sy, sr) in sparkles) {
+        drawLine(
+            color = palette.accentGold.copy(alpha = 0.36f),
+            start = Offset(sx - sr, sy),
+            end = Offset(sx + sr, sy),
+            strokeWidth = 1.1.dp.toPx(),
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = palette.accentGold.copy(alpha = 0.36f),
+            start = Offset(sx, sy - sr),
+            end = Offset(sx, sy + sr),
+            strokeWidth = 1.1.dp.toPx(),
+            cap = StrokeCap.Round,
+        )
+    }
+
+    // Large low-alpha signature emblem watermark in top-right corner
+    val wmSize = (w * 0.30f).coerceIn(84.dp.toPx(), 132.dp.toPx())
+    val wmLeft = w - wmSize * 0.88f
+    val wmTop = -wmSize * 0.08f
+    withTransform({
+        translate(left = wmLeft, top = wmTop)
+        rotate(degrees = 12f, pivot = Offset(wmSize / 2f, wmSize / 2f))
+    }) {
+        val wmColor = palette.watermarkColor
+        val wmOutline = palette.watermarkColor.copy(alpha = (palette.watermarkColor.alpha * 1.4f).coerceAtMost(0.35f))
+        val cx = wmSize / 2f
+        val cy = wmSize / 2f
+        when (tier) {
+            DonorVisualTier.STAR -> {
+                val outerR = wmSize * 0.44f
+                val innerR = outerR * 0.42f
+                val path = Path()
+                for (i in 0 until 10) {
+                    val angle = (-90.0 + i * 36.0) * PI / 180.0
+                    val r = if (i % 2 == 0) outerR else innerR
+                    val x = cx + (r * cos(angle)).toFloat()
+                    val y = cy + (r * sin(angle)).toFloat()
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                path.close()
+                drawPath(path, color = wmColor)
+                drawPath(path, color = wmOutline, style = Stroke(width = 1.5.dp.toPx()))
+            }
+            DonorVisualTier.MOON -> {
+                val path = Path().apply {
+                    moveTo(wmSize * 0.68f, wmSize * 0.14f)
+                    cubicTo(wmSize * 0.30f, wmSize * 0.12f, wmSize * 0.10f, wmSize * 0.44f, wmSize * 0.24f, wmSize * 0.72f)
+                    cubicTo(wmSize * 0.36f, wmSize * 0.94f, wmSize * 0.68f, wmSize * 0.94f, wmSize * 0.84f, wmSize * 0.72f)
+                    cubicTo(wmSize * 0.62f, wmSize * 0.76f, wmSize * 0.44f, wmSize * 0.60f, wmSize * 0.46f, wmSize * 0.38f)
+                    cubicTo(wmSize * 0.48f, wmSize * 0.25f, wmSize * 0.56f, wmSize * 0.18f, wmSize * 0.68f, wmSize * 0.14f)
+                    close()
+                }
+                drawPath(path, color = wmColor)
+                drawPath(path, color = wmOutline, style = Stroke(width = 1.5.dp.toPx()))
+            }
+            DonorVisualTier.SUN -> {
+                val innerR = wmSize * 0.30f
+                val outerR = wmSize * 0.46f
+                for (i in 0 until 12) {
+                    val angle = (i * 30.0) * PI / 180.0
+                    drawLine(
+                        color = wmOutline,
+                        start = Offset(cx + (innerR * cos(angle)).toFloat(), cy + (innerR * sin(angle)).toFloat()),
+                        end = Offset(cx + (outerR * cos(angle)).toFloat(), cy + (outerR * sin(angle)).toFloat()),
+                        strokeWidth = 2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                }
+                drawCircle(color = wmColor, radius = wmSize * 0.24f, center = Offset(cx, cy))
+            }
+            DonorVisualTier.CROWN -> {
+                val path = Path().apply {
+                    moveTo(wmSize * 0.12f, wmSize * 0.78f)
+                    lineTo(wmSize * 0.08f, wmSize * 0.30f)
+                    lineTo(wmSize * 0.33f, wmSize * 0.52f)
+                    lineTo(wmSize * 0.50f, wmSize * 0.18f)
+                    lineTo(wmSize * 0.67f, wmSize * 0.52f)
+                    lineTo(wmSize * 0.92f, wmSize * 0.30f)
+                    lineTo(wmSize * 0.88f, wmSize * 0.78f)
+                    close()
+                }
+                drawPath(path, color = wmColor)
+                drawPath(path, color = wmOutline, style = Stroke(width = 1.5.dp.toPx()))
+            }
+        }
+    }
+}
+
+/**
  * Dismissible notice banner surfaced when a background renewal reports device eviction or
  * entitlement revocation.
  */
@@ -474,9 +707,14 @@ fun DonorStatusNoticeBanner(
 }
 
 /**
- * Verified supporter card displayed in the Upper Hub of `Tab 4 · 我的` (independent of Wenku8
- * login). Showcases the base-3 star/moon/sun/crown badge progression, cumulative Server count,
- * user-controlled ad-hiding switch, refresh action, and device sign-out.
+ * Signature collector-pass card displayed at the top of `Tab 4 · 我的` for verified installations
+ * (independent of Wenku8 account login).
+ *
+ * Adapts its metallic palette and background constellation artwork to the supporter's highest
+ * unlocked base-3 emblem (`Star` -> `Moon` -> `Sun` -> `Crown`), displays their unique pass serial
+ * (`NO. 0034`), cumulative `Server` count, vector emblem showcase tray, and a neat frosted control
+ * dock for the ad-hiding switch, manual refresh, and sign-out. In E-Ink mode it renders as a crisp
+ * double-bordered Ex Libris bookplate with zero gradients or animations.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -495,90 +733,170 @@ fun DonorHonorCard(
     var refreshFeedbackResId by rememberSaveable { mutableStateOf<Int?>(null) }
     var showLogoutConfirmDialog by rememberSaveable { mutableStateOf(false) }
 
-    val cardShape = MaterialTheme.shapes.large
-    val cardBackgroundModifier = if (isEink) {
+    val rank = remember(state.serverCount) { DonorBadgeRank.fromServerCount(state.serverCount) }
+    val palette = remember(rank.highestTier) { donorPassPaletteFor(rank.highestTier) }
+    val passSerial = remember(state.donorId) { formatDonorSerialNumber(state.donorId) }
+
+    val cardShape = RoundedCornerShape(22.dp)
+    val innerBookplateShape = RoundedCornerShape(18.dp)
+
+    val outerModifier = if (isEink) {
         Modifier
             .background(Color.White, cardShape)
-            .einkHairlineBorder(cardShape)
+            .border(1.5.dp, Color.Black, cardShape)
     } else {
         Modifier
             .background(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.62f),
-                    ),
-                ),
+                brush = Brush.linearGradient(colors = palette.gradientStops),
                 shape = cardShape,
             )
             .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                width = 1.5.dp,
+                brush = Brush.linearGradient(colors = palette.borderStops),
                 shape = cardShape,
             )
     }
 
-    val primaryTextColor = if (isEink) Color.Black else MaterialTheme.colorScheme.onPrimaryContainer
-    val secondaryTextColor = if (isEink) {
-        Color.Black
-    } else {
-        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.80f)
-    }
+    val primaryTextColor = if (isEink) Color.Black else Color.White
+    val secondaryTextColor = if (isEink) Color.Black else Color(0xD6F1F5F9)
+    val accentTextColor = if (isEink) Color.Black else palette.accentGold
 
-    Surface(
-        color = Color.Transparent,
-        shape = cardShape,
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .clip(cardShape)
-            .then(cardBackgroundModifier)
+            .then(outerModifier)
             .testTag(DonorProfileTestTags.HONOR_CARD),
     ) {
-        Column(modifier = Modifier.padding(18.dp)) {
+        if (!isEink) {
+            Canvas(modifier = Modifier.matchParentSize()) {
+                drawCollectorPassBackdrop(tier = rank.highestTier, palette = palette)
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (isEink) {
+                        Modifier
+                            .padding(5.dp)
+                            .border(0.75.dp, Color.Black, innerBookplateShape)
+                            .padding(14.dp)
+                    } else {
+                        Modifier.padding(18.dp)
+                    },
+                ),
+        ) {
+            // 1. Collector Pass Header Strip: Brand Seal + Unique Supporter Serial
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Verified,
-                    contentDescription = null,
-                    tint = if (isEink) Color.Black else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp),
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    val headlineText = if (entryMode.isNeutralCopyOnly) {
-                        if (state.serverCount > 0) {
-                            stringResource(R.string.donor_hidden_verified_servers_format, state.serverCount)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (isEink) Color.Black else palette.badgeTrayBg)
+                        .border(
+                            width = 0.8.dp,
+                            color = if (isEink) Color.Black else palette.badgeTrayBorder,
+                            shape = RoundedCornerShape(999.dp),
+                        )
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Icon(
+                        imageVector = if (entryMode.isNeutralCopyOnly) {
+                            Icons.Outlined.Verified
                         } else {
-                            stringResource(R.string.donor_hidden_verified_title)
-                        }
-                    } else {
-                        if (state.serverCount > 0) {
-                            stringResource(R.string.donor_honor_servers_format, state.serverCount)
-                        } else {
-                            stringResource(R.string.donor_honor_special_title)
-                        }
-                    }
+                            Icons.Outlined.AutoAwesome
+                        },
+                        contentDescription = null,
+                        tint = if (isEink) Color.White else palette.accentGold,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = headlineText,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontFeatureSettings = "tnum",
+                        text = stringResource(
+                            if (entryMode.isNeutralCopyOnly) {
+                                R.string.donor_hidden_pass_brand_label
+                            } else {
+                                R.string.donor_pass_brand_label
+                            },
+                        ),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            letterSpacing = 0.8.sp,
                         ),
                         fontWeight = FontWeight.Bold,
-                        color = primaryTextColor,
-                        modifier = Modifier.testTag(DonorProfileTestTags.SERVER_COUNT_TEXT),
+                        color = if (isEink) Color.White else palette.accentGold,
+                        maxLines = 1,
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    DonorRankEmblemRow(
-                        serverCount = state.serverCount,
-                        iconSize = 20.dp,
-                        spacing = 4.dp,
-                    )
+                }
+
+                Text(
+                    text = passSerial,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFeatureSettings = "tnum",
+                        letterSpacing = 1.1.sp,
+                    ),
+                    fontWeight = FontWeight.SemiBold,
+                    color = accentTextColor,
+                    modifier = Modifier.testTag(DonorProfileTestTags.PASS_SERIAL_TEXT),
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // 2. Hero Server Count + Luminous QQ Vector Emblem Showcase Tray
+            val headlineText = if (entryMode.isNeutralCopyOnly) {
+                if (state.serverCount > 0) {
+                    stringResource(R.string.donor_hidden_verified_servers_format, state.serverCount)
+                } else {
+                    stringResource(R.string.donor_hidden_verified_title)
+                }
+            } else {
+                if (state.serverCount > 0) {
+                    stringResource(R.string.donor_honor_servers_format, state.serverCount)
+                } else {
+                    stringResource(R.string.donor_honor_special_title)
                 }
             }
 
+            Text(
+                text = headlineText,
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontFeatureSettings = "tnum",
+                ),
+                fontWeight = FontWeight.ExtraBold,
+                color = primaryTextColor,
+                modifier = Modifier.testTag(DonorProfileTestTags.SERVER_COUNT_TEXT),
+            )
+
             Spacer(modifier = Modifier.height(10.dp))
+
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (isEink) Color.White else palette.badgeTrayBg)
+                    .border(
+                        width = 1.dp,
+                        color = if (isEink) Color.Black else palette.badgeTrayBorder,
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                DonorRankEmblemRow(
+                    serverCount = state.serverCount,
+                    iconSize = 25.dp,
+                    spacing = 6.dp,
+                    onDarkPassSurface = !isEink,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // 3. Verified Identity & Device Quota Line
             Text(
                 text = stringResource(
                     R.string.donor_honor_meta_format,
@@ -594,15 +912,22 @@ fun DonorHonorCard(
                 overflow = TextOverflow.Ellipsis,
             )
 
-            Spacer(modifier = Modifier.height(12.dp))
-            HorizontalDivider(
-                color = if (isEink) Color.Black else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-            )
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
+            // 4. Frosted Control Dock (User-Controlled Ad Switch)
+            val dockShape = RoundedCornerShape(14.dp)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(dockShape)
+                    .background(if (isEink) Color.White else palette.dockBg)
+                    .border(
+                        width = 1.dp,
+                        color = if (isEink) Color.Black else palette.dockBorder,
+                        shape = dockShape,
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -637,6 +962,18 @@ fun DonorHonorCard(
                 Switch(
                     checked = hideAdsEnabled,
                     onCheckedChange = onHideAdsChanged,
+                    colors = if (isEink) {
+                        SwitchDefaults.colors()
+                    } else {
+                        SwitchDefaults.colors(
+                            checkedThumbColor = Color(0xFF1F1600),
+                            checkedTrackColor = palette.accentGold,
+                            checkedBorderColor = palette.accentGold,
+                            uncheckedThumbColor = Color(0xFFE2E8F0),
+                            uncheckedTrackColor = Color(0x44FFFFFF),
+                            uncheckedBorderColor = Color(0x66FFFFFF),
+                        )
+                    },
                     modifier = Modifier.testTag(DonorProfileTestTags.HIDE_ADS_SWITCH),
                 )
             }
@@ -650,7 +987,7 @@ fun DonorHonorCard(
                     Icon(
                         imageVector = Icons.Outlined.CheckCircle,
                         contentDescription = null,
-                        tint = primaryTextColor,
+                        tint = accentTextColor,
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
@@ -663,12 +1000,25 @@ fun DonorHonorCard(
             }
 
             Spacer(modifier = Modifier.height(12.dp))
+
+            // 5. Compact Footer Actions
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 FilledTonalButton(
                     enabled = !isRefreshing,
+                    colors = if (isEink) {
+                        ButtonDefaults.filledTonalButtonColors(
+                            containerColor = Color.Black,
+                            contentColor = Color.White,
+                        )
+                    } else {
+                        ButtonDefaults.filledTonalButtonColors(
+                            containerColor = palette.badgeTrayBg,
+                            contentColor = Color.White,
+                        )
+                    },
                     onClick = {
                         scope.launch {
                             isRefreshing = true
@@ -711,6 +1061,9 @@ fun DonorHonorCard(
 
                 TextButton(
                     enabled = !isRefreshing,
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = secondaryTextColor,
+                    ),
                     onClick = { showLogoutConfirmDialog = true },
                     modifier = Modifier.testTag(DonorProfileTestTags.LOGOUT_BUTTON),
                 ) {

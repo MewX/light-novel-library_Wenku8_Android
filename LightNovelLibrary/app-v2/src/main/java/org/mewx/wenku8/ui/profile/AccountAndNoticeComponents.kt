@@ -483,12 +483,14 @@ fun AccountProfileCard(
 
                 is AccountSessionState.SignedIn -> {
                     val profile = sessionState.profile
-                    val hasDonorAccent = donorBadgeServerCount != null
+                    val donorTier = donorBadgeServerCount?.let {
+                        org.mewx.wenku8.data.donor.DonorBadgeRank.fromServerCount(it).highestTier
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         AccountAvatarCircle(
                             avatarFile = sessionState.cachedAvatarFile,
                             cacheBusterMs = sessionState.avatarCacheBusterMs,
-                            hasAccentRing = hasDonorAccent,
+                            accentTier = donorTier,
                         )
                         Spacer(modifier = Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -740,31 +742,27 @@ fun AccountProfileCard(
 private fun AccountAvatarCircle(
     avatarFile: File?,
     cacheBusterMs: Long,
-    hasAccentRing: Boolean = false,
+    accentTier: org.mewx.wenku8.data.donor.DonorVisualTier? = null,
 ) {
     val context = LocalContext.current
     val isEink = LocalEinkMode.current
     val validFile = avatarFile?.takeIf { it.isFile && it.length() > 0L }
 
     val ringModifier = when {
-        !hasAccentRing -> Modifier
+        accentTier == null -> Modifier
         isEink -> Modifier
             .border(width = 2.dp, color = Color.Black, shape = CircleShape)
             .padding(3.dp)
-        else -> Modifier
-            .border(
-                width = 2.5.dp,
-                brush = Brush.sweepGradient(
-                    colors = listOf(
-                        Color(0xFFF59E0B),
-                        Color(0xFFEA580C),
-                        MaterialTheme.colorScheme.primary,
-                        Color(0xFFF59E0B),
-                    ),
-                ),
-                shape = CircleShape,
-            )
-            .padding(3.dp)
+        else -> {
+            val haloStops = donorPassPaletteFor(accentTier).avatarHaloStops
+            Modifier
+                .border(
+                    width = 2.5.dp,
+                    brush = Brush.sweepGradient(colors = haloStops),
+                    shape = CircleShape,
+                )
+                .padding(3.dp)
+        }
     }
 
     Box(
