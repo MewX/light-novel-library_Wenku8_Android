@@ -46,6 +46,7 @@ class Wenku8V2Application : Application(), SingletonImageLoader.Factory {
         appContainer.triggerTelemetryStateSync()
         appContainer.triggerAutomaticInternalMigrationIfNeeded()
         appContainer.triggerStartupAccountAndNoticeSync()
+        appContainer.triggerStartupDonorLeaseRenewal()
         appContainer.triggerConsentGatedAdWarmUp()
     }
 

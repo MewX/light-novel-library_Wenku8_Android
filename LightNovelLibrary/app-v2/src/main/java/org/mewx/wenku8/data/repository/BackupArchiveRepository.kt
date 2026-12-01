@@ -102,6 +102,8 @@ class BackupArchiveRepository(
             "avatar.jpg",
             "notice_dismissed.sha256",
             "network_routing_local.preferences_pb",
+            org.mewx.wenku8.data.donor.DonorEntitlementStore.ENTITLEMENT_FILE_NAME,
+            org.mewx.wenku8.data.donor.AndroidDonorDeviceKeyManager.FALLBACK_KEY_FILE_NAME,
         )
 
         fun suggestedFileName(mode: BackupArchiveMode, nowMs: Long = System.currentTimeMillis()): String {

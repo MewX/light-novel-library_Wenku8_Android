@@ -11,16 +11,24 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import okhttp3.Call
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
+import org.mewx.wenku8.data.donor.AndroidDonorDeviceKeyManager
+import org.mewx.wenku8.data.donor.DonorEntitlementRepository
+import org.mewx.wenku8.data.donor.DonorEntitlementState
+import org.mewx.wenku8.data.donor.DonorEntitlementStore
+import org.mewx.wenku8.data.donor.DonorTokenVerifier
 import org.mewx.wenku8.data.local.db.Wenku8Database
 import org.mewx.wenku8.data.local.preferences.UserPreferencesRepository
 import org.mewx.wenku8.data.media.OfflineFirstWenkuImageFetcher
@@ -268,6 +276,37 @@ class AppContainer(context: Context) {
         )
     }
 
+    val donorEntitlementRepository: DonorEntitlementRepository by lazy {
+        DonorEntitlementRepository(
+            transport = wenkuTransport,
+            store = DonorEntitlementStore(appContext.filesDir),
+            keyProvider = AndroidDonorDeviceKeyManager(appContext.filesDir),
+            tokenVerifier = DonorTokenVerifier.production(),
+        )
+    }
+
+    /**
+     * Effective ad eligibility combining UMP consent and verified supporter preference.
+     * When a verified installation enables hiding ads, preloading and inline banner slots
+     * stay collapsed with zero network requests.
+     */
+    val effectiveCanRequestAds: StateFlow<Boolean> by lazy {
+        combine(
+            adConsentManager.canRequestAds,
+            donorEntitlementRepository.state,
+            userPreferencesRepository.preferencesFlow
+                .map { it.donorHideAdsEnabled }
+                .distinctUntilChanged(),
+        ) { consentAllows, donorState, hideAds ->
+            val suppressed = (donorState is DonorEntitlementState.Verified) && hideAds
+            consentAllows && !suppressed
+        }.stateIn(
+            scope = applicationScope,
+            started = SharingStarted.Eagerly,
+            initialValue = false,
+        )
+    }
+
     val serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository by lazy {
         ServerNoticeAndUpdateRepository(
             transport = wenkuTransport,
@@ -398,17 +437,17 @@ class AppContainer(context: Context) {
     }
 
     /**
-     * Observes [adConsentManager] continuously:
-     * - Mirrors every `canRequestAds` transition into [ServerSupportBannerPreloader] so GDPR
-     *   consent revocation immediately calls `BannerAdPreloader.destroyAll()`.
+     * Observes [effectiveCanRequestAds] continuously:
+     * - Mirrors every transition into [ServerSupportBannerPreloader] so GDPR revocation or enabling
+     *   the ad-free preference immediately calls `BannerAdPreloader.destroyAll()`.
      * - Warms up the Next-Gen Google Mobile Ads SDK in the background at most once, strictly after
-     *   `canRequestAds` becomes `true`.
+     *   [effectiveCanRequestAds] becomes `true`.
      */
     fun triggerConsentGatedAdWarmUp() {
         if (!hasStartedConsentGatedAdWarmUp.compareAndSet(false, true)) return
         applicationScope.launch {
             var hasWarmedUpSdk = false
-            adConsentManager.canRequestAds.collect { canRequest ->
+            effectiveCanRequestAds.collect { canRequest ->
                 org.mewx.wenku8.ui.detail.ServerSupportBannerPreloader.onConsentStateChanged(canRequest)
                 if (canRequest && !hasWarmedUpSdk) {
                     hasWarmedUpSdk = true
@@ -417,6 +456,18 @@ class AppContainer(context: Context) {
                         scope = applicationScope,
                     )
                 }
+            }
+        }
+    }
+
+    /**
+     * Triggers daily (24h throttled) silent lease renewal in the background when this device holds
+     * a verified offline token.
+     */
+    fun triggerStartupDonorLeaseRenewal() {
+        applicationScope.launch {
+            runCatching {
+                donorEntitlementRepository.renewIfDue(force = false)
             }
         }
     }

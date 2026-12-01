@@ -85,6 +85,7 @@ data class Wenku8UserPreferences(
     val ttsDefaultSleepTimerMinutes: Int = 0,
     val ttsFollowReadingPage: Boolean = true,
     val ttsPauseOnAudioFocusLoss: Boolean = true,
+    val donorHideAdsEnabled: Boolean = true,
 ) {
     val isBuiltinSerifFont: Boolean
         get() = readerCustomFontPath == BUILTIN_SERIF_FONT_TOKEN
@@ -236,6 +237,10 @@ class UserPreferencesRepository(
                 prefs[Keys.THEME_MODE] = Wenku8ThemeMode.CLASSIC_BLUE.name
             }
         }
+    }
+
+    suspend fun setDonorHideAdsEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.DONOR_HIDE_ADS_ENABLED] = enabled }
     }
 
     suspend fun setDefaultHomeDestination(destination: DefaultHomeDestination) {
@@ -681,6 +686,7 @@ class UserPreferencesRepository(
             ),
             ttsFollowReadingPage = prefs[Keys.TTS_FOLLOW_READING_PAGE] ?: true,
             ttsPauseOnAudioFocusLoss = prefs[Keys.TTS_PAUSE_ON_AUDIO_FOCUS_LOSS] ?: true,
+            donorHideAdsEnabled = prefs[Keys.DONOR_HIDE_ADS_ENABLED] ?: true,
         )
     }
 
@@ -733,6 +739,7 @@ class UserPreferencesRepository(
         val TTS_DEFAULT_SLEEP_TIMER_MINUTES = intPreferencesKey("tts_default_sleep_timer_minutes")
         val TTS_FOLLOW_READING_PAGE = booleanPreferencesKey("tts_follow_reading_page")
         val TTS_PAUSE_ON_AUDIO_FOCUS_LOSS = booleanPreferencesKey("tts_pause_on_audio_focus_loss")
+        val DONOR_HIDE_ADS_ENABLED = booleanPreferencesKey("donor_hide_ads_enabled")
     }
 
     companion object {
