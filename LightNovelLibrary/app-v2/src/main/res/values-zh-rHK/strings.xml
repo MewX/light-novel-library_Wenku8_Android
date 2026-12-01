@@ -629,4 +629,74 @@
     <string name="reader_toc_illustration_badge">🖼 插圖</string>
     <string name="reader_toc_cached_badge">已快取</string>
     <string name="press_twice_to_exit">"<b>退出請再戳一下返回鍵哦～</b> &lt;(=～￣▽￣)→)￣▽￣=)&gt;o "</string>
+
+    <!-- Supporter Verification & Rank Emblems -->
+    <string name="donor_rank_special_desc">特別鳴謝徽章</string>
+    <string name="donor_rank_unit_crown_format">%1$d 頂皇冠</string>
+    <string name="donor_rank_unit_sun_format">%1$d 個太陽</string>
+    <string name="donor_rank_unit_moon_format">%1$d 個月亮</string>
+    <string name="donor_rank_unit_star_format">%1$d 粒星星</string>
+    <string name="donor_notice_device_evicted">目前裝置的驗證狀態已更新（已達 7 部裝置上限），如需繼續使用請重新驗證電郵。</string>
+    <string name="donor_notice_entitlement_revoked">目前裝置的驗證狀態已失效，如需繼續使用請重新驗證電郵。</string>
+    <string name="donor_honor_servers_format">已贊助 %1$d 部 Server</string>
+    <string name="donor_honor_special_title">特別鳴謝贊助者</string>
+    <string name="donor_honor_meta_format">%1$s · 已啟用裝置 %2$d / %3$d</string>
+    <string name="donor_hide_ads_switch_title">隱藏廣告橫幅</string>
+    <string name="donor_hide_ads_on_desc">已關閉全部頁面廣告橫幅，享受純淨閱讀</string>
+    <string name="donor_hide_ads_off_desc">感謝您繼續顯示廣告支持伺服器運作，贊助者身份保持有效</string>
+    <string name="donor_refresh_action">重新整理貢獻</string>
+    <string name="donor_refresh_success">已同步最新貢獻狀態</string>
+    <string name="donor_refresh_offline_fallback">暫無法連線伺服器，將繼續使用本機離線憑證</string>
+    <string name="donor_logout_action">退出本機認證</string>
+    <string name="donor_logout_confirm_title">退出本機贊助者認證？</string>
+    <string name="donor_logout_confirm_body">退出後將釋放目前裝置名額並恢復預設橫幅顯示，之後可隨時透過電郵驗證碼重新啟用。</string>
+    <string name="donor_logout_confirm_action">確認退出</string>
+    <string name="donor_invite_card_title">支持伺服器運作</string>
+    <string name="donor_invite_card_subtitle">感謝各位讀者的支持！贊助伺服器後可透過電郵驗證碼解鎖無廣告閱讀與專屬等級徽章（最多支援 7 部裝置）。</string>
+    <string name="donor_invite_verify_button">驗證贊助者電郵</string>
+    <string name="donor_invite_sponsor_button">贊助伺服器</string>
+    <string name="donor_sheet_title">驗證贊助者電郵</string>
+    <string name="donor_sheet_subtitle">輸入您在 Buy Me a Coffee 贊助時使用的電郵地址，接收 6 位一次性驗證碼。</string>
+    <string name="donor_email_field_label">電郵地址</string>
+    <string name="donor_sent_to_email_format">已向 %1$s 請求驗證碼</string>
+    <string name="donor_action_change_email">更換電郵</string>
+    <string name="donor_otp_field_label">6 位數字驗證碼</string>
+    <string name="donor_action_send_code">發送驗證碼</string>
+    <string name="donor_action_verify_code">驗證並啟用</string>
+    <string name="donor_action_resend_code">重新發送驗證碼</string>
+    <string name="donor_action_resend_countdown_format">重新發送 (%1$ds)</string>
+    <string name="donor_help_card_title">未收到驗證碼？</string>
+    <string name="donor_help_card_body">如剛剛完成贊助，同步可能存在 1–5 分鐘延遲，可稍後重發；亦請檢查垃圾郵件箱（寄件人 admin@wenku8.app）並核對電郵是否與 Buy Me a Coffee 付款電郵一致。</string>
+    <string name="donor_help_email_button">發送電郵聯絡 admin@wenku8.app</string>
+    <string name="donor_help_email_subject">[Wenku8] 贊助者電郵驗證協助</string>
+    <string name="donor_help_email_body_format">嘗試驗證的電郵：%1$s\n應用版本：v%2$s (%3$d)\n發行渠道：%4$s\n裝置型號：%5$s\n\n請在此補充說明：\n</string>
+    <string name="donor_activated_snackbar">驗證成功！已開啟純淨閱讀模式</string>
+    <string name="donor_activated_evicted_snackbar">驗證成功！已自動替換最久未使用的舊裝置名額</string>
+    <string name="donor_error_invalid_email">請輸入有效的電郵地址</string>
+    <string name="donor_error_cooldown_format">請求過於頻繁，請 %1$d 秒後再試</string>
+    <string name="donor_error_daily_limit">24 小時內發送次數已達上限，請稍後再試或發送電郵聯絡管理員</string>
+    <string name="donor_error_rate_limited">目前操作過於頻繁，請稍後再試</string>
+    <string name="donor_error_email_send_failed">驗證碼電郵發送失敗，請稍後重試或聯絡管理員</string>
+    <string name="donor_error_unavailable_stub">目前開源建置未配置線上驗證服務</string>
+    <string name="donor_error_upgrade_required">目前應用版本過舊，請更新至最新版本後重試</string>
+    <string name="donor_error_network">網絡連線失敗，請檢查網絡或開啟中轉優化後重試</string>
+    <string name="donor_error_invalid_otp">驗證碼不正確，請核對後重試</string>
+    <string name="donor_error_invalid_otp_remaining_format">驗證碼不正確，還可重試 %1$d 次</string>
+    <string name="donor_error_otp_expired">驗證碼已過期，請重新發送</string>
+    <string name="donor_error_attempts_exceeded">錯誤次數過多，請重新獲取新的驗證碼</string>
+    <string name="donor_error_velocity_limited">近期新裝置啟用過於頻繁，請稍後再試或發送電郵聯絡管理員</string>
+    <string name="donor_error_device_proof">裝置校驗失敗，請確認系統時間準確後重試</string>
+
+    <!-- Neutral verification copy -->
+    <string name="donor_hidden_sheet_title">測試電郵驗證</string>
+    <string name="donor_hidden_sheet_subtitle">請輸入已登記的測試電郵地址以接收 6 位一次性驗證碼。</string>
+    <string name="donor_hidden_verify_entry_button">電郵驗證</string>
+    <string name="donor_hidden_verified_title">已通過電郵驗證</string>
+    <string name="donor_hidden_verified_servers_format">已驗證 · %1$d Servers</string>
+    <string name="donor_hidden_hide_banners_switch_title">隱藏底部支持橫幅</string>
+    <string name="donor_hidden_hide_banners_on_desc">已啟用實驗性無橫幅模式</string>
+    <string name="donor_hidden_hide_banners_off_desc">目前保持預設橫幅顯示，電郵驗證狀態不受影響</string>
+    <string name="donor_hidden_refresh_action">重新整理狀態</string>
+    <string name="donor_hidden_help_card_body">同步可能存在 1–5 分鐘延遲，請稍後重試；亦請檢查垃圾郵件箱（寄件人 admin@wenku8.app）並確認電郵地址無誤。</string>
+    <string name="donor_hidden_help_email_subject">[Wenku8] 測試電郵驗證協助</string>
 </resources>

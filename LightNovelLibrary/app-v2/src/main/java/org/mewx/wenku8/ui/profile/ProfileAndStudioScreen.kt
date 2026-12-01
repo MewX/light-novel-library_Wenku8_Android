@@ -68,6 +68,9 @@ import kotlinx.coroutines.launch
 import org.mewx.wenku8.BuildConfig
 import org.mewx.wenku8.R
 import org.mewx.wenku8.api.Wenku8API
+import org.mewx.wenku8.data.donor.DonorEntitlementRepository
+import org.mewx.wenku8.data.donor.DonorEntitlementState
+import org.mewx.wenku8.data.donor.DonorEntryMode
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.data.migration.LegacyV1StorageMigrator
 import org.mewx.wenku8.data.remote.diagnostics.AutoRoutingModeState
@@ -203,6 +206,10 @@ fun ProfileAndStudioScreen(
     onVolumeKeyPagingChanged: (Boolean) -> Unit = {},
     ttsPreferencesActions: TtsPreferencesActions = TtsPreferencesActions(),
     userSessionRepository: UserSessionRepository? = null,
+    donorEntitlementRepository: DonorEntitlementRepository? = null,
+    donorEntryMode: DonorEntryMode = DonorEntryMode.fromConfigValue(),
+    onDonorHideAdsChanged: (Boolean) -> Unit = {},
+    onOpenDonorVerificationSheet: () -> Unit = {},
     serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository? = null,
     appUpdateCoordinator: AppUpdateCoordinator? = null,
     storageAndCacheRepository: StorageAndCacheRepository? = null,
@@ -249,6 +256,8 @@ fun ProfileAndStudioScreen(
             isPlayStoreChannel = isPlayStoreChannel,
             isPrivacyOptionsRequired = isPrivacyOptionsRequired,
             onOpenPrivacyOptions = onOpenPrivacyOptions,
+            donorEntryMode = donorEntryMode,
+            onTriggerHiddenDonorVerification = onOpenDonorVerificationSheet,
             modifier = Modifier.fillMaxSize(),
         )
         return
@@ -270,6 +279,19 @@ fun ProfileAndStudioScreen(
     } else {
         null
     }
+    val donorState = if (donorEntitlementRepository != null) {
+        val state by donorEntitlementRepository.state.collectAsStateWithLifecycle()
+        state
+    } else {
+        DonorEntitlementState.Unverified
+    }
+    val donorNoticeEvent = if (donorEntitlementRepository != null) {
+        val ev by donorEntitlementRepository.noticeEvent.collectAsStateWithLifecycle()
+        ev
+    } else {
+        null
+    }
+    val verifiedDonorState = donorState as? DonorEntitlementState.Verified
     val appUpdateUiState: AppUpdateUiState? = if (appUpdateCoordinator != null) {
         val state by appUpdateCoordinator.uiState.collectAsStateWithLifecycle()
         state
@@ -358,6 +380,39 @@ fun ProfileAndStudioScreen(
             }
         }
 
+        // 1b. One-shot supporter status notice (device eviction / entitlement update)
+        if (donorNoticeEvent != null && donorEntitlementRepository != null) {
+            item(key = "profile_donor_notice_banner") {
+                DonorStatusNoticeBanner(
+                    event = donorNoticeEvent,
+                    onDismiss = { donorEntitlementRepository.dismissNoticeEvent() },
+                )
+            }
+        }
+
+        // 1c. Verified Supporter Card (shown regardless of Wenku8 login) or Direct-Channel Invite Card
+        if (donorEntitlementRepository != null && donorEntryMode.isEnabled) {
+            if (verifiedDonorState != null) {
+                item(key = "profile_donor_honor_card") {
+                    DonorHonorCard(
+                        state = verifiedDonorState,
+                        hideAdsEnabled = preferences.donorHideAdsEnabled,
+                        entryMode = donorEntryMode,
+                        onHideAdsChanged = onDonorHideAdsChanged,
+                        onRefreshLease = { donorEntitlementRepository.renewIfDue(force = true) },
+                        onLogoutConfirmed = { donorEntitlementRepository.logoutDevice() },
+                    )
+                }
+            } else if (donorEntryMode.isDirectVisibleEntry) {
+                item(key = "profile_donor_invite_card") {
+                    DonorSupportInviteCard(
+                        entryMode = donorEntryMode,
+                        onOpenVerificationSheet = onOpenDonorVerificationSheet,
+                    )
+                }
+            }
+        }
+
         // 2. Wenku8 Account Card (`cert.wk8` / Avatar / Daily Sign-In)
         if (userSessionRepository != null && sessionState != null) {
             item(key = "profile_account_card") {
@@ -374,6 +429,7 @@ fun ProfileAndStudioScreen(
                         }
                     },
                     onLogoutConfirmed = { userSessionRepository.logout() },
+                    donorBadgeServerCount = verifiedDonorState?.serverCount,
                 )
             }
         }

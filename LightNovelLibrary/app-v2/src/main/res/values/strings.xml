@@ -629,4 +629,74 @@
     <string name="reader_toc_illustration_badge">🖼 插图</string>
     <string name="reader_toc_cached_badge">已缓存</string>
     <string name="press_twice_to_exit">"<b>退出请再戳一下返回键哦～</b> &lt;(=～￣▽￣)→)￣▽￣=)&gt;o "</string>
+
+    <!-- Supporter Verification & Rank Emblems -->
+    <string name="donor_rank_special_desc">特别鸣谢徽章</string>
+    <string name="donor_rank_unit_crown_format">%1$d 顶皇冠</string>
+    <string name="donor_rank_unit_sun_format">%1$d 个太阳</string>
+    <string name="donor_rank_unit_moon_format">%1$d 个月亮</string>
+    <string name="donor_rank_unit_star_format">%1$d 颗星星</string>
+    <string name="donor_notice_device_evicted">当前设备的验证状态已更新（已达 7 台设备上限），如需继续使用请重新验证邮箱。</string>
+    <string name="donor_notice_entitlement_revoked">当前设备的验证状态已失效，如需继续使用请重新验证邮箱。</string>
+    <string name="donor_honor_servers_format">已赞助 %1$d 台 Server</string>
+    <string name="donor_honor_special_title">特别鸣谢赞助者</string>
+    <string name="donor_honor_meta_format">%1$s · 已激活设备 %2$d / %3$d</string>
+    <string name="donor_hide_ads_switch_title">隐藏广告横幅</string>
+    <string name="donor_hide_ads_on_desc">已关闭全部页面广告横幅，享受纯净阅读</string>
+    <string name="donor_hide_ads_off_desc">感谢您继续展示广告支持服务器运行，赞助者身份保持有效</string>
+    <string name="donor_refresh_action">刷新贡献</string>
+    <string name="donor_refresh_success">已同步最新贡献状态</string>
+    <string name="donor_refresh_offline_fallback">暂无法连接服务器，将继续使用本机离线凭证</string>
+    <string name="donor_logout_action">退出本机认证</string>
+    <string name="donor_logout_confirm_title">退出本机赞助者认证？</string>
+    <string name="donor_logout_confirm_body">退出后将释放当前设备名额并恢复默认横幅展示，之后可随时通过邮箱验证码重新激活。</string>
+    <string name="donor_logout_confirm_action">确认退出</string>
+    <string name="donor_invite_card_title">支持服务器运行</string>
+    <string name="donor_invite_card_subtitle">感谢各位读者的支持！赞助服务器后可通过邮箱验证码解锁去广告与专属等级徽章（最多支持 7 台设备）。</string>
+    <string name="donor_invite_verify_button">验证赞助者邮箱</string>
+    <string name="donor_invite_sponsor_button">赞助服务器</string>
+    <string name="donor_sheet_title">验证赞助者邮箱</string>
+    <string name="donor_sheet_subtitle">输入您在 Buy Me a Coffee 赞助时使用的邮箱，接收 6 位一次性验证码。</string>
+    <string name="donor_email_field_label">邮箱地址</string>
+    <string name="donor_sent_to_email_format">已向 %1$s 请求验证码</string>
+    <string name="donor_action_change_email">更换邮箱</string>
+    <string name="donor_otp_field_label">6 位数字验证码</string>
+    <string name="donor_action_send_code">发送验证码</string>
+    <string name="donor_action_verify_code">验证并启用</string>
+    <string name="donor_action_resend_code">重新发送验证码</string>
+    <string name="donor_action_resend_countdown_format">重新发送 (%1$ds)</string>
+    <string name="donor_help_card_title">没收到验证码？</string>
+    <string name="donor_help_card_body">如刚刚完成赞助，同步可能存在 1–5 分钟延迟，可稍后重发；也请检查垃圾箱（发件人 admin@wenku8.app）并核对邮箱是否与 Buy Me a Coffee 支付邮箱一致。</string>
+    <string name="donor_help_email_button">发送邮件联系 admin@wenku8.app</string>
+    <string name="donor_help_email_subject">[Wenku8] 赞助者邮箱验证协助</string>
+    <string name="donor_help_email_body_format">尝试验证的邮箱：%1$s\n应用版本：v%2$s (%3$d)\n发行渠道：%4$s\n设备型号：%5$s\n\n请在此补充说明：\n</string>
+    <string name="donor_activated_snackbar">验证成功！已开启纯净阅读模式</string>
+    <string name="donor_activated_evicted_snackbar">验证成功！已自动替换最久未使用的旧设备名额</string>
+    <string name="donor_error_invalid_email">请输入有效的邮箱地址</string>
+    <string name="donor_error_cooldown_format">请求过于频繁，请 %1$d 秒后再试</string>
+    <string name="donor_error_daily_limit">24 小时内发送次数已达上限，请稍后再试或发邮件联系管理员</string>
+    <string name="donor_error_rate_limited">当前操作过于频繁，请稍后再试</string>
+    <string name="donor_error_email_send_failed">验证码邮件发送失败，请稍后重试或联系管理员</string>
+    <string name="donor_error_unavailable_stub">当前开源构建未配置在线验证服务</string>
+    <string name="donor_error_upgrade_required">当前应用版本过旧，请更新至最新版本后重试</string>
+    <string name="donor_error_network">网络连接失败，请检查网络或开启中转优化后重试</string>
+    <string name="donor_error_invalid_otp">验证码不正确，请核对后重试</string>
+    <string name="donor_error_invalid_otp_remaining_format">验证码不正确，还可重试 %1$d 次</string>
+    <string name="donor_error_otp_expired">验证码已过期，请重新发送</string>
+    <string name="donor_error_attempts_exceeded">错误次数过多，请重新获取新的验证码</string>
+    <string name="donor_error_velocity_limited">近期新设备激活过于频繁，请稍后再试或发邮件联系管理员</string>
+    <string name="donor_error_device_proof">设备校验失败，请确认系统时间准确后重试</string>
+
+    <!-- Neutral verification copy -->
+    <string name="donor_hidden_sheet_title">测试邮箱验证</string>
+    <string name="donor_hidden_sheet_subtitle">请输入已登记的测试邮箱地址以接收 6 位一次性验证码。</string>
+    <string name="donor_hidden_verify_entry_button">邮箱验证</string>
+    <string name="donor_hidden_verified_title">已通过邮箱验证</string>
+    <string name="donor_hidden_verified_servers_format">已验证 · %1$d Servers</string>
+    <string name="donor_hidden_hide_banners_switch_title">隐藏底部支持横幅</string>
+    <string name="donor_hidden_hide_banners_on_desc">已启用实验性无横幅模式</string>
+    <string name="donor_hidden_hide_banners_off_desc">当前保持默认横幅展示，邮箱验证状态不受影响</string>
+    <string name="donor_hidden_refresh_action">刷新状态</string>
+    <string name="donor_hidden_help_card_body">同步可能存在 1–5 分钟延迟，请稍后重试；也请检查垃圾箱（发件人 admin@wenku8.app）并确认邮箱地址无误。</string>
+    <string name="donor_hidden_help_email_subject">[Wenku8] 测试邮箱验证协助</string>
 </resources>

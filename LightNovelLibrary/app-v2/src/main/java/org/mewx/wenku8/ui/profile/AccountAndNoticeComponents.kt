@@ -10,6 +10,7 @@ import android.widget.Toast
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,6 +82,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -303,6 +306,7 @@ fun AccountProfileCard(
     onRefreshProfile: suspend () -> Unit,
     onLogoutConfirmed: suspend () -> Unit,
     modifier: Modifier = Modifier,
+    donorBadgeServerCount: Int? = null,
     onOpenExternalUrl: ((String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -479,10 +483,12 @@ fun AccountProfileCard(
 
                 is AccountSessionState.SignedIn -> {
                     val profile = sessionState.profile
+                    val hasDonorAccent = donorBadgeServerCount != null
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         AccountAvatarCircle(
                             avatarFile = sessionState.cachedAvatarFile,
                             cacheBusterMs = sessionState.avatarCacheBusterMs,
+                            hasAccentRing = hasDonorAccent,
                         )
                         Spacer(modifier = Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -513,6 +519,9 @@ fun AccountProfileCard(
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                         )
                                     }
+                                }
+                                if (donorBadgeServerCount != null) {
+                                    DonorCompactEmblemPill(serverCount = donorBadgeServerCount)
                                 }
                             }
                             Spacer(modifier = Modifier.height(2.dp))
@@ -731,41 +740,68 @@ fun AccountProfileCard(
 private fun AccountAvatarCircle(
     avatarFile: File?,
     cacheBusterMs: Long,
+    hasAccentRing: Boolean = false,
 ) {
     val context = LocalContext.current
     val isEink = LocalEinkMode.current
     val validFile = avatarFile?.takeIf { it.isFile && it.length() > 0L }
 
+    val ringModifier = when {
+        !hasAccentRing -> Modifier
+        isEink -> Modifier
+            .border(width = 2.dp, color = Color.Black, shape = CircleShape)
+            .padding(3.dp)
+        else -> Modifier
+            .border(
+                width = 2.5.dp,
+                brush = Brush.sweepGradient(
+                    colors = listOf(
+                        Color(0xFFF59E0B),
+                        Color(0xFFEA580C),
+                        MaterialTheme.colorScheme.primary,
+                        Color(0xFFF59E0B),
+                    ),
+                ),
+                shape = CircleShape,
+            )
+            .padding(3.dp)
+    }
+
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .size(60.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .einkHairlineBorder(CircleShape),
+        modifier = ringModifier,
     ) {
-        Icon(
-            imageVector = Icons.Outlined.AccountCircle,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(40.dp),
-        )
-        if (validFile != null) {
-            val request = remember(validFile.absolutePath, cacheBusterMs, isEink) {
-                ImageRequest.Builder(context)
-                    .data(validFile)
-                    .memoryCacheKey("${validFile.absolutePath}:$cacheBusterMs")
-                    .crossfade(!isEink)
-                    .build()
-            }
-            AsyncImage(
-                model = request,
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(60.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .einkHairlineBorder(CircleShape),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.AccountCircle,
                 contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(60.dp)
-                    .clip(CircleShape),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(40.dp),
             )
+            if (validFile != null) {
+                val request = remember(validFile.absolutePath, cacheBusterMs, isEink) {
+                    ImageRequest.Builder(context)
+                        .data(validFile)
+                        .memoryCacheKey("${validFile.absolutePath}:$cacheBusterMs")
+                        .crossfade(!isEink)
+                        .build()
+                }
+                AsyncImage(
+                    model = request,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(60.dp)
+                        .clip(CircleShape),
+                )
+            }
         }
     }
 }

@@ -102,6 +102,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.R
+import org.mewx.wenku8.data.donor.DonorEntitlementRepository
+import org.mewx.wenku8.data.donor.DonorEntryMode
 import org.mewx.wenku8.data.local.db.Wenku8Database
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.data.migration.LegacyV1StorageMigrator
@@ -390,6 +392,9 @@ fun AdaptiveMainScaffold(
     relayRouteController: RelayRouteController? = null,
     discoveryRepository: DiscoveryRepository? = null,
     userSessionRepository: UserSessionRepository? = null,
+    donorEntitlementRepository: DonorEntitlementRepository? = null,
+    donorEntryMode: DonorEntryMode = DonorEntryMode.fromConfigValue(),
+    onDonorHideAdsChanged: (Boolean) -> Unit = {},
     serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository? = null,
     appUpdateCoordinator: AppUpdateCoordinator? = null,
     onLaunchPlayFlexibleUpdate: (() -> Boolean)? = null,
@@ -511,6 +516,9 @@ fun AdaptiveMainScaffold(
         mutableStateOf(false)
     }
     var isLoginBottomSheetOpen by rememberSaveable {
+        mutableStateOf(false)
+    }
+    var isDonorVerificationSheetOpen by rememberSaveable {
         mutableStateOf(false)
     }
     var activeDetailNovelAid by rememberSaveable {
@@ -933,6 +941,7 @@ fun AdaptiveMainScaffold(
 
         val activeTelemetryScreenName: String = when {
             activeCoverLightboxUrl.isNotBlank() -> "ArtbookLightboxOverlay"
+            isDonorVerificationSheetOpen -> "DonorVerificationBottomSheet"
             isLoginBottomSheetOpen -> "AccountLoginBottomSheet"
             else -> when (val s = activeScene) {
                 ScaffoldSceneState.HomeShell -> if (showTwoPaneExpandedDetail && activeDetailNovelAid > 0) {
@@ -1411,6 +1420,10 @@ fun AdaptiveMainScaffold(
                                                 relayRouteController = relayRouteController,
                                                 discoveryRepository = discoveryRepository,
                                                 userSessionRepository = userSessionRepository,
+                                                donorEntitlementRepository = donorEntitlementRepository,
+                                                donorEntryMode = donorEntryMode,
+                                                onDonorHideAdsChanged = onDonorHideAdsChanged,
+                                                onOpenDonorVerificationSheet = { isDonorVerificationSheetOpen = true },
                                                 serverNoticeAndUpdateRepository = serverNoticeAndUpdateRepository,
                                                 appUpdateCoordinator = appUpdateCoordinator,
                                                 storageAndCacheRepository = storageAndCacheRepository,
@@ -1580,6 +1593,10 @@ fun AdaptiveMainScaffold(
                                                     relayRouteController = relayRouteController,
                                                     discoveryRepository = discoveryRepository,
                                                     userSessionRepository = userSessionRepository,
+                                                    donorEntitlementRepository = donorEntitlementRepository,
+                                                    donorEntryMode = donorEntryMode,
+                                                    onDonorHideAdsChanged = onDonorHideAdsChanged,
+                                                    onOpenDonorVerificationSheet = { isDonorVerificationSheetOpen = true },
                                                     serverNoticeAndUpdateRepository = serverNoticeAndUpdateRepository,
                                                     appUpdateCoordinator = appUpdateCoordinator,
                                                     storageAndCacheRepository = storageAndCacheRepository,
@@ -1764,6 +1781,8 @@ fun AdaptiveMainScaffold(
                                     ?: (org.mewx.wenku8.BuildConfig.DISTRIBUTION_CHANNEL == "playstore"),
                                 isPrivacyOptionsRequired = isPrivacyOptionsRequired,
                                 onOpenPrivacyOptions = onOpenPrivacyOptions,
+                                donorEntryMode = donorEntryMode,
+                                onTriggerHiddenDonorVerification = { isDonorVerificationSheetOpen = true },
                             )
                         }
 
@@ -1942,6 +1961,37 @@ fun AdaptiveMainScaffold(
             )
         }
 
+        if (isDonorVerificationSheetOpen && donorEntitlementRepository != null && donorEntryMode.isEnabled) {
+            val isPlayChannel = appUpdateCoordinator?.isPlayStoreChannel
+                ?: (org.mewx.wenku8.BuildConfig.DISTRIBUTION_CHANNEL == "playstore")
+            org.mewx.wenku8.ui.profile.DonorOtpVerificationSheet(
+                entryMode = donorEntryMode,
+                isPlayStoreChannel = isPlayChannel,
+                onRequestOtp = { email ->
+                    donorEntitlementRepository.requestOtp(email, appLanguage)
+                },
+                onVerifyOtp = { email, otp, deviceLabel ->
+                    donorEntitlementRepository.verifyOtp(email, otp, deviceLabel)
+                },
+                onDismiss = { isDonorVerificationSheetOpen = false },
+                onActivated = { activated ->
+                    isDonorVerificationSheetOpen = false
+                    onDonorHideAdsChanged(true)
+                    val msgRes = if (activated.evictedOldestDevice) {
+                        R.string.donor_activated_evicted_snackbar
+                    } else {
+                        R.string.donor_activated_snackbar
+                    }
+                    scaffoldCoroutineScope.launch {
+                        updateSnackbarHostState.showSnackbar(
+                            message = scaffoldContext.getString(msgRes),
+                            duration = SnackbarDuration.Short,
+                        )
+                    }
+                },
+            )
+        }
+
         if (canSurfaceAppUpdatePrompt &&
             pendingAutoUpdatePrompt is AppUpdateAutoPrompt.DirectDownloadDialog &&
             appUpdateCoordinator != null
@@ -2069,6 +2119,10 @@ private fun MainDestinationBody(
     relayRouteController: RelayRouteController?,
     discoveryRepository: DiscoveryRepository?,
     userSessionRepository: UserSessionRepository?,
+    donorEntitlementRepository: DonorEntitlementRepository?,
+    donorEntryMode: DonorEntryMode,
+    onDonorHideAdsChanged: (Boolean) -> Unit,
+    onOpenDonorVerificationSheet: () -> Unit,
     serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository?,
     appUpdateCoordinator: AppUpdateCoordinator?,
     storageAndCacheRepository: StorageAndCacheRepository?,
@@ -2243,6 +2297,10 @@ private fun MainDestinationBody(
             onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
             ttsPreferencesActions = ttsPreferencesActions,
             userSessionRepository = userSessionRepository,
+            donorEntitlementRepository = donorEntitlementRepository,
+            donorEntryMode = donorEntryMode,
+            onDonorHideAdsChanged = onDonorHideAdsChanged,
+            onOpenDonorVerificationSheet = onOpenDonorVerificationSheet,
             serverNoticeAndUpdateRepository = serverNoticeAndUpdateRepository,
             appUpdateCoordinator = appUpdateCoordinator,
             storageAndCacheRepository = storageAndCacheRepository,

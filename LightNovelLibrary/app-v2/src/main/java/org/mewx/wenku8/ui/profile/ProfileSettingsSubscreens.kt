@@ -2,6 +2,7 @@ package org.mewx.wenku8.ui.profile
 
 import android.graphics.Typeface
 import android.os.Build
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -68,6 +69,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -78,10 +80,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -102,6 +106,7 @@ import kotlinx.coroutines.withContext
 import org.mewx.wenku8.BuildConfig
 import org.mewx.wenku8.R
 import org.mewx.wenku8.api.Wenku8API
+import org.mewx.wenku8.data.donor.DonorEntryMode
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.data.migration.DocumentTreeSaveSource
 import org.mewx.wenku8.data.migration.LegacyV1StorageMigrator
@@ -115,6 +120,7 @@ import org.mewx.wenku8.ui.components.TooltipIconButton
 import org.mewx.wenku8.ui.navigation.DefaultHomeDestination
 import org.mewx.wenku8.ui.reader.resolveReaderFlowBodyTextStyle
 import org.mewx.wenku8.ui.theme.AppScreenOrientationMode
+import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
 import org.mewx.wenku8.ui.theme.findOrientationHostActivity
@@ -459,6 +465,8 @@ fun ProfileSettingsSubscreen(
     isPlayStoreChannel: Boolean = BuildConfig.DISTRIBUTION_CHANNEL == "playstore",
     isPrivacyOptionsRequired: Boolean = false,
     onOpenPrivacyOptions: () -> Unit = {},
+    donorEntryMode: DonorEntryMode = DonorEntryMode.fromConfigValue(),
+    onTriggerHiddenDonorVerification: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var isCustomCacheCleanOpen by rememberSaveable(section) { mutableStateOf(false) }
@@ -581,6 +589,8 @@ fun ProfileSettingsSubscreen(
                         isPlayStoreChannel = isPlayStoreChannel,
                         isPrivacyOptionsRequired = isPrivacyOptionsRequired,
                         onOpenPrivacyOptions = onOpenPrivacyOptions,
+                        donorEntryMode = donorEntryMode,
+                        onTriggerHiddenDonorVerification = onTriggerHiddenDonorVerification,
                         modifier = containerModifier,
                     )
                 }
@@ -1569,6 +1579,8 @@ private fun AboutAndFeedbackSettingsBody(
     isPlayStoreChannel: Boolean,
     isPrivacyOptionsRequired: Boolean,
     onOpenPrivacyOptions: () -> Unit,
+    donorEntryMode: DonorEntryMode = DonorEntryMode.fromConfigValue(),
+    onTriggerHiddenDonorVerification: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -1681,7 +1693,11 @@ private fun AboutAndFeedbackSettingsBody(
     }
 
     if (showAboutDialog) {
-        ProfileAboutWenkuDialog(onDismiss = { showAboutDialog = false })
+        ProfileAboutWenkuDialog(
+            onDismiss = { showAboutDialog = false },
+            donorEntryMode = donorEntryMode,
+            onTriggerHiddenDonorVerification = onTriggerHiddenDonorVerification,
+        )
     }
 }
 
@@ -1788,10 +1804,22 @@ internal fun ProfileOpenSourceLicenseDialog(onDismiss: () -> Unit) {
     )
 }
 
+internal const val HIDDEN_VERIFICATION_REQUIRED_TAPS: Int = 7
+internal const val HIDDEN_VERIFICATION_TAP_TIMEOUT_MS: Long = 1_500L
+
 @Composable
-internal fun ProfileAboutWenkuDialog(onDismiss: () -> Unit) {
+internal fun ProfileAboutWenkuDialog(
+    onDismiss: () -> Unit,
+    donorEntryMode: DonorEntryMode = DonorEntryMode.fromConfigValue(),
+    onTriggerHiddenDonorVerification: () -> Unit = {},
+    elapsedRealtimeMs: () -> Long = { SystemClock.elapsedRealtime() },
+) {
     val context = LocalContext.current
+    val isEink = LocalEinkMode.current
+    val hapticFeedback = LocalHapticFeedback.current
     var versionTapCount by rememberSaveable { mutableIntStateOf(0) }
+    var channelTapCount by remember { mutableIntStateOf(0) }
+    var lastChannelTapAtMs by remember { mutableLongStateOf(0L) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1822,6 +1850,37 @@ internal fun ProfileAboutWenkuDialog(onDismiss: () -> Unit) {
                             .testTag(ProfileStudioTestTags.ABOUT_VERSION_TAP_TARGET),
                     )
 
+                    val channelTapModifier = if (donorEntryMode.isHiddenGestureEnabled) {
+                        Modifier
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable {
+                                val nowMs = elapsedRealtimeMs()
+                                val nextCount = if (
+                                    lastChannelTapAtMs > 0L &&
+                                    nowMs - lastChannelTapAtMs <= HIDDEN_VERIFICATION_TAP_TIMEOUT_MS
+                                ) {
+                                    channelTapCount + 1
+                                } else {
+                                    1
+                                }
+                                lastChannelTapAtMs = nowMs
+                                if (nextCount >= HIDDEN_VERIFICATION_REQUIRED_TAPS) {
+                                    channelTapCount = 0
+                                    lastChannelTapAtMs = 0L
+                                    onDismiss()
+                                    onTriggerHiddenDonorVerification()
+                                } else {
+                                    channelTapCount = nextCount
+                                    if (!isEink && nextCount in 4..6) {
+                                        hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+                            }
+                            .padding(vertical = 4.dp)
+                    } else {
+                        Modifier
+                    }
+
                     Text(
                         text = stringResource(
                             R.string.about_channel_format,
@@ -1832,6 +1891,7 @@ internal fun ProfileAboutWenkuDialog(onDismiss: () -> Unit) {
                         textAlign = TextAlign.Center,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(channelTapModifier)
                             .testTag(ProfileStudioTestTags.ABOUT_CHANNEL_TEXT),
                     )
 
