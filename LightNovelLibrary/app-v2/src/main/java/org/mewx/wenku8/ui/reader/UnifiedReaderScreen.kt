@@ -2970,24 +2970,29 @@ fun UnifiedReaderScreen(
             if (isTypographyPanelOpen) {
                 val isContinuousScrollMode =
                     preferences.readerPageTurnMode == ReaderPageTurnMode.CONTINUOUS_SCROLL
-                // Cap the studio panel by the pane (#37): its own height may never push it above
-                // the measured top HUD bar, however short the split-screen pane is. The panel
-                // content scrolls internally when capped. The bottom HUD `Column` chrome around
-                // the panel — the navigation bar inset and the column's vertical padding on both
-                // sides — belongs to the same stack, so it is reserved as well. A visible
-                // `SnackbarHost` or undo pill above the panel can still push it higher in the rare
-                // case they are on screen at once.
+                // Cap the studio panel by the stricter of the landscape/portrait budget (#238)
+                // and the measured, inset-aware pane height (#37): in short split-screen panes
+                // the measured cap binds so the panel never overlaps the top HUD bar, while on
+                // tall fullscreen phones the 460dp budget binds. The panel content scrolls
+                // internally when capped. The bottom HUD `Column` chrome around the panel — the
+                // navigation bar inset and the column's vertical padding on both sides — belongs
+                // to the same stack, so it is reserved as well. A visible `SnackbarHost` or undo
+                // pill above the panel can still push it higher in the rare case they are on
+                // screen at once.
                 val navBarBottomDp = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
                 val topHudReserveDp = if (isHudVisible && topHudBarHeightPx > 0) {
                     with(density) { topHudBarHeightPx.toDp() }
                 } else {
                     0.dp
                 }
-                val maxPanelHeightDp = (
+                val measuredMaxPanelHeightDp = (
                     paneMaxHeightDp - topHudReserveDp - navBarBottomDp - ReaderHudColumnVerticalPadding * 2
                 ).coerceAtLeast(0.dp)
+                val panelMaxHeightDp = minOf(
+                    resolveReaderTypographyPanelMaxHeightDp(paneMaxHeightDp),
+                    measuredMaxPanelHeightDp,
+                )
                 ReaderTypographyReflowOverlay(
-                    maxPanelHeightDp = maxPanelHeightDp,
                     fontSizeSp = liveFontSizeSp,
                     lineDistanceDp = liveLineDistanceDp,
                     paragraphDistanceDp = liveParagraphDistanceDp,
@@ -2996,7 +3001,7 @@ fun UnifiedReaderScreen(
                     selectedPaperPreset = effectivePaperPreset,
                     selectedColumnMode = preferences.readerColumnMode,
                     selectedScreenOrientationMode = preferences.screenOrientationMode,
-                    panelMaxHeightDp = resolveReaderTypographyPanelMaxHeightDp(this@BoxWithConstraints.maxHeight),
+                    panelMaxHeightDp = panelMaxHeightDp,
                     isDualColumnActive = spreadGeometry.isDualColumn && !isContinuousScrollMode,
                     isContinuousScrollMode = isContinuousScrollMode,
                     isBuiltinSerifFont = preferences.isBuiltinSerifFont,
@@ -4029,7 +4034,6 @@ internal fun resolveReaderTypographyPanelMaxHeightDp(viewportHeightDp: Dp): Dp {
 
 @Composable
 private fun ReaderTypographyReflowOverlay(
-    maxPanelHeightDp: Dp,
     fontSizeSp: Int,
     lineDistanceDp: Int,
     paragraphDistanceDp: Int,
@@ -4126,11 +4130,7 @@ private fun ReaderTypographyReflowOverlay(
                 if (isCapsuleMode) {
                     Modifier
                 } else {
-                    // Take the stricter of the master-side landscape/portrait budget
-                    // (`panelMaxHeightDp`, JVM-tested) and the measured, inset-aware pane cap
-                    // (`maxPanelHeightDp`, #37): in short split-screen panes the measured cap
-                    // binds, on tall fullscreen phones the 460dp budget does.
-                    Modifier.heightIn(max = minOf(panelMaxHeightDp, maxPanelHeightDp))
+                    Modifier.heightIn(max = panelMaxHeightDp)
                 },
             )
             .einkHairlineBorder(containerShape)

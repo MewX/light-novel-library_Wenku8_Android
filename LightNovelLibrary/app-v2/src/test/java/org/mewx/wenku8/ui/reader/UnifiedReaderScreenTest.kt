@@ -4576,8 +4576,9 @@ class UnifiedReaderScreenTest {
         val cid = 9651
         seedRemoteChapterNovel(aid = aid, vid = 965, cid = cid, title = "矮窗格回退测试")
 
-        // Start unmeasured (0 x 0) and stay below the insets: 60dp pane - 72dp of bars < 0, and no
-        // resize is coming, so the viewport is permanently negative.
+        // Start unmeasured (0 x 0) until multi-window insets arrive, then settle at a non-zero
+        // 60dp pane that is still smaller than its 72dp of system bars (60 - 72 < 0) with no
+        // further resize coming, so the viewport stays permanently negative.
         var boxHeight by mutableStateOf(0.dp)
         setReaderInSizedPane(
             width = { 412.dp },
@@ -4591,7 +4592,7 @@ class UnifiedReaderScreenTest {
                 chapterTitle = "第一章 远端加载",
             ),
         )
-        // Virtual time only moves via advanceTimeFrom here, so the grace assertions below are exact.
+        // Virtual time only moves via advanceTimeBy from here, so the grace assertions below are exact.
         composeTestRule.mainClock.autoAdvance = false
         try {
             composeTestRule.waitForIdle()
@@ -4603,6 +4604,7 @@ class UnifiedReaderScreenTest {
                     .setVisible(WindowInsetsCompat.Type.systemBars(), true)
                     .build(),
             )
+            composeTestRule.runOnIdle { boxHeight = 60.dp }
             composeTestRule.waitForIdle()
 
             composeTestRule.mainClock.advanceTimeBy(UNMEASURED_VIEWPORT_GRACE_MS - 100)
