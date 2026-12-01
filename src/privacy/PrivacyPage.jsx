@@ -9,11 +9,13 @@ import {
     ExternalLink,
 } from 'lucide-react';
 
-const EFFECTIVE_DATE_ZH = '2026 年 11 月 22 日';
-const EFFECTIVE_DATE_EN = 'November 22, 2026';
+const EFFECTIVE_DATE_ZH = '2026 年 12 月 2 日';
+const EFFECTIVE_DATE_EN = 'December 2, 2026';
 
 const CONTACT_EMAIL = 'wenku8@mewx.org';
 const CONTACT_MAILTO = 'mailto:wenku8@mewx.org';
+const VERIFICATION_SUPPORT_EMAIL = 'admin@wenku8.app';
+const VERIFICATION_SUPPORT_MAILTO = 'mailto:admin@wenku8.app';
 const HOMEPAGE_URL = 'https://wenku8.app/';
 const PRIVACY_URL = 'https://wenku8.app/privacy/';
 const GITHUB_URL = 'https://github.com/MewX/light-novel-library_Wenku8_Android';
@@ -58,10 +60,23 @@ const THIRD_PARTY_ROWS = {
         },
         {
             name: 'Cloudflare',
-            scope: '中继服务、分享页与官网基础设施',
-            purpose: '提供边缘计算、CDN 加速、DDoS 防护、速率限制及请求运维监控。',
+            scope: '中继服务、分享页、官网与事务邮件基础设施',
+            purpose:
+                '提供边缘计算、CDN 加速、DDoS 防护、速率限制、请求运维监控，以及针对可选邮箱验证功能的事务性邮件发送（admin@wenku8.app）与验证记录存储。',
             links: [
                 { label: 'Cloudflare 隐私政策', href: 'https://www.cloudflare.com/privacypolicy/' },
+            ],
+        },
+        {
+            name: 'Buy Me a Coffee',
+            scope: '可选（仅限主动通过该平台赞助服务器的用户）',
+            purpose:
+                '如果您自愿在 Buy Me a Coffee 平台赞助服务器运行，该平台会独立处理您的付款信息并向我们同步赞助记录（邮箱、昵称与赞助份数），仅用于匹配可选的应用内邮箱验证权益。本应用不收集也不接触任何银行卡或支付凭据。',
+            links: [
+                {
+                    label: 'Buy Me a Coffee 隐私政策',
+                    href: 'https://www.buymeacoffee.com/privacy-policy',
+                },
             ],
         },
         {
@@ -138,13 +153,25 @@ const THIRD_PARTY_ROWS = {
         },
         {
             name: 'Cloudflare',
-            scope: 'Relay, Share & Website Infrastructure',
+            scope: 'Relay, Share, Website & Transactional Email Infrastructure',
             purpose:
-                'Provides edge hosting, CDN caching, DDoS protection, rate limiting, and operational telemetry.',
+                'Provides edge hosting, CDN caching, DDoS protection, rate limiting, operational telemetry, as well as transactional email delivery (admin@wenku8.app) and storage for the optional email verification feature.',
             links: [
                 {
                     label: 'Cloudflare Privacy Policy',
                     href: 'https://www.cloudflare.com/privacypolicy/',
+                },
+            ],
+        },
+        {
+            name: 'Buy Me a Coffee',
+            scope: 'Optional (only for users who voluntarily sponsor on Buy Me a Coffee)',
+            purpose:
+                'If you voluntarily sponsor server operations on Buy Me a Coffee, Buy Me a Coffee processes your payment under its own policy and shares supporter metadata (email, display name, and server units) with us solely to verify optional supporter benefits. The App never collects or touches payment card details.',
+            links: [
+                {
+                    label: 'Buy Me a Coffee Privacy Policy',
+                    href: 'https://www.buymeacoffee.com/privacy-policy',
                 },
             ],
         },
@@ -524,13 +551,16 @@ const PrivacyPage = () => {
                                     <strong>轻小说文库账号凭据（可选）：</strong>本应用支持不登录直接浏览与阅读。如果您选择登录已有的 Wenku8 账号，本应用会在您设备本地以编码形式保存您的用户名/邮箱与密码（<code className={codeClass}>cert.wk8</code>）、缓存头像及会话 Cookie（<code className={codeClass}>PHPSESSID</code>），仅用于自动恢复登录态与同步云端书架。您可随时在应用内退出登录以清除本地保存的凭据与会话。
                                 </li>
                                 <li>
+                                    <strong>可选邮箱验证凭证与本机密封密钥：</strong>如果您主动使用应用内的邮箱验证功能（独立于 Wenku8 账号），本应用会在设备私有目录保存经签名的离线验证凭证与本机生成的加密设备密钥，并仅在<strong>设备本地</strong>结合 <code className={codeClass}>ANDROID_ID</code>、应用包名与静态硬件标识派生加密密钥以防止跨设备拷贝（上述设备特征仅在本机参与哈希校验，<strong>永不上传至任何服务器</strong>）。您可随时在应用内点击“退出本机认证”立即清除本地凭证。
+                                </li>
+                                <li>
                                     <strong>备份与迁移：</strong>
                                     <ul className="list-disc pl-5 mt-1.5 space-y-1">
                                         <li>
-                                            使用应用内置的本地备份导出功能（<code className={codeClass}>.wk8backup.zip</code>）时，导出文件<strong>严格排除</strong>账号凭据、会话 Cookie、头像缓存和本地网络路由配置。
+                                            使用应用内置的本地备份导出功能（<code className={codeClass}>.wk8backup.zip</code>）时，导出文件<strong>严格排除</strong>账号凭据、会话 Cookie、头像缓存、本地网络路由配置以及本机邮箱验证凭证与设备密钥。
                                         </li>
                                         <li>
-                                            若您的 Android 系统开启了“Android 自动备份”（Auto Backup），系统可能会按 Google 的备份机制加密备份应用数据至您的 Google 账号，您可在 Android 系统设置中关闭该功能。
+                                            若您的 Android 系统开启了“Android 自动备份”（Auto Backup）或设备迁移，我们已通过系统规则排除账号凭据与本机邮箱验证凭证/密钥文件；其余数据可能按 Google 的备份机制加密备份至您的 Google 账号，您可在 Android 系统设置中关闭该功能。
                                         </li>
                                     </ul>
                                 </li>
@@ -549,13 +579,16 @@ const PrivacyPage = () => {
                                     <strong>Wenku8 Account Credentials (Optional):</strong> You can browse and read without signing in. If you choose to sign in with an existing Wenku8.com account, the App stores your username/email and password locally in encoded form (<code className={codeClass}>cert.wk8</code>), along with your cached avatar and session cookie (<code className={codeClass}>PHPSESSID</code>), solely to maintain your login session and sync your Wenku8 cloud bookshelf. Signing out clears locally stored credentials and session tokens.
                                 </li>
                                 <li>
+                                    <strong>Optional Email Verification Lease &amp; Local Device Key:</strong> If you voluntarily use the in-app email verification feature (independent of your Wenku8 account), the App stores a signed offline verification lease and a locally generated device key in app-private storage, sealed strictly on-device using local device characteristics (<code className={codeClass}>ANDROID_ID</code>, app package name, and static hardware identifiers) to prevent cross-device file copying (<strong>these local characteristics never leave your device</strong>). You can clear the local lease anytime via &ldquo;Sign out on this device&rdquo;.
+                                </li>
+                                <li>
                                     <strong>Backups &amp; Migration:</strong>
                                     <ul className="list-disc pl-5 mt-1.5 space-y-1">
                                         <li>
-                                            Manual local backup archives (<code className={codeClass}>.wk8backup.zip</code>) exported from the App <strong>strictly exclude</strong> account credentials, session cookies, cached avatars, and local routing preferences.
+                                            Manual local backup archives (<code className={codeClass}>.wk8backup.zip</code>) exported from the App <strong>strictly exclude</strong> account credentials, session cookies, cached avatars, local routing preferences, and local email-verification leases/device keys.
                                         </li>
                                         <li>
-                                            If Android Auto Backup is enabled on your device, Android may back up app data to your Google account under Google&rsquo;s backup controls; you can disable this in your Android system settings.
+                                            Android Auto Backup and device-to-device transfer rules also explicitly exclude account credentials and local email-verification files; remaining app data may be backed up to your Google account under Google&rsquo;s controls, which you can disable in Android system settings.
                                         </li>
                                     </ul>
                                 </li>
@@ -635,6 +668,21 @@ const PrivacyPage = () => {
                                 </li>
                                 <li>仅在缓存未命中时，临时使用访问者 IP 地址进行短期访问频率限制以保护上游服务。</li>
                             </ul>
+
+                            <h3 className={`text-base md:text-lg font-semibold pt-2 ${darkMode ? 'text-white' : 'text-slate-900'}`}>
+                                3.5 可选邮箱验证与赞助者权益同步
+                            </h3>
+                            <ul className="list-disc pl-5 space-y-1.5">
+                                <li>
+                                    本功能<strong>完全可选</strong>。未验证用户不会产生任何验证类网络请求或记录；仅当您主动输入邮箱请求验证码、验证激活或已验证设备按节流周期静默续期时触发。
+                                </li>
+                                <li>
+                                    <strong>处理的数据：</strong>您主动提交的电子邮箱地址（用于匹配赞助记录并通过 <code className={codeClass}>{VERIFICATION_SUPPORT_EMAIL}</code> 发送 6 位一次性验证码或激活指引邮件）、应用在您设备上生成的随机非对称公钥指纹及设备型号名称（用于执行每邮箱最多 7 台设备的配额管理与签发 30 天离线凭证），以及用于防暴力破解与防滥用的请求 IP、国家/地区、ASN 与安全审计时间戳。
+                                </li>
+                                <li>
+                                    <strong>隐私隔离与最小化：</strong>6 位一次性验证码仅以加盐哈希形式短期保存（10 分钟内有效）；未匹配任何记录的邮箱不会以明文落库；该验证链路与上游 Wenku8 服务器、广告 SDK 及常规中继流量分析完全隔离。
+                                </li>
+                            </ul>
                         </>
                     ) : (
                         <>
@@ -696,6 +744,21 @@ const PrivacyPage = () => {
                                     Share pages are stateless, public, read-only previews that ignore cookies, load no ads or third-party trackers, and enforce <code className={codeClass}>Referrer-Policy: no-referrer</code>.
                                 </li>
                                 <li>Client IP is used solely for temporary rate limiting on cache misses to protect upstream infrastructure.</li>
+                            </ul>
+
+                            <h3 className={`text-base md:text-lg font-semibold pt-2 ${darkMode ? 'text-white' : 'text-slate-900'}`}>
+                                3.5 Optional Email Verification &amp; Supporter Entitlement Sync
+                            </h3>
+                            <ul className="list-disc pl-5 space-y-1.5">
+                                <li>
+                                    This feature is <strong>strictly optional</strong>. Unverified installations make zero verification requests and generate no verification records; requests occur only when you voluntarily enter an email address for verification or when an already-verified device periodically renews its offline lease.
+                                </li>
+                                <li>
+                                    <strong>Data Processed:</strong> The email address you submit (to match supporter records and send 6-digit one-time verification codes or activation guides from <code className={codeClass}>{VERIFICATION_SUPPORT_EMAIL}</code>), your device-generated random asymmetric public key fingerprint and device model label (to enforce the 7-device limit and issue 30-day signed offline leases), and edge security metadata (IP address, country/ASN, and audit timestamps) for rate limiting and abuse prevention.
+                                </li>
+                                <li>
+                                    <strong>Isolation &amp; Minimization:</strong> One-time codes are stored only as salted hashes expiring in 10 minutes; unrecognized email addresses are never stored in plaintext; verification requests are strictly isolated from upstream Wenku8 servers, advertising SDKs, and general relay analytics.
+                                </li>
                             </ul>
                         </>
                     )}
@@ -801,10 +864,10 @@ const PrivacyPage = () => {
                             </p>
                             <ol className="list-decimal pl-5 space-y-2">
                                 <li>
-                                    <strong>履行服务所必需（GDPR 第 6(1)(b) 条）：</strong>响应您在应用内发起的内容浏览、账号会话转发、云端书架同步、书籍分享预览及主动触发的网络诊断请求。
+                                    <strong>履行服务所必需（GDPR 第 6(1)(b) 条）：</strong>响应您在应用内发起的内容浏览、账号会话转发、云端书架同步、书籍分享预览、主动触发的网络诊断，以及您自愿发起的可选邮箱验证与赞助者权益激活/续期请求。
                                 </li>
                                 <li>
-                                    <strong>合法权益（GDPR 第 6(1)(f) 条）：</strong>维护中继服务安全、防止恶意爬虫与滥用（限流/WAF 协同）、监控和降低网络延迟、通过 Crashlytics 修复应用崩溃以提升稳定性。
+                                    <strong>合法权益（GDPR 第 6(1)(f) 条）：</strong>维护中继服务安全、防止恶意爬虫与验证接口滥用（限流、设备配额管理与 WAF 协同）、监控和降低网络延迟、通过 Crashlytics 修复应用崩溃以提升稳定性。
                                 </li>
                                 <li>
                                     <strong>您的同意（GDPR 第 6(1)(a) 条）：</strong>在适用法律要求的情况下，用于个性化广告投放（Google AdMob / AdSense）及相关分析。您可随时撤回同意或选择接收非个性化广告。
@@ -818,10 +881,10 @@ const PrivacyPage = () => {
                             </p>
                             <ol className="list-decimal pl-5 space-y-2">
                                 <li>
-                                    <strong>Performance of a Contract / Service Request (Art. 6(1)(b) GDPR):</strong> Relaying API requests, maintaining your Wenku8 session and cloud bookshelf sync, serving share previews, and running user-initiated network diagnostics.
+                                    <strong>Performance of a Contract / Service Request (Art. 6(1)(b) GDPR):</strong> Relaying API requests, maintaining your Wenku8 session and cloud bookshelf sync, serving share previews, running user-initiated network diagnostics, and fulfilling optional email verification or supporter entitlement requests you initiate.
                                 </li>
                                 <li>
-                                    <strong>Legitimate Interests (Art. 6(1)(f) GDPR):</strong> Protecting our relay against abuse and scraping, monitoring and optimizing regional latency, and diagnosing crashes via Crashlytics to keep the App reliable.
+                                    <strong>Legitimate Interests (Art. 6(1)(f) GDPR):</strong> Protecting our relay and verification endpoints against abuse, scraping, and unauthorized credential sharing (rate limiting, device-quota enforcement, and WAF coordination), monitoring regional latency, and diagnosing crashes via Crashlytics.
                                 </li>
                                 <li>
                                     <strong>Consent (Art. 6(1)(a) GDPR):</strong> Serving personalized advertising (Google AdMob / AdSense) and analytics where required by applicable law. You may withdraw consent or switch to non-personalized ads at any time.
@@ -852,6 +915,9 @@ const PrivacyPage = () => {
                                 <strong>Firebase Crashlytics / Analytics 与 Google AdMob：</strong>遵循 Google / Firebase 的数据保留政策（Crashlytics 崩溃报告默认保留 90 天；Analytics 事件数据通常保留 2 至 14 个月）。
                             </li>
                             <li>
+                                <strong>可选邮箱验证与赞助者权益记录：</strong>6 位一次性验证码挑战在 10 分钟内过期失效；设备绑定记录保留至您点击“退出本机认证”、超过 7 台设备上限被自动轮换或申请删除为止；赞助者邮箱与权益核验记录用于持续为您提供已解锁的权益，您可随时发邮件至 <a href={VERIFICATION_SUPPORT_MAILTO} className="underline text-blue-500">{VERIFICATION_SUPPORT_EMAIL}</a> 或 <a href={CONTACT_MAILTO} className="underline text-blue-500">{CONTACT_EMAIL}</a> 要求更正、更换邮箱或彻底删除。
+                            </li>
+                            <li>
                                 <strong>支持与反馈邮件：</strong>在处理完您的咨询或您要求删除后予以清理。
                             </li>
                         </ul>
@@ -868,6 +934,9 @@ const PrivacyPage = () => {
                             </li>
                             <li>
                                 <strong>Firebase Crashlytics / Analytics &amp; Google AdMob:</strong> Retained according to Google/Firebase retention policies (e.g., 90 days for Crashlytics reports; 2–14 months for Analytics event data).
+                            </li>
+                            <li>
+                                <strong>Optional Email Verification &amp; Supporter Records:</strong> One-time verification challenges expire within 10 minutes; device bindings are kept until you sign out on that device, exceed the 7-device limit (FIFO rotation), or request deletion; supporter email and entitlement records are retained to keep your unlocked benefits active and will be updated or deleted upon request via <a href={VERIFICATION_SUPPORT_MAILTO} className="underline text-blue-500">{VERIFICATION_SUPPORT_EMAIL}</a> or <a href={CONTACT_MAILTO} className="underline text-blue-500">{CONTACT_EMAIL}</a>.
                             </li>
                             <li>
                                 <strong>Support Emails:</strong> Retained only as long as necessary to resolve your inquiry or until you request deletion.
@@ -916,7 +985,9 @@ const PrivacyPage = () => {
                                 </li>
                                 <li>
                                     <strong>向我们提交隐私请求：</strong>请发送邮件至{' '}
-                                    <a href={CONTACT_MAILTO} className="underline text-blue-500">{CONTACT_EMAIL}</a>。请注意，由于我们不维护独立的个人用户账号库，对于中继运维日志等纯技术数据，我们可能需要您提供必要的技术信息（如大致访问时间与 IP）以核实，或因无法关联到特定自然人而无法单独定位。
+                                    <a href={CONTACT_MAILTO} className="underline text-blue-500">{CONTACT_EMAIL}</a>{' '}
+                                    （如涉及可选邮箱验证或赞助者记录的查询、更换邮箱或删除，也可直接联系{' '}
+                                    <a href={VERIFICATION_SUPPORT_MAILTO} className="underline text-blue-500">{VERIFICATION_SUPPORT_EMAIL}</a>）。对于中继运维日志等纯技术数据，由于我们不维护通用的阅读账号库，可能需要您提供必要的技术信息（如大致访问时间与 IP）以核实，或因无法关联到特定自然人而无法单独定位。
                                 </li>
                                 <li>
                                     <strong>向监管机构申诉：</strong>若您位于 EEA、英国或瑞士，您有权向当地的数据保护监管机构提出申诉。
@@ -940,7 +1011,10 @@ const PrivacyPage = () => {
                                 </li>
                                 <li>
                                     <strong>Submit a Privacy Request:</strong> Contact us at{' '}
-                                    <a href={CONTACT_MAILTO} className="underline text-blue-500">{CONTACT_EMAIL}</a>. Because we do not maintain our own user account database, requests regarding technical relay logs may require identifying details (such as approximate timestamp and IP address) or may not be linkable to a specific individual.
+                                    <a href={CONTACT_MAILTO} className="underline text-blue-500">{CONTACT_EMAIL}</a>{' '}
+                                    (or{' '}
+                                    <a href={VERIFICATION_SUPPORT_MAILTO} className="underline text-blue-500">{VERIFICATION_SUPPORT_EMAIL}</a>{' '}
+                                    to access, update, or delete optional email-verification and bound-device records). For purely technical relay logs, identifying details (such as approximate timestamp and IP address) may be required or logs may not be linkable to a specific individual.
                                 </li>
                                 <li>
                                     <strong>Supervisory Authority:</strong> EEA, UK, and Swiss residents also have the right to lodge a complaint with their local data protection authority.
