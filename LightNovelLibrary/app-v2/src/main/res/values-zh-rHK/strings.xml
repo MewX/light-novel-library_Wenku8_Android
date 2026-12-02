@@ -569,6 +569,10 @@
     <string name="footprint_heatmap_legend_less">少</string>
     <string name="footprint_heatmap_legend_more">多</string>
     <string name="footprint_heatmap_selected_day_format">%1$s · 閱讀 %2$d 分鐘 · %3$s 字</string>
+    <string name="footprint_reset_stats_action">清空閱讀統計</string>
+    <string name="footprint_reset_stats_dialog_title">清空閱讀統計？</string>
+    <string name="footprint_reset_stats_dialog_message">將清空所有閱讀時長、字數、連續閱讀紀錄與熱力圖資料，不會刪除閱讀歷史進度與書籤筆記。此操作無法復原。</string>
+    <string name="footprint_reset_stats_confirm">確認清空</string>
     <string name="footprint_history_empty">暫無閱讀歷史，開啟任意小說章節後將自動記錄進度</string>
     <string name="footprint_history_continue_action">繼續閱讀</string>
     <string name="footprint_bookmarks_search_placeholder">搜尋書名、章節、摘錄或筆記…</string>

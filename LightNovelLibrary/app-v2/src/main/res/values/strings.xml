@@ -569,6 +569,10 @@
     <string name="footprint_heatmap_legend_less">少</string>
     <string name="footprint_heatmap_legend_more">多</string>
     <string name="footprint_heatmap_selected_day_format">%1$s · 阅读 %2$d 分钟 · %3$s 字</string>
+    <string name="footprint_reset_stats_action">清空阅读统计</string>
+    <string name="footprint_reset_stats_dialog_title">清空阅读统计？</string>
+    <string name="footprint_reset_stats_dialog_message">将清空所有阅读时长、字数、连续阅读纪录与热力图数据，不会删除阅读历史进度与书签笔记。此操作无法撤销。</string>
+    <string name="footprint_reset_stats_confirm">确认清空</string>
     <string name="footprint_history_empty">暂无阅读历史，打开任意小说章节后将自动记录进度</string>
     <string name="footprint_history_continue_action">继续阅读</string>
     <string name="footprint_bookmarks_search_placeholder">搜索书名、章节、摘录或笔记…</string>

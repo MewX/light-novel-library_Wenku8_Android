@@ -47,6 +47,8 @@ import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -62,6 +64,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -137,6 +140,9 @@ object ReadingFootprintTestTags {
     const val HEATMAP_GRID = "reading_footprint_heatmap_grid"
     const val HEATMAP_CELL_PREFIX = "reading_footprint_cell_"
     const val HEATMAP_SELECTED_LABEL = "reading_footprint_selected_day_label"
+    const val RESET_STATS_BUTTON = "reading_footprint_reset_stats_button"
+    const val RESET_STATS_CONFIRM_BUTTON = "reading_footprint_reset_stats_confirm"
+    const val RESET_STATS_CANCEL_BUTTON = "reading_footprint_reset_stats_cancel"
     const val HISTORY_ITEM_PREFIX = "reading_footprint_history_"
     const val HISTORY_RESUME_PREFIX = "reading_footprint_resume_"
     const val BOOKMARK_SEARCH_INPUT = "reading_footprint_bookmark_search"
@@ -517,6 +523,7 @@ fun ReadingFootprintScreen(
     val coroutineScope = rememberCoroutineScope()
 
     var selectedTab by rememberSaveable(initialTab) { mutableStateOf(initialTab) }
+    var showResetStatsDialog by rememberSaveable { mutableStateOf(false) }
     val sessions by database.readingSessionDao()
         .observeAllSessions()
         .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -652,6 +659,7 @@ fun ReadingFootprintScreen(
                 ReadingStatsHeatmapTabContent(
                     stats = stats,
                     todayEpochDay = todayEpochDay,
+                    hasReadingSessions = sessions.isNotEmpty(),
                     onSharePoster = {
                         coroutineScope.launch {
                             runCatching {
@@ -663,6 +671,7 @@ fun ReadingFootprintScreen(
                             }
                         }
                     },
+                    onRequestResetStats = { showResetStatsDialog = true },
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding),
@@ -709,13 +718,51 @@ fun ReadingFootprintScreen(
             }
         }
     }
+
+    if (showResetStatsDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetStatsDialog = false },
+            title = {
+                Text(text = stringResource(R.string.footprint_reset_stats_dialog_title))
+            },
+            text = {
+                Text(text = stringResource(R.string.footprint_reset_stats_dialog_message))
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetStatsDialog = false
+                        coroutineScope.launch {
+                            database.readingSessionDao().deleteAllSessions()
+                        }
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                    modifier = Modifier.testTag(ReadingFootprintTestTags.RESET_STATS_CONFIRM_BUTTON),
+                ) {
+                    Text(text = stringResource(R.string.footprint_reset_stats_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showResetStatsDialog = false },
+                    modifier = Modifier.testTag(ReadingFootprintTestTags.RESET_STATS_CANCEL_BUTTON),
+                ) {
+                    Text(text = stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
 }
 
 @Composable
 private fun ReadingStatsHeatmapTabContent(
     stats: ReadingActivityStats,
     todayEpochDay: Long,
+    hasReadingSessions: Boolean,
     onSharePoster: () -> Unit,
+    onRequestResetStats: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isEinkMode = LocalEinkMode.current
@@ -1088,6 +1135,35 @@ private fun ReadingStatsHeatmapTabContent(
                             Icon(imageVector = Icons.Outlined.Share, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(text = stringResource(R.string.footprint_action_share_poster))
+                        }
+                    }
+                }
+            }
+
+            if (hasReadingSessions) {
+                item(key = "stats_reset_sessions_action") {
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        TextButton(
+                            onClick = onRequestResetStats,
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = if (isEinkMode) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
+                            ),
+                            modifier = Modifier.testTag(ReadingFootprintTestTags.RESET_STATS_BUTTON),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(text = stringResource(R.string.footprint_reset_stats_action))
                         }
                     }
                 }

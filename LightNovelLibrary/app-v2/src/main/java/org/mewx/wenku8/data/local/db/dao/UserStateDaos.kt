@@ -245,6 +245,9 @@ interface ReadingSessionDao {
         """,
     )
     fun observeTotalCharactersRead(): Flow<Long>
+
+    @Query("DELETE FROM reading_sessions")
+    suspend fun deleteAllSessions()
 }
 
 @Dao

@@ -389,6 +389,133 @@ class ReadingFootprintAndWidgetTest {
     }
 
     @Test
+    fun readingFootprintScreen_resetStatsConfirmation_clearsSessionsWhilePreservingHistoryAndBookmarks() {
+        val todayDay = LocalDate.of(2026, 11, 17).toEpochDay()
+        runBlocking {
+            database.novelDao().upsertNovel(
+                NovelEntity(
+                    aid = 1306,
+                    title = "奇诺之旅",
+                    author = "时雨泽惠一",
+                    inBookshelf = true,
+                    metaSyncedAtMs = 1_700_000_000_000L,
+                ),
+            )
+            database.readingSessionDao().insertSession(
+                ReadingSessionEntity(
+                    aid = 1306,
+                    cid = 1001,
+                    dateEpochDay = todayDay - 1,
+                    durationSeconds = 1_500,
+                    charactersRead = 9_200,
+                ),
+            )
+            database.readingSessionDao().insertSession(
+                ReadingSessionEntity(
+                    aid = 1306,
+                    cid = 1002,
+                    dateEpochDay = todayDay,
+                    durationSeconds = 2_400,
+                    charactersRead = 15_600,
+                ),
+            )
+            database.readingProgressDao().upsertProgress(
+                ReadingProgressEntity(
+                    aid = 1306,
+                    vid = 101,
+                    cid = 1002,
+                    volumeTitle = "第一卷",
+                    chapterTitle = "第二话",
+                    paragraphIndex = 12,
+                    charOffset = 4,
+                    progressPermille = 520,
+                    updatedAtMs = 1_700_050_000_000L,
+                ),
+            )
+            database.bookmarkNoteDao().upsertBookmarkNote(
+                BookmarkNoteEntity(
+                    id = 601L,
+                    aid = 1306,
+                    vid = 101,
+                    cid = 1001,
+                    chapterTitle = "第一话",
+                    startParagraph = 4,
+                    startChar = 0,
+                    endParagraph = 4,
+                    endChar = 16,
+                    snippetText = "世界并不美丽，但也因此美丽无比。",
+                    noteMarkdown = "保留书签",
+                    createdAtMs = 1_700_010_000_000L,
+                ),
+            )
+        }
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                ReadingFootprintScreen(
+                    database = database,
+                    initialTab = ReadingFootprintTab.STATS,
+                    todayEpochDay = todayDay,
+                    onNavigateBack = {},
+                    onOpenReader = {},
+                    onOpenNovelDetail = {},
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule
+                .onAllNodesWithTag(ReadingFootprintTestTags.RESET_STATS_BUTTON)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ReadingFootprintTestTags.CURRENT_STREAK_VALUE)
+            .assertTextEquals("2 天")
+
+        // 1. Open dialog and cancel -> sessions must remain untouched
+        composeTestRule.onNodeWithTag(ReadingFootprintTestTags.RESET_STATS_BUTTON)
+            .performScrollTo()
+            .performClick()
+        composeTestRule.onNodeWithTag(ReadingFootprintTestTags.RESET_STATS_CANCEL_BUTTON)
+            .assertIsDisplayed()
+            .performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(2, runBlocking { database.readingSessionDao().getAllSessions().size })
+
+        // 2. Open dialog and confirm -> sessions cleared, history & bookmarks strictly preserved!
+        composeTestRule.onNodeWithTag(ReadingFootprintTestTags.RESET_STATS_BUTTON)
+            .performScrollTo()
+            .performClick()
+        composeTestRule.onNodeWithTag(ReadingFootprintTestTags.RESET_STATS_CONFIRM_BUTTON)
+            .assertIsDisplayed()
+            .performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            runBlocking { database.readingSessionDao().getAllSessions().isEmpty() }
+        }
+
+        composeTestRule.onNodeWithTag(ReadingFootprintTestTags.CURRENT_STREAK_VALUE)
+            .assertTextEquals("0 天")
+        composeTestRule.onNodeWithTag(ReadingFootprintTestTags.DAILY_AVERAGE_VALUE)
+            .assertTextEquals("0 分钟/天")
+        assertTrue(
+            "Reset button should hide once reading_sessions is empty",
+            composeTestRule
+                .onAllNodesWithTag(ReadingFootprintTestTags.RESET_STATS_BUTTON)
+                .fetchSemanticsNodes()
+                .isEmpty(),
+        )
+        assertNotNull(
+            "Reading history progress must NOT be deleted when resetting statistics",
+            runBlocking { database.readingProgressDao().getProgressForNovel(1306) },
+        )
+        assertEquals(
+            "Bookmarks/notes must NOT be deleted when resetting statistics",
+            1,
+            runBlocking { database.bookmarkNoteDao().getAllBookmarkNotes().size },
+        )
+    }
+
+    @Test
     fun continueReadingWidget_resolvesProgressFallback_buildsRemoteViews_andRoundTripsDeepLinkIntent() {
         val tempFilesDir = File(context.cacheDir, "widget_test_files").apply {
             deleteRecursively()
