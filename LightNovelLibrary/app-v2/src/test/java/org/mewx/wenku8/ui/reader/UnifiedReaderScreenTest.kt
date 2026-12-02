@@ -3099,6 +3099,34 @@ class UnifiedReaderScreenTest {
     }
 
     @Test
+    fun chapterCharRangeSet_mergesOverlapsGapsAndPartialCreditsAccurately() {
+        val set = ChapterCharRangeSet()
+        // Empty / invalid inputs
+        assertEquals(0, set.uncoveredCount(100, 100))
+        assertEquals(0, set.uncoveredCount(200, 100))
+        assertEquals(0, set.creditUncovered(0, 500, 0))
+        assertEquals(0, set.creditUncovered(100, 100, 50))
+
+        // Partial credit on [0, 500) -> credits [0, 200)
+        assertEquals(500, set.uncoveredCount(0, 500))
+        assertEquals(200, set.creditUncovered(0, 500, 200))
+        assertEquals(300, set.uncoveredCount(0, 500))
+
+        // Remaining credit on same [0, 500) merges seamlessly into [0, 500)
+        assertEquals(300, set.creditUncovered(0, 500, 400))
+        assertEquals(0, set.uncoveredCount(0, 500))
+        // Sub-range after font reflow has 0 uncovered chars
+        assertEquals(0, set.uncoveredCount(120, 420))
+
+        // Disjoint interval [700, 900) leaves gap [500, 700)
+        assertEquals(200, set.creditUncovered(700, 900, 500))
+        assertEquals(200, set.uncoveredCount(400, 800))
+        // Bridging credit across [400, 1000) fills [500, 700) (200) + [900, 950) (50) = 250
+        assertEquals(250, set.creditUncovered(400, 1000, 250))
+        assertEquals(50, set.uncoveredCount(400, 1000))
+    }
+
+    @Test
     fun readerSessionDurationTracker_pausesInBackgroundExcludesSleepHoursAndDedupsChapterPages() {
         val tracker = ReaderSessionDurationTracker(
             initialCid = 101,
@@ -3108,59 +3136,64 @@ class UnifiedReaderScreenTest {
         assertTrue(tracker.isRunning)
         assertEquals(101, tracker.activeCid)
 
-        tracker.recordPageVisited(cid = 101, pageIndexInChapter = 0, characterCountOnPage = 400)
-        // Duplicate visit on same page must not double-count characters
-        tracker.recordPageVisited(cid = 101, pageIndexInChapter = 0, characterCountOnPage = 400)
-        // Invalid cid / zero-char page ignored
-        tracker.recordPageVisited(cid = 0, pageIndexInChapter = 1, characterCountOnPage = 200)
-        tracker.recordPageVisited(cid = 101, pageIndexInChapter = 1, characterCountOnPage = 0)
+        tracker.onPageEntered(cid = 101, charStart = 0, charEnd = 400, nowElapsedMs = 1_000L)
+        // Redundant re-entry on exact same char range is a no-op
+        tracker.onPageEntered(cid = 101, charStart = 0, charEnd = 400, nowElapsedMs = 1_000L)
+        // Invalid / mismatched cid ignored
+        tracker.onPageEntered(cid = 0, charStart = 0, charEnd = 200, nowElapsedMs = 1_000L)
+        tracker.onPageEntered(cid = 999, charStart = 0, charEnd = 200, nowElapsedMs = 1_000L)
 
-        // Read 10.4s in foreground, then ON_PAUSE -> ON_STOP
-        tracker.onPaused(nowElapsedMs = 11_400L)
+        // Read 16.4s in foreground (16.4s * 25 chars/s = 410 >= 400), then ON_PAUSE -> ON_STOP
+        tracker.onPaused(nowElapsedMs = 17_400L)
         assertFalse(tracker.isRunning)
         // Redundant pause is a no-op
-        tracker.onPaused(nowElapsedMs = 11_420L)
+        tracker.onPaused(nowElapsedMs = 17_420L)
 
         val stopFlush = tracker.consumeFlushable(
-            nowElapsedMs = 11_450L,
-            clearVisitedPages = false,
+            nowElapsedMs = 17_450L,
+            clearCreditedRanges = false,
             preserveSubSecondRemainder = true,
             stopRunning = true,
         )
         assertEquals(
-            FlushableReadingSession(cid = 101, durationSeconds = 10, charactersRead = 400),
+            FlushableReadingSession(cid = 101, durationSeconds = 16, charactersRead = 400),
             stopFlush,
         )
         assertFalse(tracker.isRunning)
 
         // 8 hours pass in background/deep sleep; flushing while paused must emit nothing
-        val afterEightHoursMs = 11_450L + 8L * 3_600_000L
+        val afterEightHoursMs = 17_450L + 8L * 3_600_000L
         assertNull(
             tracker.consumeFlushable(
                 nowElapsedMs = afterEightHoursMs,
-                clearVisitedPages = false,
+                clearCreditedRanges = false,
                 preserveSubSecondRemainder = true,
                 stopRunning = true,
             ),
         )
 
-        // Return to foreground: flipping back to page 0 must NOT double-count, new page 1 DOES count
+        // Return to foreground: staying on page 0 must NOT double-count, new page 1 DOES count
         tracker.onResumed(nowElapsedMs = afterEightHoursMs)
         assertTrue(tracker.isRunning)
         // Redundant resume while already running keeps the original start timestamp
         tracker.onResumed(nowElapsedMs = afterEightHoursMs + 500L)
-        tracker.recordPageVisited(cid = 101, pageIndexInChapter = 0, characterCountOnPage = 400)
-        tracker.recordPageVisited(cid = 101, pageIndexInChapter = 1, characterCountOnPage = 350)
+        tracker.onPageEntered(cid = 101, charStart = 0, charEnd = 400, nowElapsedMs = afterEightHoursMs)
+        // Spend 5s on already-read page 0, then flip to page 1 [400, 750) and read 15.8s (+ 400ms remainder = 21.2s -> 21s)
+        tracker.onPageEntered(
+            cid = 101,
+            charStart = 400,
+            charEnd = 750,
+            nowElapsedMs = afterEightHoursMs + 5_000L,
+        )
 
-        // Read 5.8s more (+ 400ms preserved remainder = 6.2s -> 6s) and exit reader
         val exitFlush = tracker.consumeFlushable(
-            nowElapsedMs = afterEightHoursMs + 5_800L,
-            clearVisitedPages = true,
+            nowElapsedMs = afterEightHoursMs + 20_800L,
+            clearCreditedRanges = true,
             preserveSubSecondRemainder = false,
             stopRunning = true,
         )
         assertEquals(
-            FlushableReadingSession(cid = 101, durationSeconds = 6, charactersRead = 350),
+            FlushableReadingSession(cid = 101, durationSeconds = 21, charactersRead = 350),
             exitFlush,
         )
         assertFalse(tracker.isRunning)
@@ -3173,34 +3206,34 @@ class UnifiedReaderScreenTest {
             initiallyResumed = true,
             initialElapsedMs = 0L,
         )
-        tracker.recordPageVisited(cid = 201, pageIndexInChapter = 0, characterCountOnPage = 300)
+        tracker.onPageEntered(cid = 201, charStart = 0, charEnd = 300, nowElapsedMs = 0L)
 
-        // 5s foreground -> 30s translucent overlay (ON_PAUSE without ON_STOP) -> 10s foreground
-        tracker.onPaused(nowElapsedMs = 5_000L)
-        tracker.onResumed(nowElapsedMs = 35_000L)
-        tracker.recordPageVisited(cid = 201, pageIndexInChapter = 1, characterCountOnPage = 250)
+        // 12s foreground -> 30s translucent overlay (ON_PAUSE without ON_STOP) -> 10s foreground on page 1
+        tracker.onPaused(nowElapsedMs = 12_000L)
+        tracker.onResumed(nowElapsedMs = 42_000L)
+        tracker.onPageEntered(cid = 201, charStart = 300, charEnd = 550, nowElapsedMs = 42_000L)
 
-        // Switching to chapter 202 flushes a single 15s segment and resets page deduplication
-        val chapterSwitchFlush = tracker.onChapterChanged(nextCid = 202, nowElapsedMs = 45_000L)
+        // Switching to chapter 202 flushes a single 22s segment (300 + 250 = 550 chars)
+        val chapterSwitchFlush = tracker.onChapterChanged(nextCid = 202, nowElapsedMs = 52_000L)
         assertEquals(
-            FlushableReadingSession(cid = 201, durationSeconds = 15, charactersRead = 550),
+            FlushableReadingSession(cid = 201, durationSeconds = 22, charactersRead = 550),
             chapterSwitchFlush,
         )
         assertEquals(202, tracker.activeCid)
         assertTrue(tracker.isRunning)
 
         // Same-chapter and invalid-cid calls are no-ops
-        assertNull(tracker.onChapterChanged(nextCid = 202, nowElapsedMs = 46_000L))
-        assertNull(tracker.onChapterChanged(nextCid = 0, nowElapsedMs = 46_000L))
+        assertNull(tracker.onChapterChanged(nextCid = 202, nowElapsedMs = 53_000L))
+        assertNull(tracker.onChapterChanged(nextCid = 0, nowElapsedMs = 53_000L))
 
-        tracker.recordPageVisited(cid = 202, pageIndexInChapter = 0, characterCountOnPage = 500)
+        tracker.onPageEntered(cid = 202, charStart = 0, charEnd = 500, nowElapsedMs = 52_000L)
         val finalFlush = tracker.consumeFlushable(
-            nowElapsedMs = 52_000L,
-            clearVisitedPages = true,
+            nowElapsedMs = 72_000L,
+            clearCreditedRanges = true,
             stopRunning = true,
         )
         assertEquals(
-            FlushableReadingSession(cid = 202, durationSeconds = 7, charactersRead = 500),
+            FlushableReadingSession(cid = 202, durationSeconds = 20, charactersRead = 500),
             finalFlush,
         )
     }
@@ -3214,11 +3247,13 @@ class UnifiedReaderScreenTest {
             initialElapsedMs = 1_000L,
         )
         assertFalse(bgTracker.isRunning)
+        // Page entered while unresumed must not accumulate dwell until ON_RESUME
+        bgTracker.onPageEntered(cid = 301, charStart = 0, charEnd = 0, nowElapsedMs = 1_000L)
         val twoHoursLater = 1_000L + 2L * 3_600_000L
         assertNull(
             bgTracker.consumeFlushable(
                 nowElapsedMs = twoHoursLater,
-                clearVisitedPages = false,
+                clearCreditedRanges = false,
                 preserveSubSecondRemainder = true,
                 stopRunning = true,
             ),
@@ -3229,38 +3264,45 @@ class UnifiedReaderScreenTest {
             FlushableReadingSession(cid = 301, durationSeconds = 12, charactersRead = 0),
             bgTracker.consumeFlushable(
                 nowElapsedMs = twoHoursLater + 12_050L,
-                clearVisitedPages = true,
+                clearCreditedRanges = true,
                 stopRunning = true,
             ),
         )
 
-        // Sub-second with chars rounds up to 1s and does NOT leave a remainder behind
-        val shortWithChars = ReaderSessionDurationTracker(
+        // Sub-second rapid flip on a 280-char page must be filtered as rapid flip (0 chars, <3s -> null)
+        val rapidBounce = ReaderSessionDurationTracker(
             initialCid = 302,
             initiallyResumed = true,
             initialElapsedMs = 0L,
         )
-        shortWithChars.recordPageVisited(cid = 302, pageIndexInChapter = 0, characterCountOnPage = 280)
-        shortWithChars.onPaused(nowElapsedMs = 400L)
-        assertEquals(
-            FlushableReadingSession(cid = 302, durationSeconds = 1, charactersRead = 280),
-            shortWithChars.consumeFlushable(
-                nowElapsedMs = 450L,
-                clearVisitedPages = false,
-                preserveSubSecondRemainder = true,
-                stopRunning = true,
-            ),
-        )
+        rapidBounce.onPageEntered(cid = 302, charStart = 0, charEnd = 280, nowElapsedMs = 0L)
+        rapidBounce.onPaused(nowElapsedMs = 400L)
         assertNull(
-            shortWithChars.consumeFlushable(
-                nowElapsedMs = 100_000L,
-                clearVisitedPages = true,
+            rapidBounce.consumeFlushable(
+                nowElapsedMs = 450L,
+                clearCreditedRanges = true,
                 stopRunning = true,
             ),
         )
 
-        // Sub-second with 0 chars preserves remainder across ON_STOP, accumulates after resume,
-        // and drops cleanly if disposed without returning
+        // Short chapter-ending page (20 chars read in 1.0s -> 1,200 chars/min <= 1,500) IS credited!
+        val shortEndingPage = ReaderSessionDurationTracker(
+            initialCid = 305,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        shortEndingPage.onPageEntered(cid = 305, charStart = 4_000, charEnd = 4_020, nowElapsedMs = 0L)
+        assertEquals(
+            FlushableReadingSession(cid = 305, durationSeconds = 1, charactersRead = 20),
+            shortEndingPage.consumeFlushable(
+                nowElapsedMs = 1_000L,
+                clearCreditedRanges = true,
+                stopRunning = true,
+            ),
+        )
+
+        // Sub-threshold 0-char pause preserves remainder across ON_STOP, accumulates after resume,
+        // and emits once total >= 3s (e.g. admiring an illustration page)
         val subSecondZeroChars = ReaderSessionDurationTracker(
             initialCid = 303,
             initiallyResumed = true,
@@ -3270,17 +3312,17 @@ class UnifiedReaderScreenTest {
         assertNull(
             subSecondZeroChars.consumeFlushable(
                 nowElapsedMs = 450L,
-                clearVisitedPages = false,
+                clearCreditedRanges = false,
                 preserveSubSecondRemainder = true,
                 stopRunning = true,
             ),
         )
         subSecondZeroChars.onResumed(nowElapsedMs = 50_000L)
         assertEquals(
-            FlushableReadingSession(cid = 303, durationSeconds = 1, charactersRead = 0),
+            FlushableReadingSession(cid = 303, durationSeconds = 3, charactersRead = 0),
             subSecondZeroChars.consumeFlushable(
-                nowElapsedMs = 50_700L,
-                clearVisitedPages = true,
+                nowElapsedMs = 52_700L,
+                clearCreditedRanges = true,
                 stopRunning = true,
             ),
         )
@@ -3297,9 +3339,296 @@ class UnifiedReaderScreenTest {
             FlushableReadingSession(cid = 304, durationSeconds = 3, charactersRead = 0),
             zeroCidTracker.consumeFlushable(
                 nowElapsedMs = 8_000L,
-                clearVisitedPages = true,
+                clearCreditedRanges = true,
                 stopRunning = true,
             ),
+        )
+    }
+
+    @Test
+    fun readerSessionDurationTracker_rapidFlippingAndSkimming_suppressesFakeHighSpeedChars() {
+        // Issue #243 scenario: user rapidly flips through 20 pages (500 chars each, 500ms/page = 10s)
+        // to recap an older chapter after a new update drops.
+        val rapidTracker = ReaderSessionDurationTracker(
+            initialCid = 401,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        var nowMs = 0L
+        for (pageIdx in 0 until 20) {
+            rapidTracker.onPageEntered(
+                cid = 401,
+                charStart = pageIdx * 500,
+                charEnd = (pageIdx + 1) * 500,
+                nowElapsedMs = nowMs,
+            )
+            nowMs += 500L
+        }
+        val rapidFlush = rapidTracker.consumeFlushable(
+            nowElapsedMs = nowMs,
+            clearCreditedRanges = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            "Rapidly flipping 20 pages in 10s must record 0 credited characters instead of 10,000",
+            FlushableReadingSession(cid = 401, durationSeconds = 10, charactersRead = 0),
+            rapidFlush,
+        )
+
+        // Brief skimming (3s per 600-char page across 5 pages = 15s total):
+        // capped strictly at 25 chars/sec (75 chars/page -> 375 chars max = 1,500 chars/min),
+        // never 3,000 chars (12,000 chars/min).
+        val skimTracker = ReaderSessionDurationTracker(
+            initialCid = 402,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        var skimMs = 0L
+        for (pageIdx in 0 until 5) {
+            skimTracker.onPageEntered(
+                cid = 402,
+                charStart = pageIdx * 600,
+                charEnd = (pageIdx + 1) * 600,
+                nowElapsedMs = skimMs,
+            )
+            skimMs += 3_000L
+        }
+        val skimFlush = skimTracker.consumeFlushable(
+            nowElapsedMs = skimMs,
+            clearCreditedRanges = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            FlushableReadingSession(cid = 402, durationSeconds = 15, charactersRead = 375),
+            skimFlush,
+        )
+    }
+
+    @Test
+    fun readerSessionDurationTracker_reflowAndCrossChapterFlipBack_neverDoubleCountCharacters() {
+        val tracker = ReaderSessionDurationTracker(
+            initialCid = 501,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        // Enter [0, 500), dwell 1s (< 1.5s threshold), then typography reflow narrows page to [0, 380).
+        // Overlapping reflow carries over the 1s dwell rather than dropping it as a rapid flip.
+        tracker.onPageEntered(cid = 501, charStart = 0, charEnd = 500, nowElapsedMs = 0L)
+        tracker.onPageEntered(cid = 501, charStart = 0, charEnd = 380, nowElapsedMs = 1_000L)
+        // User reads 15s more (total 16s dwell -> credits all 380 chars), then drags font slider repeatedly
+        tracker.onPageEntered(cid = 501, charStart = 0, charEnd = 340, nowElapsedMs = 16_000L)
+        tracker.onPageEntered(cid = 501, charStart = 0, charEnd = 360, nowElapsedMs = 16_500L)
+        tracker.onPageEntered(cid = 501, charStart = 0, charEnd = 380, nowElapsedMs = 17_000L)
+
+        // Switch to chapter 502: chapter 501 must credit exactly 380 chars (zero phantom reflow chars!)
+        val ch501Flush = tracker.onChapterChanged(nextCid = 502, nowElapsedMs = 18_000L)
+        assertEquals(
+            FlushableReadingSession(cid = 501, durationSeconds = 18, charactersRead = 380),
+            ch501Flush,
+        )
+
+        // Read chapter 502 [0, 400) for 20s, then flip BACK to chapter 501 [0, 380) for 15s to recap
+        tracker.onPageEntered(cid = 502, charStart = 0, charEnd = 400, nowElapsedMs = 18_000L)
+        val ch502Flush = tracker.onChapterChanged(nextCid = 501, nowElapsedMs = 38_000L)
+        assertEquals(
+            FlushableReadingSession(cid = 502, durationSeconds = 20, charactersRead = 400),
+            ch502Flush,
+        )
+
+        tracker.onPageEntered(cid = 501, charStart = 0, charEnd = 380, nowElapsedMs = 38_000L)
+        val revisitFlush = tracker.consumeFlushable(
+            nowElapsedMs = 53_000L,
+            clearCreditedRanges = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            "Re-reading already credited chapter 501 range in the same session must not double-count chars",
+            FlushableReadingSession(cid = 501, durationSeconds = 15, charactersRead = 0),
+            revisitFlush,
+        )
+    }
+
+    @Test
+    fun readerSessionDurationTracker_capsUnattendedIdleDwell_andExemptsTtsAndUserActivity() {
+        // 1. Unattended keep-screen-on: 2 hours stuck on one 500-char page caps at 300s (5 minutes)
+        val idleTracker = ReaderSessionDurationTracker(
+            initialCid = 601,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        idleTracker.onPageEntered(cid = 601, charStart = 0, charEnd = 500, nowElapsedMs = 0L)
+        val idleFlush = idleTracker.consumeFlushable(
+            nowElapsedMs = 2L * 3_600_000L,
+            clearCreditedRanges = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            FlushableReadingSession(cid = 601, durationSeconds = 300, charactersRead = 500),
+            idleFlush,
+        )
+
+        // 2. Active user interaction refreshes the 5-minute idle window
+        val activeTracker = ReaderSessionDurationTracker(
+            initialCid = 602,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        activeTracker.onPageEntered(cid = 602, charStart = 0, charEnd = 500, nowElapsedMs = 0L)
+        activeTracker.onUserActivity(nowElapsedMs = 240_000L) // 4 min
+        val activeFlush = activeTracker.consumeFlushable(
+            nowElapsedMs = 480_000L, // +4 min = 8 min total
+            clearCreditedRanges = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            FlushableReadingSession(cid = 602, durationSeconds = 480, charactersRead = 500),
+            activeFlush,
+        )
+
+        // 3. Active TTS playback is exempt from idle cap; after TTS stops, idle cap resumes
+        val ttsTracker = ReaderSessionDurationTracker(
+            initialCid = 603,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        ttsTracker.onPageEntered(cid = 603, charStart = 0, charEnd = 500, nowElapsedMs = 0L)
+        ttsTracker.onTtsSpeakingChanged(isSpeaking = true, nowElapsedMs = 0L)
+        // Redundant toggle is a no-op
+        ttsTracker.onTtsSpeakingChanged(isSpeaking = true, nowElapsedMs = 60_000L)
+        // 15 minutes of continuous TTS listening without touch
+        ttsTracker.onTtsSpeakingChanged(isSpeaking = false, nowElapsedMs = 900_000L)
+        // Then user falls asleep for 2 hours after TTS finishes -> capped to +300s (total 1200s)
+        val ttsFlush = ttsTracker.consumeFlushable(
+            nowElapsedMs = 900_000L + 2L * 3_600_000L,
+            clearCreditedRanges = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            FlushableReadingSession(cid = 603, durationSeconds = 1_200, charactersRead = 500),
+            ttsFlush,
+        )
+
+        // 4. Partial credit across ON_STOP -> ON_RESUME on the same 500-char page sums to exact 500
+        val partialTracker = ReaderSessionDurationTracker(
+            initialCid = 604,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        partialTracker.onPageEntered(cid = 604, charStart = 0, charEnd = 500, nowElapsedMs = 0L)
+        partialTracker.onPaused(nowElapsedMs = 10_000L) // 10s * 25 = 250 chars credited
+        val firstHalf = partialTracker.consumeFlushable(
+            nowElapsedMs = 10_000L,
+            clearCreditedRanges = false,
+            preserveSubSecondRemainder = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            FlushableReadingSession(cid = 604, durationSeconds = 10, charactersRead = 250),
+            firstHalf,
+        )
+        partialTracker.onResumed(nowElapsedMs = 100_000L)
+        val secondHalf = partialTracker.consumeFlushable(
+            nowElapsedMs = 115_000L, // +15s -> remaining 250 chars credited (never >500 total)
+            clearCreditedRanges = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            FlushableReadingSession(cid = 604, durationSeconds = 15, charactersRead = 250),
+            secondHalf,
+        )
+    }
+
+    @Test
+    fun readerSessionDurationTracker_chapterRangeCache_evictsOldestBeyondLruLimitWithoutCrashing() {
+        val tracker = ReaderSessionDurationTracker(
+            initialCid = 1,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        var nowMs = 0L
+        for (cid in 1..40) {
+            if (cid > 1) {
+                tracker.onChapterChanged(nextCid = cid, nowElapsedMs = nowMs)
+            }
+            tracker.onPageEntered(cid = cid, charStart = 0, charEnd = 100, nowElapsedMs = nowMs)
+            nowMs += 5_000L
+        }
+        val finalFlush = tracker.consumeFlushable(
+            nowElapsedMs = nowMs,
+            clearCreditedRanges = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            FlushableReadingSession(cid = 40, durationSeconds = 5, charactersRead = 100),
+            finalFlush,
+        )
+    }
+
+    @Test
+    fun unifiedReaderScreen_rapidFlippingAcrossPages_recordsZeroInflatedCharacters() {
+        runBlocking {
+            seedDualColumnChapter(aid = 2604, vid = 964, cid = 9641, novelTitle = "快翻过滤集成测试")
+        }
+        val lifecycleOwner = ControlledLifecycleOwner(Lifecycle.State.RESUMED)
+        var fakeElapsedMs = 1_000L
+        var showReader by mutableStateOf(true)
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    if (showReader) {
+                        UnifiedReaderScreen(
+                            launchRequest = ReaderLaunchRequest(
+                                aid = 2604,
+                                vid = 964,
+                                cid = 9641,
+                                novelTitle = "快翻过滤集成测试",
+                                volumeTitle = "第一卷",
+                                chapterTitle = "第一章 双栏序幕",
+                            ),
+                            database = database,
+                            catalogGateway = fakeGateway,
+                            novelTocSyncRepository = tocSyncRepository,
+                            preferences = Wenku8UserPreferences(
+                                readerPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
+                            ),
+                            onReaderTypographyChanged = { _, _, _, _ -> },
+                            onNavigateBack = {},
+                            lineBreaker = DeterministicCellLineBreaker,
+                            monotonicClockElapsedMs = { fakeElapsedMs },
+                            localEpochDayProvider = { 20_504L },
+                            ioDispatcher = Dispatchers.Main.immediate,
+                            computeDispatcher = Dispatchers.Main.immediate,
+                        )
+                    }
+                }
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule.onAllNodesWithTag(ReaderTestTags.VIEWPORT_CONTAINER).fetchSemanticsNodes().isNotEmpty() &&
+                runBlocking { database.readingProgressDao().getProgressForNovel(2604)?.cid == 9641 }
+        }
+
+        // Rapidly flip forward 8 pages at 500ms/page (4 seconds total) — simulating Issue #243 recap flip
+        repeat(8) {
+            fakeElapsedMs += 500L
+            composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput {
+                click(Offset(width * 0.9f, height * 0.5f))
+            }
+            composeTestRule.waitForIdle()
+        }
+        fakeElapsedMs += 400L
+        composeTestRule.runOnIdle { showReader = false }
+        composeTestRule.waitForIdle()
+
+        val sessions = runBlocking { database.readingSessionDao().getAllSessions() }
+        assertEquals(1, sessions.size)
+        assertEquals(4, sessions[0].durationSeconds)
+        assertEquals(
+            "Rapidly flipping pages (<1.5s/page) must credit 0 characters instead of inflating count",
+            0,
+            sessions[0].charactersRead,
         )
     }
 
@@ -3374,7 +3703,8 @@ class UnifiedReaderScreenTest {
         composeTestRule.waitForIdle()
         assertEquals(1, runBlocking { database.readingSessionDao().getAllSessions() }.size)
 
-        // 3. Return to foreground (ON_START -> ON_RESUME), read 20s, flip 1 page, read 15s, then exit
+        // 3. Return to foreground (ON_START -> ON_RESUME), stay 10s on page 0, flip to page 1 and
+        //    read 20s, then flip back to page 0 for 5s and exit
         composeTestRule.runOnIdle {
             lifecycleOwner.handleEvent(Lifecycle.Event.ON_START)
             fakeElapsedMs += 500L
@@ -3382,18 +3712,20 @@ class UnifiedReaderScreenTest {
         }
         composeTestRule.waitForIdle()
 
-        fakeElapsedMs += 20_000L
+        fakeElapsedMs += 10_000L
         composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput {
             click(Offset(width * 0.9f, height * 0.5f))
         }
         composeTestRule.waitForIdle()
+        // Actually dwell 20s reading page 1 before flipping back to page 0
+        fakeElapsedMs += 20_000L
         // Flip back to page 0 briefly to prove page 0 characters are NOT double-counted across ON_STOP
         composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput {
             click(Offset(width * 0.1f, height * 0.5f))
         }
         composeTestRule.waitForIdle()
 
-        fakeElapsedMs += 15_000L
+        fakeElapsedMs += 5_000L
         composeTestRule.runOnIdle { showReader = false }
         composeTestRule.waitForIdle()
 
@@ -3408,7 +3740,7 @@ class UnifiedReaderScreenTest {
             allSessions.sumOf { it.durationSeconds },
         )
         assertTrue(
-            "Second session should record newly visited page 2 chars without recounting page 0",
+            "Second session should record newly read page 1 chars without recounting page 0",
             allSessions[1].charactersRead in 1 until (firstPageChars * 2),
         )
     }

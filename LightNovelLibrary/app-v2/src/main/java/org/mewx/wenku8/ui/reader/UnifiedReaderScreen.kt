@@ -392,25 +392,154 @@ internal data class FlushableReadingSession(
 )
 
 /**
+ * Compact sorted disjoint half-open interval set `[start, end)` tracking which chapter character
+ * offsets have already been credited to reading statistics within the active reader session.
+ *
+ * Because [org.mewx.wenku8.reader.engine.ReaderPage.chapterCharStart] / `chapterCharEnd` are
+ * invariant across font-size, spacing, orientation, dual-column, and vertical-mode reflows,
+ * tracking credited character intervals prevents reflows and cross-chapter flip-backs from
+ * double-counting characters (#243).
+ */
+internal class ChapterCharRangeSet {
+    private data class Interval(var start: Int, var end: Int)
+
+    private val intervals = ArrayList<Interval>()
+
+    fun uncoveredCount(start: Int, end: Int): Int {
+        if (start >= end) return 0
+        var covered = 0
+        for (iv in intervals) {
+            if (iv.end <= start) continue
+            if (iv.start >= end) break
+            val overlapStart = maxOf(start, iv.start)
+            val overlapEnd = minOf(end, iv.end)
+            if (overlapEnd > overlapStart) {
+                covered += (overlapEnd - overlapStart)
+            }
+        }
+        return (end - start - covered).coerceAtLeast(0)
+    }
+
+    /**
+     * Credits up to [maxCharsToCredit] currently-uncovered characters within `[start, end)` in
+     * reading order and merges the credited sub-ranges into this set. Returns the exact count of
+     * newly credited characters.
+     */
+    fun creditUncovered(start: Int, end: Int, maxCharsToCredit: Int): Int {
+        if (start >= end || maxCharsToCredit <= 0) return 0
+        var remaining = maxCharsToCredit
+        var cursor = start
+        val toAdd = ArrayList<Interval>(2)
+
+        for (iv in intervals) {
+            if (iv.end <= cursor) continue
+            if (iv.start >= end) break
+            if (iv.start > cursor) {
+                val gapEnd = minOf(iv.start, end)
+                val take = minOf(gapEnd - cursor, remaining)
+                if (take > 0) {
+                    toAdd.add(Interval(cursor, cursor + take))
+                    remaining -= take
+                }
+                if (remaining <= 0) break
+            }
+            if (iv.end > cursor) {
+                cursor = iv.end
+            }
+            if (cursor >= end) break
+        }
+        if (remaining > 0 && cursor < end) {
+            val take = minOf(end - cursor, remaining)
+            if (take > 0) {
+                toAdd.add(Interval(cursor, cursor + take))
+                remaining -= take
+            }
+        }
+
+        if (toAdd.isEmpty()) return 0
+        for (added in toAdd) {
+            insertAndMerge(added.start, added.end)
+        }
+        return maxCharsToCredit - remaining
+    }
+
+    private fun insertAndMerge(start: Int, end: Int) {
+        if (start >= end) return
+        val merged = ArrayList<Interval>(intervals.size + 1)
+        var newStart = start
+        var newEnd = end
+        var inserted = false
+        for (iv in intervals) {
+            when {
+                iv.end < newStart -> merged.add(iv)
+                iv.start > newEnd -> {
+                    if (!inserted) {
+                        merged.add(Interval(newStart, newEnd))
+                        inserted = true
+                    }
+                    merged.add(iv)
+                }
+                else -> {
+                    newStart = minOf(newStart, iv.start)
+                    newEnd = maxOf(newEnd, iv.end)
+                }
+            }
+        }
+        if (!inserted) {
+            merged.add(Interval(newStart, newEnd))
+        }
+        intervals.clear()
+        intervals.addAll(merged)
+    }
+}
+
+/**
  * Pure, deterministic foreground reading session stopwatch for [UnifiedReaderScreen].
  *
- * Accumulates elapsed monotonic time strictly while the host lifecycle is `RESUMED` so
- * backgrounding the app, switching tasks, locking the screen, or background Activity recreation
- * never inflates `reading_sessions.duration_seconds` (#232).
+ * - Accumulates elapsed monotonic time strictly while the host lifecycle is `RESUMED` so
+ *   backgrounding, task switching, lock-screen deep sleep, or unresumed Activity recreation never
+ *   inflates `reading_sessions.duration_seconds` (#232).
+ * - Defers page character credit until the user leaves the page / stops / switches chapter,
+ *   requiring realistic foreground dwell time ([MIN_PAGE_DWELL_MS]) and capping credited
+ *   characters at [MAX_CREDITED_CHARS_PER_SEC] (1,500 chars/min) so rapidly flipping previous
+ *   chapters or fling-scrolling never inflates `characters_read` (#243).
+ * - Deduplicates credited text via layout-invariant chapter character intervals cached across
+ *   chapters within the session so typography reflows and cross-chapter flip-backs never
+ *   double-count characters.
+ * - Caps uninterrupted non-TTS foreground dwell on a single idle page at [MAX_IDLE_PAGE_DWELL_MS]
+ *   (5 minutes) so leaving `FLAG_KEEP_SCREEN_ON` open unattended never logs hours of fake reading.
  */
 internal class ReaderSessionDurationTracker(
     initialCid: Int,
     initiallyResumed: Boolean,
     initialElapsedMs: Long,
 ) {
+    internal companion object {
+        const val MIN_PAGE_DWELL_MS: Long = 1_500L
+        const val MAX_CREDITED_CHARS_PER_SEC: Int = 25 // 1,500 chars/min
+        const val MAX_IDLE_PAGE_DWELL_MS: Long = 300_000L // 5 min per idle non-TTS page
+        const val MIN_UNCREDITED_SESSION_FLUSH_SECONDS: Int = 3
+        const val MAX_TRACKED_CHAPTER_RANGE_CACHE: Int = 32
+    }
+
+    private data class PendingPageVisit(
+        val cid: Int,
+        val charStart: Int,
+        val charEnd: Int,
+        var dwellActiveMs: Long = 0L,
+    )
+
     var activeCid: Int = initialCid
         private set
 
     private var activeSegmentStartElapsedMs: Long? =
         if (initiallyResumed) initialElapsedMs else null
+    private var isTtsSpeaking: Boolean = false
     private var accumulatedActiveMs: Long = 0L
     private var accumulatedChars: Int = 0
-    private val visitedPagesInChapter = HashSet<Long>()
+    private var currentPageSegmentActiveMs: Long = 0L
+    private var pendingPage: PendingPageVisit? = null
+    private val creditedRangesByChapter = LinkedHashMap<Int, ChapterCharRangeSet>(16, 0.75f, true)
 
     val isRunning: Boolean
         get() = activeSegmentStartElapsedMs != null
@@ -422,74 +551,145 @@ internal class ReaderSessionDurationTracker(
     }
 
     fun onPaused(nowElapsedMs: Long) {
-        val startedAt = activeSegmentStartElapsedMs ?: return
-        accumulatedActiveMs += (nowElapsedMs - startedAt).coerceAtLeast(0L)
-        activeSegmentStartElapsedMs = null
+        foldRunningSegment(nowElapsedMs = nowElapsedMs, keepRunning = false)
     }
 
-    fun recordPageVisited(cid: Int, pageIndexInChapter: Int, characterCountOnPage: Int) {
-        if (cid <= 0 || characterCountOnPage <= 0) return
-        val pageVisitKey = (cid.toLong() shl 32) or (pageIndexInChapter.toLong() and 0xFFFFFFFFL)
-        if (visitedPagesInChapter.add(pageVisitKey)) {
-            accumulatedChars += characterCountOnPage
+    /**
+     * Records an explicit foreground reader interaction (tap, scroll, brightness drag) that proves
+     * the reader is not unattended, refreshing the per-page idle duration cap.
+     */
+    fun onUserActivity(nowElapsedMs: Long) {
+        foldRunningSegment(nowElapsedMs = nowElapsedMs, keepRunning = activeSegmentStartElapsedMs != null)
+        currentPageSegmentActiveMs = 0L
+    }
+
+    /**
+     * Updates whether TTS audio is actively speaking. While speaking, foreground duration is not
+     * clipped by [MAX_IDLE_PAGE_DWELL_MS].
+     */
+    fun onTtsSpeakingChanged(isSpeaking: Boolean, nowElapsedMs: Long) {
+        if (isSpeaking == isTtsSpeaking) return
+        foldRunningSegment(nowElapsedMs = nowElapsedMs, keepRunning = activeSegmentStartElapsedMs != null)
+        isTtsSpeaking = isSpeaking
+        if (!isSpeaking) {
+            currentPageSegmentActiveMs = 0L
         }
     }
 
     /**
+     * Records arrival on a page spanning layout-invariant `[charStart, charEnd)` within [cid].
+     * Settles the previous pending page based on its actual foreground dwell time before starting
+     * to track the newly entered page.
+     */
+    fun onPageEntered(
+        cid: Int,
+        charStart: Int,
+        charEnd: Int,
+        nowElapsedMs: Long,
+    ) {
+        if (cid <= 0 || cid != activeCid) return
+        val safeStart = charStart.coerceAtLeast(0)
+        val safeEnd = charEnd.coerceAtLeast(safeStart)
+        val currentPending = pendingPage
+        if (currentPending != null &&
+            currentPending.cid == cid &&
+            currentPending.charStart == safeStart &&
+            currentPending.charEnd == safeEnd
+        ) {
+            return
+        }
+
+        foldRunningSegment(nowElapsedMs = nowElapsedMs, keepRunning = activeSegmentStartElapsedMs != null)
+
+        var carriedDwellMs = 0L
+        if (currentPending != null && currentPending.cid == cid) {
+            val rangesOverlap = currentPending.charStart < safeEnd && safeStart < currentPending.charEnd
+            if (rangesOverlap && currentPending.dwellActiveMs < MIN_PAGE_DWELL_MS) {
+                // Typography/orientation reflow on the same reading position before the dwell
+                // threshold was reached: preserve ongoing dwell instead of treating it as a rapid flip.
+                carriedDwellMs = currentPending.dwellActiveMs
+            } else {
+                settlePendingPage()
+            }
+        } else if (currentPending != null) {
+            settlePendingPage()
+        }
+
+        pendingPage = PendingPageVisit(
+            cid = cid,
+            charStart = safeStart,
+            charEnd = safeEnd,
+            dwellActiveMs = carriedDwellMs,
+        )
+        currentPageSegmentActiveMs = 0L
+    }
+
+    /**
      * Switches the tracked chapter to [nextCid]. When [nextCid] differs from [activeCid], flushes
-     * any non-trivial foreground reading accumulated for the previous chapter and resets the
-     * per-chapter visited-page deduplication set.
+     * any non-trivial foreground reading accumulated for the previous chapter while preserving the
+     * session-wide LRU cache of credited character ranges so flipping back to recap an earlier
+     * chapter never double-counts previously read text.
      */
     fun onChapterChanged(nextCid: Int, nowElapsedMs: Long): FlushableReadingSession? {
         if (nextCid <= 0 || nextCid == activeCid) return null
         val flushed = consumeFlushable(
             nowElapsedMs = nowElapsedMs,
-            clearVisitedPages = true,
+            clearCreditedRanges = false,
             preserveSubSecondRemainder = false,
             stopRunning = false,
         )
+        pendingPage = null
+        currentPageSegmentActiveMs = 0L
         activeCid = nextCid
         return flushed
     }
 
     /**
-     * Consumes accumulated foreground reading duration and character count for [activeCid].
+     * Consumes accumulated foreground reading duration and qualified character count for [activeCid].
      *
      * - While running (foreground chapter switch or reader exit), folds the in-flight segment up to
-     *   [nowElapsedMs] and restarts the active segment unless [stopRunning] is `true`.
+     *   [nowElapsedMs], settles the active page's accumulated dwell, and restarts the active
+     *   segment unless [stopRunning] is `true`.
      * - While paused (e.g. `ON_STOP` after `ON_PAUSE`, or `onDispose` while backgrounded), only
-     *   previously accumulated foreground time is flushed and the stopwatch remains paused so
-     *   background time is never added.
-     * - Passing [clearVisitedPages] `false` on `ON_STOP` preserves per-chapter page deduplication
-     *   across app switches so returning and flipping back a page never double-counts characters.
+     *   previously accumulated foreground time and dwell are settled so background time is never
+     *   added.
+     * - Passing [clearCreditedRanges] `false` on `ON_STOP` / chapter switch preserves interval
+     *   deduplication across app switches and chapter revisits within the same reader session.
      */
     fun consumeFlushable(
         nowElapsedMs: Long,
-        clearVisitedPages: Boolean,
+        clearCreditedRanges: Boolean,
         preserveSubSecondRemainder: Boolean = false,
         stopRunning: Boolean = false,
     ): FlushableReadingSession? {
         val cidToFlush = activeCid
-        val startedAt = activeSegmentStartElapsedMs
-        if (startedAt != null) {
-            accumulatedActiveMs += (nowElapsedMs - startedAt).coerceAtLeast(0L)
-            activeSegmentStartElapsedMs = if (stopRunning) null else nowElapsedMs
-        }
-
-        if (clearVisitedPages) {
-            visitedPagesInChapter.clear()
-        }
+        foldRunningSegment(nowElapsedMs = nowElapsedMs, keepRunning = !stopRunning)
 
         if (cidToFlush <= 0) {
             accumulatedActiveMs = 0L
             accumulatedChars = 0
+            pendingPage = null
+            currentPageSegmentActiveMs = 0L
+            if (clearCreditedRanges) {
+                creditedRangesByChapter.clear()
+            }
             return null
+        }
+
+        settlePendingPage()
+
+        if (clearCreditedRanges) {
+            creditedRangesByChapter.clear()
+            pendingPage = null
+        }
+        if (stopRunning) {
+            currentPageSegmentActiveMs = 0L
         }
 
         val elapsedSec = (accumulatedActiveMs / 1000L).toInt().coerceAtLeast(0)
         val chars = accumulatedChars
 
-        if (elapsedSec < 1 && chars <= 0) {
+        if (chars <= 0 && elapsedSec < MIN_UNCREDITED_SESSION_FLUSH_SECONDS) {
             if (!preserveSubSecondRemainder) {
                 accumulatedActiveMs = 0L
             }
@@ -508,6 +708,65 @@ internal class ReaderSessionDurationTracker(
             durationSeconds = elapsedSec.coerceAtLeast(1),
             charactersRead = chars,
         )
+    }
+
+    private fun foldRunningSegment(nowElapsedMs: Long, keepRunning: Boolean) {
+        val startedAt = activeSegmentStartElapsedMs ?: return
+        val rawDeltaMs = (nowElapsedMs - startedAt).coerceAtLeast(0L)
+        val countedDeltaMs = if (isTtsSpeaking) {
+            rawDeltaMs
+        } else {
+            val remainingIdleBudget = (MAX_IDLE_PAGE_DWELL_MS - currentPageSegmentActiveMs)
+                .coerceAtLeast(0L)
+            rawDeltaMs.coerceAtMost(remainingIdleBudget)
+        }
+        accumulatedActiveMs += countedDeltaMs
+        if (!isTtsSpeaking) {
+            currentPageSegmentActiveMs += countedDeltaMs
+        }
+        pendingPage?.let { pending ->
+            if (pending.cid == activeCid) {
+                pending.dwellActiveMs += countedDeltaMs
+            }
+        }
+        activeSegmentStartElapsedMs = if (keepRunning) nowElapsedMs else null
+    }
+
+    private fun settlePendingPage() {
+        val pending = pendingPage ?: return
+        val dwellMs = pending.dwellActiveMs
+        pending.dwellActiveMs = 0L
+        if (pending.cid <= 0 || pending.charEnd <= pending.charStart || dwellMs <= 0L) return
+
+        val rangeSet = getOrCreateChapterRangeSet(pending.cid)
+        val uncovered = rangeSet.uncoveredCount(pending.charStart, pending.charEnd)
+        if (uncovered <= 0) return
+
+        val maxPlausibleChars = ((dwellMs * MAX_CREDITED_CHARS_PER_SEC.toLong()) / 1000L)
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+            .toInt()
+        val isRapidFlip = dwellMs < MIN_PAGE_DWELL_MS && uncovered > maxPlausibleChars
+        if (isRapidFlip || maxPlausibleChars <= 0) return
+
+        val credited = rangeSet.creditUncovered(
+            start = pending.charStart,
+            end = pending.charEnd,
+            maxCharsToCredit = maxPlausibleChars,
+        )
+        accumulatedChars += credited
+    }
+
+    private fun getOrCreateChapterRangeSet(cid: Int): ChapterCharRangeSet {
+        creditedRangesByChapter[cid]?.let { return it }
+        val created = ChapterCharRangeSet()
+        creditedRangesByChapter[cid] = created
+        if (creditedRangesByChapter.size > MAX_TRACKED_CHAPTER_RANGE_CACHE) {
+            val eldestKey = creditedRangesByChapter.keys.firstOrNull()
+            if (eldestKey != null && eldestKey != cid) {
+                creditedRangesByChapter.remove(eldestKey)
+            }
+        }
+        return created
     }
 }
 
@@ -899,7 +1158,7 @@ fun UnifiedReaderScreen(
                     sessionTracker.onPaused(stopElapsed)
                     val flushed = sessionTracker.consumeFlushable(
                         nowElapsedMs = stopElapsed,
-                        clearVisitedPages = false,
+                        clearCreditedRanges = false,
                         preserveSubSecondRemainder = true,
                         stopRunning = true,
                     )
@@ -924,7 +1183,7 @@ fun UnifiedReaderScreen(
         onDispose {
             val flushed = sessionTracker.consumeFlushable(
                 nowElapsedMs = latestMonotonicClock(),
-                clearVisitedPages = true,
+                clearCreditedRanges = true,
                 preserveSubSecondRemainder = false,
                 stopRunning = true,
             )
@@ -957,10 +1216,11 @@ fun UnifiedReaderScreen(
             activeChapter.cid,
         )
         val activePage = snapshot.activeReaderPage ?: return@LaunchedEffect
-        sessionTracker.recordPageVisited(
+        sessionTracker.onPageEntered(
             cid = activeChapter.cid,
-            pageIndexInChapter = activePage.pageIndexInChapter,
-            characterCountOnPage = activePage.characterCountOnPage,
+            charStart = activePage.chapterCharStart,
+            charEnd = activePage.chapterCharEnd,
+            nowElapsedMs = latestMonotonicClock(),
         )
         if (preferences.readerPageTurnMode != ReaderPageTurnMode.CONTINUOUS_SCROLL) {
             persistReadingProgress(
@@ -1050,6 +1310,13 @@ fun UnifiedReaderScreen(
         onDispose { ttsController.close() }
     }
     val ttsUiState by ttsController.uiState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(sessionTracker, ttsUiState.isSpeaking) {
+        sessionTracker.onTtsSpeakingChanged(
+            isSpeaking = ttsUiState.isSpeaking,
+            nowElapsedMs = latestMonotonicClock(),
+        )
+    }
 
     LaunchedEffect(
         preferences.ttsBackendType,
@@ -2252,6 +2519,7 @@ fun UnifiedReaderScreen(
             },
             novelTitle = launchRequest.novelTitle,
             onTapZoneAction = { action ->
+                sessionTracker.onUserActivity(latestMonotonicClock())
                 if (isTypographyPanelOpen) {
                     interruptedStepRef[0] = null
                     activeDraggingSlider = null
@@ -2272,6 +2540,7 @@ fun UnifiedReaderScreen(
                 }
             },
             onBrightnessDragDelta = { delta ->
+                sessionTracker.onUserActivity(latestMonotonicClock())
                 val updated = (brightnessFraction + delta).coerceIn(0.04f, 1f)
                 brightnessFraction = updated
                 showBrightnessPill = true
@@ -2315,6 +2584,7 @@ fun UnifiedReaderScreen(
             hiddenIllustrationKey = hiddenInlineIllustrationKey,
             illustrationAnchorRegistry = illustrationAnchorRegistry,
             onContinuousScrollAnchorChanged = { scrollAnchor, progressFraction ->
+                sessionTracker.onUserActivity(latestMonotonicClock())
                 continuousScrollAnchor = scrollAnchor
                 continuousScrollProgress = progressFraction
                 val activeChapter = snapshot.activeChapter
