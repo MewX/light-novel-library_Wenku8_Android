@@ -114,6 +114,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.max
+import kotlin.math.roundToLong
 
 /** Entry tab selection when opening [ReadingFootprintScreen] from Profile. */
 enum class ReadingFootprintTab {
@@ -131,6 +132,8 @@ object ReadingFootprintTestTags {
     const val TAB_BOOKMARKS = "reading_footprint_tab_bookmarks"
     const val CURRENT_STREAK_VALUE = "reading_footprint_current_streak"
     const val LONGEST_STREAK_VALUE = "reading_footprint_longest_streak"
+    const val DAILY_AVERAGE_VALUE = "reading_footprint_daily_average"
+    const val TOTAL_CHARACTERS_VALUE = "reading_footprint_total_characters"
     const val HEATMAP_GRID = "reading_footprint_heatmap_grid"
     const val HEATMAP_CELL_PREFIX = "reading_footprint_cell_"
     const val HEATMAP_SELECTED_LABEL = "reading_footprint_selected_day_label"
@@ -160,6 +163,22 @@ data class HeatmapDayCell(
     val isFutureDay: Boolean,
 )
 
+internal const val SESSION_MAX_CREDITED_CHARS_PER_SEC: Long = 25L // 1,500 chars/min
+internal const val SESSION_OUTLIER_DROP_CHARS_PER_SEC: Long = 50L // 3,000 chars/min
+
+/**
+ * Non-destructive read-time sanitization for historical and newly recorded `reading_sessions` rows
+ * so legacy rapid-flip outliers (e.g. flipping 20 pages in 10s -> 60,000 chars/min) never inflate
+ * cumulative character counts while keeping all normal historical reading intact (#243).
+ *
+ * Mirrors [org.mewx.wenku8.data.local.db.dao.ReadingSessionDao.observeTotalCharactersRead].
+ */
+internal fun sanitizeSessionCharacters(durationSeconds: Long, charactersRead: Long): Long {
+    if (durationSeconds <= 0L || charactersRead <= 0L) return 0L
+    if (charactersRead > durationSeconds * SESSION_OUTLIER_DROP_CHARS_PER_SEC) return 0L
+    return charactersRead.coerceAtMost(durationSeconds * SESSION_MAX_CREDITED_CHARS_PER_SEC)
+}
+
 /**
  * Deterministic reading statistics & calendar heatmap summary computed from `reading_sessions`.
  */
@@ -169,13 +188,14 @@ data class ReadingActivityStats(
     val activeDaysCount: Int,
     val totalReadingSeconds: Long,
     val totalCharactersRead: Long,
-    val averageSpeedCharsPerMinute: Int,
+    val averageDailyReadingMinutes: Long,
     val heatmapWeeks: List<List<HeatmapDayCell>>,
 )
 
 /**
- * Aggregates raw [ReadingSessionEntity] rows into streaks, cumulative totals, reading speed, and
- * an ISO Monday-aligned `weeksCount × 7` calendar heatmap ending on the week containing [todayEpochDay].
+ * Aggregates raw [ReadingSessionEntity] rows into streaks, cumulative totals, daily average
+ * reading duration, and an ISO Monday-aligned `weeksCount × 7` calendar heatmap ending on the week
+ * containing [todayEpochDay].
  */
 fun computeReadingActivityStats(
     sessions: List<ReadingSessionEntity>,
@@ -190,17 +210,19 @@ fun computeReadingActivityStats(
 
     for (session in sessions) {
         val dur = session.durationSeconds.coerceAtLeast(0).toLong()
-        val ch = session.charactersRead.coerceAtLeast(0).toLong()
-        if (dur == 0L && ch == 0L) continue
+        if (dur == 0L) continue
+        val sanitizedChars = sanitizeSessionCharacters(
+            durationSeconds = dur,
+            charactersRead = session.charactersRead.coerceAtLeast(0).toLong(),
+        )
         totalSeconds += dur
-        totalChars += ch
+        totalChars += sanitizedChars
         durationByDay[session.dateEpochDay] = (durationByDay[session.dateEpochDay] ?: 0L) + dur
-        charsByDay[session.dateEpochDay] = (charsByDay[session.dateEpochDay] ?: 0L) + ch
+        charsByDay[session.dateEpochDay] = (charsByDay[session.dateEpochDay] ?: 0L) + sanitizedChars
     }
 
     val sortedActiveDays = durationByDay.keys
-        .union(charsByDay.keys)
-        .filter { day -> (durationByDay[day] ?: 0L) > 0L || (charsByDay[day] ?: 0L) > 0L }
+        .filter { day -> (durationByDay[day] ?: 0L) > 0L }
         .sorted()
 
     // Longest streak across all recorded days
@@ -249,7 +271,7 @@ fun computeReadingActivityStats(
             val isFuture = cellDay > todayEpochDay
             val daySeconds = if (isFuture) 0L else (durationByDay[cellDay] ?: 0L)
             val dayChars = if (isFuture) 0L else (charsByDay[cellDay] ?: 0L)
-            val level = quantizeReadingIntensity(daySeconds, dayChars)
+            val level = quantizeReadingIntensity(daySeconds)
             weekCells.add(
                 HeatmapDayCell(
                     epochDay = cellDay,
@@ -263,10 +285,12 @@ fun computeReadingActivityStats(
         weeks.add(weekCells)
     }
 
-    val speedCpm = if (totalSeconds >= 10L && totalChars > 0L) {
-        ((totalChars * 60L) / totalSeconds).coerceIn(1L, 99_999L).toInt()
+    val avgDailyMinutes = if (sortedActiveDays.isNotEmpty() && totalSeconds > 0L) {
+        ((totalSeconds.toDouble() / 60.0) / sortedActiveDays.size.toDouble())
+            .roundToLong()
+            .coerceAtLeast(1L)
     } else {
-        0
+        0L
     }
 
     return ReadingActivityStats(
@@ -275,17 +299,17 @@ fun computeReadingActivityStats(
         activeDaysCount = sortedActiveDays.size,
         totalReadingSeconds = totalSeconds,
         totalCharactersRead = totalChars,
-        averageSpeedCharsPerMinute = speedCpm,
+        averageDailyReadingMinutes = avgDailyMinutes,
         heatmapWeeks = weeks,
     )
 }
 
-internal fun quantizeReadingIntensity(durationSeconds: Long, charactersRead: Long): Int {
-    if (durationSeconds <= 0L && charactersRead <= 0L) return 0
+internal fun quantizeReadingIntensity(durationSeconds: Long): Int {
+    if (durationSeconds <= 0L) return 0
     return when {
-        durationSeconds >= 3_600L || charactersRead >= 24_000L -> 4
-        durationSeconds >= 1_800L || charactersRead >= 12_000L -> 3
-        durationSeconds >= 900L || charactersRead >= 5_000L -> 2
+        durationSeconds >= 3_600L -> 4
+        durationSeconds >= 1_800L -> 3
+        durationSeconds >= 900L -> 2
         else -> 1
     }
 }
@@ -628,7 +652,6 @@ fun ReadingFootprintScreen(
                 ReadingStatsHeatmapTabContent(
                     stats = stats,
                     todayEpochDay = todayEpochDay,
-                    bookmarkCount = allBookmarks.size,
                     onSharePoster = {
                         coroutineScope.launch {
                             runCatching {
@@ -692,7 +715,6 @@ fun ReadingFootprintScreen(
 private fun ReadingStatsHeatmapTabContent(
     stats: ReadingActivityStats,
     todayEpochDay: Long,
-    bookmarkCount: Int,
     onSharePoster: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -817,6 +839,7 @@ private fun ReadingStatsHeatmapTabContent(
                             StatsMetricBox(
                                 valueText = formatPosterCompactCount(stats.totalCharactersRead),
                                 labelText = stringResource(R.string.profile_footprint_chars_label),
+                                valueTestTag = ReadingFootprintTestTags.TOTAL_CHARACTERS_VALUE,
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight(),
@@ -842,19 +865,12 @@ private fun ReadingStatsHeatmapTabContent(
                                     .fillMaxHeight(),
                             )
                             StatsMetricBox(
-                                valueText = if (stats.averageSpeedCharsPerMinute > 0) {
-                                    stringResource(
-                                        R.string.footprint_speed_cpm_format,
-                                        stats.averageSpeedCharsPerMinute,
-                                    )
-                                } else {
-                                    "$bookmarkCount"
-                                },
-                                labelText = if (stats.averageSpeedCharsPerMinute > 0) {
-                                    stringResource(R.string.footprint_speed_label)
-                                } else {
-                                    stringResource(R.string.profile_footprint_notes_label)
-                                },
+                                valueText = stringResource(
+                                    R.string.footprint_daily_avg_minutes_format,
+                                    stats.averageDailyReadingMinutes,
+                                ),
+                                labelText = stringResource(R.string.footprint_daily_avg_label),
+                                valueTestTag = ReadingFootprintTestTags.DAILY_AVERAGE_VALUE,
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight(),
@@ -1114,6 +1130,7 @@ private fun StatsMetricBox(
     valueText: String,
     labelText: String,
     modifier: Modifier = Modifier,
+    valueTestTag: String? = null,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1133,6 +1150,7 @@ private fun StatsMetricBox(
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
+                modifier = if (valueTestTag != null) Modifier.testTag(valueTestTag) else Modifier,
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(

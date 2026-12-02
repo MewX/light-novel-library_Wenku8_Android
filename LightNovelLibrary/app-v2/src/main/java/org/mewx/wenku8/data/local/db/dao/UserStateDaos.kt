@@ -212,10 +212,38 @@ interface ReadingSessionDao {
     @Query("SELECT * FROM reading_sessions")
     suspend fun getAllSessions(): List<ReadingSessionEntity>
 
-    @Query("SELECT COALESCE(SUM(duration_seconds), 0) FROM reading_sessions")
+    @Query(
+        """
+        SELECT COALESCE(SUM(
+            CASE
+                WHEN duration_seconds > 0 THEN duration_seconds
+                ELSE 0
+            END
+        ), 0)
+        FROM reading_sessions
+        """,
+    )
     fun observeTotalReadingSeconds(): Flow<Long>
 
-    @Query("SELECT COALESCE(SUM(characters_read), 0) FROM reading_sessions")
+    /**
+     * Sums read characters across all `reading_sessions` rows with non-destructive read-time
+     * sanitization for legacy rapid-flip outliers (>3,000 chars/min -> 0; 1,500..3,000 chars/min
+     * clamped to 1,500 chars/min), matching `sanitizeSessionCharacters()` in
+     * `ReadingFootprintScreen.kt` without altering the Room schema or `.wk8backup.zip` format.
+     */
+    @Query(
+        """
+        SELECT COALESCE(SUM(
+            CASE
+                WHEN duration_seconds <= 0 OR characters_read <= 0 THEN 0
+                WHEN characters_read > CAST(duration_seconds AS INTEGER) * 50 THEN 0
+                WHEN characters_read > CAST(duration_seconds AS INTEGER) * 25 THEN CAST(duration_seconds AS INTEGER) * 25
+                ELSE characters_read
+            END
+        ), 0)
+        FROM reading_sessions
+        """,
+    )
     fun observeTotalCharactersRead(): Flow<Long>
 }
 

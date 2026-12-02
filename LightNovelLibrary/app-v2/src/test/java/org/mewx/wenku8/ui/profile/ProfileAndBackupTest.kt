@@ -529,6 +529,99 @@ class ProfileAndBackupTest {
         }
 
     @Test
+    fun backupArchive_roundTripsLegacyReadingSessions_andSanitizesOutliersAtReadTime() =
+        runTest {
+            val sourceDb = buildFileBackedDb("legacy_sessions_source")
+            val destDb = buildFileBackedDb("legacy_sessions_dest")
+            try {
+                val sourceFilesDir = tempFolder.newFolder("legacy_src_files")
+                val sourceCacheDir = tempFolder.newFolder("legacy_src_cache")
+                val sourcePrefsFile = File(tempFolder.newFolder("legacy_src_prefs"), "settings.preferences_pb")
+                val sourcePrefsRepo = UserPreferencesRepository(
+                    PreferenceDataStoreFactory.create(scope = backgroundScope) { sourcePrefsFile },
+                )
+
+                val destFilesDir = tempFolder.newFolder("legacy_dst_files")
+                val destCacheDir = tempFolder.newFolder("legacy_dst_cache")
+                val destPrefsFile = File(tempFolder.newFolder("legacy_dst_prefs"), "settings.preferences_pb")
+                val destPrefsRepo = UserPreferencesRepository(
+                    PreferenceDataStoreFactory.create(scope = backgroundScope) { destPrefsFile },
+                )
+
+                // Seed a mix of normal v2.x reading sessions + historical rapid-flip & skimming outliers
+                sourceDb.readingSessionDao().insertSession(
+                    ReadingSessionEntity(
+                        aid = 1306,
+                        cid = 41001,
+                        dateEpochDay = 20_000L,
+                        durationSeconds = 1_800,
+                        charactersRead = 9_500,
+                    ),
+                )
+                sourceDb.readingSessionDao().insertSession(
+                    ReadingSessionEntity(
+                        aid = 1306,
+                        cid = 41002,
+                        dateEpochDay = 20_001L,
+                        durationSeconds = 10,
+                        charactersRead = 12_000, // 72,000 chars/min -> sanitized to 0
+                    ),
+                )
+                sourceDb.readingSessionDao().insertSession(
+                    ReadingSessionEntity(
+                        aid = 1306,
+                        cid = 41003,
+                        dateEpochDay = 20_002L,
+                        durationSeconds = 20,
+                        charactersRead = 800, // 2,400 chars/min -> clamped to 500
+                    ),
+                )
+
+                val sourceBackupRepo = BackupArchiveRepository(
+                    database = sourceDb,
+                    userPreferencesRepository = sourcePrefsRepo,
+                    cacheRootProvider = { sourceCacheDir },
+                    assetRootsProvider = { listOf(sourceFilesDir) },
+                    ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+                )
+                val destBackupRepo = BackupArchiveRepository(
+                    database = destDb,
+                    userPreferencesRepository = destPrefsRepo,
+                    cacheRootProvider = { destCacheDir },
+                    assetRootsProvider = { listOf(destFilesDir) },
+                    ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+                )
+
+                val zipBytes = ByteArrayOutputStream().also { out ->
+                    val exportRes = sourceBackupRepo.exportBackupArchive(BackupArchiveMode.LIGHT_SAVE, out)
+                    assertTrue("Backup export must succeed: ${exportRes.exceptionOrNull()}", exportRes.isSuccess)
+                }.toByteArray()
+
+                // First import merges all 3 rows losslessly; second import is 100% idempotent
+                val firstImport = destBackupRepo.importBackupArchiveSmartMerge(ByteArrayInputStream(zipBytes))
+                assertTrue("First import must succeed: ${firstImport.exceptionOrNull()}", firstImport.isSuccess)
+                val secondImport = destBackupRepo.importBackupArchiveSmartMerge(ByteArrayInputStream(zipBytes))
+                assertTrue("Second import must succeed: ${secondImport.exceptionOrNull()}", secondImport.isSuccess)
+
+                val restoredRows = destDb.readingSessionDao().getAllSessions()
+                assertEquals(3, restoredRows.size)
+
+                // Read-time sanitization matches identically across Room DAO and ReadingFootprintScreen
+                val stats = computeReadingActivityStats(
+                    sessions = restoredRows,
+                    todayEpochDay = 20_002L,
+                )
+                assertEquals(1_830L, destDb.readingSessionDao().observeTotalReadingSeconds().first())
+                assertEquals(1_830L, stats.totalReadingSeconds)
+                assertEquals(10_000L, destDb.readingSessionDao().observeTotalCharactersRead().first())
+                assertEquals(10_000L, stats.totalCharactersRead)
+            } finally {
+                sourceDb.close()
+                destDb.close()
+            }
+        }
+
+    @Test
     fun profileAndStudioScreenRendersAllCardsTriggersFastCleanLicenseAndAboutEasterEgg() {
         val db = buildFileBackedDb("ui_profile")
         try {

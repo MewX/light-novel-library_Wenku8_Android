@@ -563,8 +563,8 @@
     <string name="footprint_streak_longest_label">最長連續紀錄</string>
     <string name="footprint_streak_days_format">%1$d 天</string>
     <string name="footprint_active_days_label">活躍天數</string>
-    <string name="footprint_speed_label">平均閱讀速度</string>
-    <string name="footprint_speed_cpm_format">%1$d 字/分</string>
+    <string name="footprint_daily_avg_label">日均閱讀</string>
+    <string name="footprint_daily_avg_minutes_format">%1$d 分鐘/天</string>
     <string name="footprint_heatmap_title">近 16 週閱讀活躍熱力圖</string>
     <string name="footprint_heatmap_legend_less">少</string>
     <string name="footprint_heatmap_legend_more">多</string>

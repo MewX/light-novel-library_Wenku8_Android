@@ -10,12 +10,14 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -107,7 +109,10 @@ class ReadingFootprintAndWidgetTest {
         assertEquals(8, stats.activeDaysCount)
         assertEquals(16, stats.heatmapWeeks.size)
         assertTrue(stats.heatmapWeeks.all { it.size == 7 })
-        assertTrue(stats.averageSpeedCharsPerMinute > 300)
+        // 14,850s (247.5m) across 8 active days -> rounds to 31 min/day
+        assertEquals(31L, stats.averageDailyReadingMinutes)
+        // All realistic legacy sessions stay 100% intact (sum = 96,000 chars)
+        assertEquals(96_000L, stats.totalCharactersRead)
 
         // Verify intensity levels & future-day flags in the rightmost week
         val currentWeek = stats.heatmapWeeks.last()
@@ -131,6 +136,85 @@ class ReadingFootprintAndWidgetTest {
         assertEquals(1080, poster.width)
         assertEquals(1350, poster.height)
         poster.recycle()
+    }
+
+    @Test
+    fun legacyOutlierSessions_sanitizedConsistentlyAcrossKotlinAndRoomDao_andHeatmapUsesDurationOnly() = runBlocking {
+        val todayDay = LocalDate.of(2026, 11, 18).toEpochDay()
+        val mixedLegacyRows = listOf(
+            // 1. Normal legacy reading (300 chars/min) -> preserved verbatim
+            ReadingSessionEntity(aid = 1, cid = 10, dateEpochDay = todayDay - 3, durationSeconds = 1_200, charactersRead = 6_000),
+            // 2. Fast normal legacy reading (1,200 chars/min) -> preserved verbatim
+            ReadingSessionEntity(aid = 1, cid = 11, dateEpochDay = todayDay - 2, durationSeconds = 600, charactersRead = 12_000),
+            // 3. Fast skimming legacy row (2,400 chars/min, in 1,500..3,000) -> clamped to 20s * 25 = 500
+            ReadingSessionEntity(aid = 1, cid = 12, dateEpochDay = todayDay - 2, durationSeconds = 20, charactersRead = 800),
+            // 4. Issue #243 extreme rapid-flip outlier (72,000 chars/min) -> dropped to 0 chars, keeps 10s duration
+            ReadingSessionEntity(aid = 2, cid = 20, dateEpochDay = todayDay - 1, durationSeconds = 10, charactersRead = 12_000),
+            // 5. Rapid-flip row that previously faked Level-4 heatmap (30s, 25,000 chars -> 50,000 chars/min)
+            ReadingSessionEntity(aid = 2, cid = 21, dateEpochDay = todayDay, durationSeconds = 30, charactersRead = 25_000),
+            // 6. Corrupt/edge zero-duration row -> ignored for chars & active days
+            ReadingSessionEntity(aid = 3, cid = 30, dateEpochDay = todayDay - 5, durationSeconds = 0, charactersRead = 5_000),
+            // 7. Edge negative-duration row -> ignored safely
+            ReadingSessionEntity(aid = 3, cid = 31, dateEpochDay = todayDay - 6, durationSeconds = -5, charactersRead = 100),
+        )
+        for (row in mixedLegacyRows) {
+            database.readingSessionDao().insertSession(row)
+        }
+
+        val storedSessions = database.readingSessionDao().getAllSessions()
+        val stats = computeReadingActivityStats(
+            sessions = storedSessions,
+            todayEpochDay = todayDay,
+            weeksCount = 16,
+        )
+        val daoTotalSeconds = database.readingSessionDao().observeTotalReadingSeconds().first()
+        val daoTotalChars = database.readingSessionDao().observeTotalCharactersRead().first()
+
+        // 1,200 + 600 + 20 + 10 + 30 = 1,860s across 4 active days (zero/negative days excluded)
+        assertEquals(1_860L, stats.totalReadingSeconds)
+        assertEquals(stats.totalReadingSeconds, daoTotalSeconds)
+        assertEquals(4, stats.activeDaysCount)
+
+        // 6,000 + 12,000 + 500 + 0 + 0 + 0 + 0 = 18,500 chars; SQL DAO and Kotlin aggregator MUST match 1:1
+        assertEquals(18_500L, stats.totalCharactersRead)
+        assertEquals(stats.totalCharactersRead, daoTotalChars)
+
+        // Today had 30s + 25,000 raw chars: sanitized to 0 chars and duration-only intensity Level 1 (NOT Level 4!)
+        val todayCell = stats.heatmapWeeks.flatten().first { it.epochDay == todayDay }
+        assertEquals(30L, todayCell.durationSeconds)
+        assertEquals(0L, todayCell.charactersRead)
+        assertEquals(1, todayCell.intensityLevel)
+
+        // Zero-duration day must not light up or count as active
+        val zeroDayCell = stats.heatmapWeeks.flatten().first { it.epochDay == todayDay - 5 }
+        assertEquals(0L, zeroDayCell.durationSeconds)
+        assertEquals(0L, zeroDayCell.charactersRead)
+        assertEquals(0, zeroDayCell.intensityLevel)
+    }
+
+    @Test
+    fun computeReadingActivityStats_emptyAndSubMinuteSingleDay_handlesEdgeDailyAverages() {
+        val todayDay = LocalDate.of(2026, 11, 18).toEpochDay()
+        val emptyStats = computeReadingActivityStats(emptyList(), todayEpochDay = todayDay)
+        assertEquals(0, emptyStats.activeDaysCount)
+        assertEquals(0L, emptyStats.totalReadingSeconds)
+        assertEquals(0L, emptyStats.totalCharactersRead)
+        assertEquals(0L, emptyStats.averageDailyReadingMinutes)
+
+        val shortDayStats = computeReadingActivityStats(
+            sessions = listOf(
+                ReadingSessionEntity(aid = 1, cid = 10, dateEpochDay = todayDay, durationSeconds = 45, charactersRead = 200),
+            ),
+            todayEpochDay = todayDay,
+        )
+        assertEquals(1, shortDayStats.activeDaysCount)
+        assertEquals(1L, shortDayStats.averageDailyReadingMinutes)
+        assertEquals(200L, shortDayStats.totalCharactersRead)
+        assertEquals(1, quantizeReadingIntensity(45L))
+        assertEquals(2, quantizeReadingIntensity(900L))
+        assertEquals(3, quantizeReadingIntensity(1_800L))
+        assertEquals(4, quantizeReadingIntensity(3_600L))
+        assertEquals(0, quantizeReadingIntensity(0L))
     }
 
     @Test
@@ -247,9 +331,16 @@ class ReadingFootprintAndWidgetTest {
                 .isNotEmpty()
         }
 
-        // Verify 2-day streak & tap yesterday's heatmap cell to inspect its readout!
+        // Verify 2-day streak, daily average metric (no misleading chars/min speed), and heatmap cell readout!
         composeTestRule.onNodeWithTag(ReadingFootprintTestTags.CURRENT_STREAK_VALUE)
             .assertTextEquals("2 天")
+        // 1,500s + 2,400s = 3,900s (65m) across 2 active days -> 33 分钟/天
+        composeTestRule.onNodeWithTag(ReadingFootprintTestTags.DAILY_AVERAGE_VALUE)
+            .assertTextEquals("33 分钟/天")
+        assertTrue(
+            "Reading speed (字/分) must no longer be shown on ReadingFootprintScreen (#243)",
+            composeTestRule.onAllNodesWithText("字/分", substring = true).fetchSemanticsNodes().isEmpty(),
+        )
         composeTestRule.onNodeWithTag("${ReadingFootprintTestTags.HEATMAP_CELL_PREFIX}${todayDay - 1}")
             .performScrollTo()
             .performClick()
