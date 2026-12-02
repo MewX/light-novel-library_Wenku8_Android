@@ -1294,6 +1294,118 @@ class ReaderEngineV2Test {
         }
     }
 
+    @Test
+    fun staticLayoutPaginator_chapterCharRanges_areContiguousAndInvariantAcrossReflowModes() {
+        val rawChapter = buildString {
+            append("第一卷 字符区间一致性\r\n\r\n")
+            for (i in 1..14) {
+                append("　　第${i}段：清晨的阳光穿过石拱桥洒在青石板上，旅行者背起行囊踏上前往北方港口的新旅程。\r\n")
+            }
+            append("<!--image-->http://pic.wenku8.cn/pictures/0/5/999/001.jpg<!--image-->\r\n")
+            for (i in 15..24) {
+                append("　　第${i}段：微风吹动帽檐，远方海面浮现白色帆影，钟楼的回声在港湾上空久久不散。\r\n")
+            }
+        }
+        val ast = WenkuChapterParser.parse(
+            rawChapterText = rawChapter,
+            aid = 99,
+            vid = 1,
+            cid = 999,
+            volumeTitle = "第一卷",
+            chapterTitle = "字符区间一致性",
+        )
+        val expectedChapterChars = ast.blocks.sumOf { block ->
+            when (block) {
+                is ChapterBlock.TitleBlock -> block.title.length
+                is ChapterBlock.ParagraphBlock -> block.text.length
+                is ChapterBlock.IllustrationBlock -> 0
+            }
+        }
+        assertTrue(expectedChapterChars > 500)
+
+        val paginator = StaticLayoutPaginator(lineBreaker = DeterministicCellLineBreaker)
+        val configs = listOf(
+            // Single-column small font
+            ReaderLayoutConfig(
+                viewportWidthPx = 420,
+                viewportHeightPx = 760,
+                fontSizePx = 20f,
+                lineDistancePx = 8f,
+                paragraphDistancePx = 14f,
+                pageEdgeDistancePx = 20f,
+                isVerticalBunkobon = false,
+                columnCount = 1,
+            ),
+            // Single-column larger font (reflow)
+            ReaderLayoutConfig(
+                viewportWidthPx = 420,
+                viewportHeightPx = 760,
+                fontSizePx = 30f,
+                lineDistancePx = 12f,
+                paragraphDistancePx = 18f,
+                pageEdgeDistancePx = 20f,
+                isVerticalBunkobon = false,
+                columnCount = 1,
+            ),
+            // Dual-column landscape spread
+            ReaderLayoutConfig(
+                viewportWidthPx = 1100,
+                viewportHeightPx = 680,
+                fontSizePx = 22f,
+                lineDistancePx = 10f,
+                paragraphDistancePx = 14f,
+                pageEdgeDistancePx = 24f,
+                isVerticalBunkobon = false,
+                columnCount = 2,
+                columnGapPx = 48f,
+            ),
+            // Vertical Bunkobon R-to-L
+            ReaderLayoutConfig(
+                viewportWidthPx = 480,
+                viewportHeightPx = 760,
+                fontSizePx = 22f,
+                lineDistancePx = 10f,
+                paragraphDistancePx = 14f,
+                pageEdgeDistancePx = 24f,
+                isVerticalBunkobon = true,
+                columnCount = 1,
+            ),
+        )
+
+        for (config in configs) {
+            val layout = paginator.paginate(ast, config)
+            assertTrue("Expected multi-page pagination for $config", layout.pages.size >= 2)
+            var cursor = 0
+            for (page in layout.pages) {
+                assertEquals(cursor, page.chapterCharStart)
+                assertEquals(cursor + page.characterCountOnPage, page.chapterCharEnd)
+                cursor = page.chapterCharEnd
+            }
+            assertEquals(
+                "Total covered chapter chars must stay identical across reflow/orientation/mode",
+                expectedChapterChars,
+                cursor,
+            )
+        }
+
+        // Empty chapter placeholder also exposes [0, 0)
+        val emptyAst = ChapterAst(
+            aid = 99,
+            vid = 1,
+            cid = 1000,
+            volumeTitle = "第一卷",
+            chapterTitle = "空章节",
+            blocks = emptyList(),
+            isDedicatedIllustrationChapter = false,
+            illustrationBlocks = emptyList(),
+            totalCharacters = 0,
+        )
+        val emptyLayout = paginator.paginate(emptyAst, configs.first())
+        assertEquals(1, emptyLayout.pages.size)
+        assertEquals(0, emptyLayout.pages[0].chapterCharStart)
+        assertEquals(0, emptyLayout.pages[0].chapterCharEnd)
+    }
+
     private fun buildMultiPageChapter(
         volumeTitle: String,
         chapterTitle: String,

@@ -209,6 +209,8 @@ data class ReaderPage(
     val logicalEndPageIndex: Int = pageIndexInChapter,
     val totalLogicalPagesInChapter: Int = totalPagesInChapter,
     val hasSecondaryColumnContent: Boolean = false,
+    val chapterCharStart: Int = 0,
+    val chapterCharEnd: Int = characterCountOnPage,
 ) {
     val isDualColumnSpread: Boolean
         get() = columnCount >= 2
@@ -382,6 +384,8 @@ class StaticLayoutPaginator(
                 logicalEndPageIndex = 0,
                 totalLogicalPagesInChapter = 1,
                 hasSecondaryColumnContent = false,
+                chapterCharStart = 0,
+                chapterCharEnd = 0,
             )
             return PaginatedChapterLayout(
                 ast = ast,
@@ -410,8 +414,12 @@ class StaticLayoutPaginator(
         }
         val totalLogicalPages = logicalCursor.coerceAtLeast(1)
 
+        var charCursor = 0
         val finalizedPages = rawPages.mapIndexed { pageIndex, draft ->
             val (logicalStart, logicalEnd) = logicalRanges[pageIndex]
+            val pageCharStart = charCursor
+            val pageCharEnd = pageCharStart + draft.characterCount.coerceAtLeast(0)
+            charCursor = pageCharEnd
             ReaderPage(
                 cid = ast.cid,
                 pageIndexInChapter = pageIndex,
@@ -428,6 +436,8 @@ class StaticLayoutPaginator(
                 logicalEndPageIndex = logicalEnd,
                 totalLogicalPagesInChapter = totalLogicalPages,
                 hasSecondaryColumnContent = draft.hasSecondaryColumnContent,
+                chapterCharStart = pageCharStart,
+                chapterCharEnd = pageCharEnd,
             )
         }
 
