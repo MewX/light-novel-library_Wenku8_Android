@@ -215,6 +215,11 @@ class ReadingFootprintAndWidgetTest {
         assertEquals(3, quantizeReadingIntensity(1_800L))
         assertEquals(4, quantizeReadingIntensity(3_600L))
         assertEquals(0, quantizeReadingIntensity(0L))
+        assertEquals(0L, sanitizeSessionCharacters(durationSeconds = 60L, charactersRead = 0L))
+        assertEquals(0L, sanitizeSessionCharacters(durationSeconds = 60L, charactersRead = -10L))
+        assertEquals(0L, sanitizeSessionCharacters(durationSeconds = 0L, charactersRead = 500L))
+        assertEquals(1_500L, sanitizeSessionCharacters(durationSeconds = 60L, charactersRead = 2_000L))
+        assertEquals(0L, sanitizeSessionCharacters(durationSeconds = 60L, charactersRead = 3_001L))
     }
 
     @Test

@@ -3124,6 +3124,20 @@ class UnifiedReaderScreenTest {
         // Bridging credit across [400, 1000) fills [500, 700) (200) + [900, 950) (50) = 250
         assertEquals(250, set.creditUncovered(400, 1000, 250))
         assertEquals(50, set.uncoveredCount(400, 1000))
+        // Credit on fully covered range returns 0
+        assertEquals(0, set.creditUncovered(0, 950, 100))
+
+        // Reverse-order reading (e.g. jump via TOC to [1000, 1300) then flip back to [100, 300)):
+        // exercises inserting an interval strictly before an existing higher interval & partial gap fill.
+        val reverseSet = ChapterCharRangeSet()
+        assertEquals(300, reverseSet.creditUncovered(1_000, 1_300, 500))
+        assertEquals(200, reverseSet.uncoveredCount(100, 300))
+        assertEquals(150, reverseSet.creditUncovered(100, 300, 150))
+        assertEquals(50, reverseSet.uncoveredCount(100, 300))
+        // Credit a sub-range strictly inside the middle gap [400, 600) between [100, 250) and [1000, 1300)
+        assertEquals(100, reverseSet.creditUncovered(400, 600, 100))
+        assertEquals(100, reverseSet.uncoveredCount(400, 600))
+        assertEquals(500, reverseSet.uncoveredCount(250, 1_000) - 150) // [250,400)=150 + [500,1000)=500 -> 650 total
     }
 
     @Test
