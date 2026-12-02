@@ -1206,7 +1206,17 @@ fun DonorHonorCard(
     if (showLogoutConfirmDialog) {
         AlertDialog(
             onDismissRequest = { showLogoutConfirmDialog = false },
-            title = { Text(text = stringResource(R.string.donor_logout_confirm_title)) },
+            title = {
+                Text(
+                    text = stringResource(
+                        if (entryMode.isNeutralCopyOnly) {
+                            R.string.donor_hidden_logout_confirm_title
+                        } else {
+                            R.string.donor_logout_confirm_title
+                        },
+                    ),
+                )
+            },
             text = { Text(text = stringResource(R.string.donor_logout_confirm_body)) },
             confirmButton = {
                 Button(

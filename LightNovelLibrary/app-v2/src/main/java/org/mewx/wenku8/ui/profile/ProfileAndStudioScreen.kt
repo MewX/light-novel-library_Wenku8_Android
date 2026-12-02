@@ -236,6 +236,14 @@ fun ProfileAndStudioScreen(
         }
     }
 
+    val donorState = if (donorEntitlementRepository != null) {
+        val state by donorEntitlementRepository.state.collectAsStateWithLifecycle()
+        state
+    } else {
+        DonorEntitlementState.Unverified
+    }
+    val verifiedDonorState = donorState as? DonorEntitlementState.Verified
+
     if (onOpenSettingsSection == null && localOpenSection != null) {
         ProfileSettingsSubscreen(
             section = localOpenSection!!,
@@ -258,7 +266,12 @@ fun ProfileAndStudioScreen(
             isPrivacyOptionsRequired = isPrivacyOptionsRequired,
             onOpenPrivacyOptions = onOpenPrivacyOptions,
             donorEntryMode = donorEntryMode,
-            onTriggerHiddenDonorVerification = onOpenDonorVerificationSheet,
+            isDonorVerified = verifiedDonorState != null,
+            onTriggerHiddenDonorVerification = {
+                if (verifiedDonorState == null) {
+                    onOpenDonorVerificationSheet()
+                }
+            },
             modifier = Modifier.fillMaxSize(),
         )
         return
@@ -280,19 +293,12 @@ fun ProfileAndStudioScreen(
     } else {
         null
     }
-    val donorState = if (donorEntitlementRepository != null) {
-        val state by donorEntitlementRepository.state.collectAsStateWithLifecycle()
-        state
-    } else {
-        DonorEntitlementState.Unverified
-    }
     val donorNoticeEvent = if (donorEntitlementRepository != null) {
         val ev by donorEntitlementRepository.noticeEvent.collectAsStateWithLifecycle()
         ev
     } else {
         null
     }
-    val verifiedDonorState = donorState as? DonorEntitlementState.Verified
     LaunchedEffect(donorEntitlementRepository, verifiedDonorState != null) {
         if (verifiedDonorState != null) {
             donorEntitlementRepository?.renewIfDue(

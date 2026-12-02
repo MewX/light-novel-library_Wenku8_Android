@@ -689,17 +689,18 @@
     <string name="donor_error_device_proof">裝置校驗失敗，請確認系統時間準確後重試</string>
 
     <!-- Neutral verification copy -->
-    <string name="donor_hidden_pass_brand_label">WENKU8 · VERIFIED</string>
+    <string name="donor_hidden_pass_brand_label">WENKU8 · GUARDIAN</string>
     <string name="donor_hidden_sheet_title">測試電子郵件驗證</string>
     <string name="donor_hidden_sheet_subtitle">請輸入已登記的測試電子郵件地址以接收 6 位一次性驗證碼。</string>
     <string name="donor_hidden_verify_entry_button">電子郵件驗證</string>
-    <string name="donor_hidden_verified_title">已通過電子郵件驗證</string>
-    <string name="donor_hidden_verified_servers_format">已驗證 · %1$d Servers</string>
+    <string name="donor_hidden_verified_title">伺服器特別守護者</string>
+    <string name="donor_hidden_verified_servers_format">伺服器守護 · %1$d 台 Server</string>
     <string name="donor_hidden_hide_banners_switch_title">隱藏底部支持橫幅</string>
-    <string name="donor_hidden_hide_banners_on_desc">已啟用實驗性無橫幅模式</string>
-    <string name="donor_hidden_hide_banners_off_desc">目前保持預設橫幅顯示，電子郵件驗證狀態不受影響</string>
+    <string name="donor_hidden_hide_banners_on_desc">已隱藏底部支持橫幅，享受純淨閱讀</string>
+    <string name="donor_hidden_hide_banners_off_desc">目前保持預設橫幅顯示，守護者身分保持有效</string>
     <string name="donor_hidden_refresh_action">重新整理狀態</string>
-    <string name="donor_hidden_future_perks_note">後續版本還將陸續開放更多實驗性功能。</string>
+    <string name="donor_hidden_logout_confirm_title">退出本機守護者認證？</string>
+    <string name="donor_hidden_future_perks_note">感謝持續支持，後續還將陸續解鎖更多守護者專屬體驗。</string>
     <string name="donor_hidden_help_card_body">同步可能存在 1–5 分鐘延遲，請稍後重試；也請檢查垃圾信件匣（寄件人 admin@wenku8.app）並確認電子郵件地址無誤。</string>
     <string name="donor_hidden_help_email_subject">[Wenku8] 測試電子郵件驗證協助</string>
     <string name="donor_card_collapse_desc">收合卡片</string>

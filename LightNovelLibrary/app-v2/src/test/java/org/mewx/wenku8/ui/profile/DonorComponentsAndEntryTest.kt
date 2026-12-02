@@ -258,6 +258,75 @@ class DonorComponentsAndEntryTest {
     }
 
     @Test
+    fun `ProfileAboutWenkuDialog ignores 7-tap channel gesture once already verified and re-enables after sign-out`() {
+        var dismissedCount = 0
+        var hiddenTriggered = 0
+        var fakeElapsedMs = 1_000L
+        var isVerified by mutableStateOf(true)
+
+        composeRule.setContent {
+            Wenku8ExpressiveTheme {
+                ProfileAboutWenkuDialog(
+                    onDismiss = { dismissedCount++ },
+                    donorEntryMode = DonorEntryMode.HIDDEN_GESTURE,
+                    isDonorVerified = isVerified,
+                    onTriggerHiddenDonorVerification = { hiddenTriggered++ },
+                    elapsedRealtimeMs = { fakeElapsedMs },
+                )
+            }
+        }
+
+        // Already verified -> 7+ rapid taps do nothing (no dismissal, no trigger)
+        repeat(8) {
+            fakeElapsedMs += 150L
+            composeRule.onNodeWithTag(ProfileStudioTestTags.ABOUT_CHANNEL_TEXT).performClick()
+        }
+        assertEquals(0, hiddenTriggered)
+        assertEquals(0, dismissedCount)
+
+        // After signing out (isVerified = false), 7 rapid taps work again
+        isVerified = false
+        composeRule.waitForIdle()
+        repeat(7) {
+            fakeElapsedMs += 150L
+            composeRule.onNodeWithTag(ProfileStudioTestTags.ABOUT_CHANNEL_TEXT).performClick()
+        }
+        assertEquals(1, hiddenTriggered)
+        assertEquals(1, dismissedCount)
+    }
+
+    @Test
+    fun `DonorHonorCard renders neutral guardian copy in HIDDEN_GESTURE mode without sponsor wording`() {
+        var hideAds by mutableStateOf(true)
+
+        composeRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.CLASSIC_BLUE) {
+                DonorHonorCard(
+                    state = sampleVerified(serverCount = 10),
+                    hideAdsEnabled = hideAds,
+                    entryMode = DonorEntryMode.HIDDEN_GESTURE,
+                    onHideAdsChanged = { hideAds = it },
+                    onRefreshLease = { RenewLeaseOutcome.SkippedNotDue },
+                    onLogoutConfirmed = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("WENKU8 · GUARDIAN").assertIsDisplayed()
+        composeRule.onNodeWithTag(DonorProfileTestTags.SERVER_COUNT_TEXT).assertTextContains("服务器守护 · 10 台 Server")
+        composeRule.onNodeWithText("已隐藏底部支持横幅，享受纯净阅读").assertIsDisplayed()
+        composeRule.onNodeWithText("感谢持续支持，后续还将陆续解锁更多守护者专属体验。").assertIsDisplayed()
+
+        // Toggle switch off shows guardian neutral off-state description
+        composeRule.onNodeWithTag(DonorProfileTestTags.HIDE_ADS_SWITCH).performClick()
+        composeRule.onNodeWithText("当前保持默认横幅展示，守护者身份保持有效").assertIsDisplayed()
+
+        // Logout dialog uses neutral guardian title instead of sponsor wording
+        composeRule.onNodeWithTag(DonorProfileTestTags.LOGOUT_BUTTON).performClick()
+        composeRule.onNodeWithText("退出本机守护者认证？").assertIsDisplayed()
+    }
+
+    @Test
     fun `DonorOtpVerificationSheet completes two-step verification and isolates neutral copy`() {
         var activatedState: VerifyOtpOutcome.Activated? = null
         var capturedHelpSubject: String? = null

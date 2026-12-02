@@ -103,6 +103,7 @@ import kotlinx.coroutines.launch
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.R
 import org.mewx.wenku8.data.donor.DonorEntitlementRepository
+import org.mewx.wenku8.data.donor.DonorEntitlementState
 import org.mewx.wenku8.data.donor.DonorEntryMode
 import org.mewx.wenku8.data.local.db.Wenku8Database
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
@@ -1759,6 +1760,12 @@ fun AdaptiveMainScaffold(
                         }
 
                         is ScaffoldSceneState.ProfileSettings -> {
+                            val isDonorVerified = if (donorEntitlementRepository != null) {
+                                val state by donorEntitlementRepository.state.collectAsStateWithLifecycle()
+                                state is DonorEntitlementState.Verified
+                            } else {
+                                false
+                            }
                             ProfileSettingsSubscreen(
                                 section = scene.section,
                                 preferences = effectivePreferences,
@@ -1785,7 +1792,12 @@ fun AdaptiveMainScaffold(
                                 isPrivacyOptionsRequired = isPrivacyOptionsRequired,
                                 onOpenPrivacyOptions = onOpenPrivacyOptions,
                                 donorEntryMode = donorEntryMode,
-                                onTriggerHiddenDonorVerification = { isDonorVerificationSheetOpen = true },
+                                isDonorVerified = isDonorVerified,
+                                onTriggerHiddenDonorVerification = {
+                                    if (!isDonorVerified) {
+                                        isDonorVerificationSheetOpen = true
+                                    }
+                                },
                             )
                         }
 

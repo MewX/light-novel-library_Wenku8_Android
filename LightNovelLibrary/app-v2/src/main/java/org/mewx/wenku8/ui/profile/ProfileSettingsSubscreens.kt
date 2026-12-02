@@ -466,6 +466,7 @@ fun ProfileSettingsSubscreen(
     isPrivacyOptionsRequired: Boolean = false,
     onOpenPrivacyOptions: () -> Unit = {},
     donorEntryMode: DonorEntryMode = DonorEntryMode.fromConfigValue(),
+    isDonorVerified: Boolean = false,
     onTriggerHiddenDonorVerification: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -590,6 +591,7 @@ fun ProfileSettingsSubscreen(
                         isPrivacyOptionsRequired = isPrivacyOptionsRequired,
                         onOpenPrivacyOptions = onOpenPrivacyOptions,
                         donorEntryMode = donorEntryMode,
+                        isDonorVerified = isDonorVerified,
                         onTriggerHiddenDonorVerification = onTriggerHiddenDonorVerification,
                         modifier = containerModifier,
                     )
@@ -1580,6 +1582,7 @@ private fun AboutAndFeedbackSettingsBody(
     isPrivacyOptionsRequired: Boolean,
     onOpenPrivacyOptions: () -> Unit,
     donorEntryMode: DonorEntryMode = DonorEntryMode.fromConfigValue(),
+    isDonorVerified: Boolean = false,
     onTriggerHiddenDonorVerification: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -1696,6 +1699,7 @@ private fun AboutAndFeedbackSettingsBody(
         ProfileAboutWenkuDialog(
             onDismiss = { showAboutDialog = false },
             donorEntryMode = donorEntryMode,
+            isDonorVerified = isDonorVerified,
             onTriggerHiddenDonorVerification = onTriggerHiddenDonorVerification,
         )
     }
@@ -1811,6 +1815,7 @@ internal const val HIDDEN_VERIFICATION_TAP_TIMEOUT_MS: Long = 1_500L
 internal fun ProfileAboutWenkuDialog(
     onDismiss: () -> Unit,
     donorEntryMode: DonorEntryMode = DonorEntryMode.fromConfigValue(),
+    isDonorVerified: Boolean = false,
     onTriggerHiddenDonorVerification: () -> Unit = {},
     elapsedRealtimeMs: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
@@ -1850,7 +1855,7 @@ internal fun ProfileAboutWenkuDialog(
                             .testTag(ProfileStudioTestTags.ABOUT_VERSION_TAP_TARGET),
                     )
 
-                    val channelTapModifier = if (donorEntryMode.isHiddenGestureEnabled) {
+                    val channelTapModifier = if (donorEntryMode.isHiddenGestureEnabled && !isDonorVerified) {
                         Modifier
                             .clip(MaterialTheme.shapes.small)
                             .clickable {
