@@ -16,7 +16,7 @@ import kotlin.math.roundToInt
  * Paragraph-anchored reading position (`10-next-gen-reader-engine-architecture.md` §2 & §4.3).
  *
  * Unlike screen-dependent page numbers or pixel scroll offsets, `(paragraphIndex, charOffset)` is
- * invariant across font-size changes (`8–36 sp`), line/paragraph spacing adjustments, portrait <->
+ * invariant across font-size changes (`8–72 sp`), line/paragraph spacing adjustments, portrait <->
  * landscape rotation, and horizontal <-> vertical Bunkobon mode switches.
  */
 data class ReadingAnchor(
@@ -57,19 +57,43 @@ data class ReaderLayoutConfig(
     /** Optional spine/foldable-hinge center X coordinate (`px`); defaults to viewport midpoint. */
     val spineCenterXPx: Float? = null,
 ) {
+    /**
+     * Clamped horizontal page margin (`px`) so tablet-sized margins (up to `96dp`) never push
+     * text out of bounds or collapse lines below ~3 glyphs when rendered inside a narrow
+     * split-screen pane or folded cover screen (`Issue #195`).
+     */
+    val effectiveHorizontalEdgePx: Float
+        get() {
+            val minContentW = max(MIN_CONTENT_DIMENSION_PX.toFloat(), fontSizePx.coerceAtLeast(8f) * 3f)
+            val maxSafeEdge = ((viewportWidthPx.toFloat() - minContentW) * 0.5f).coerceAtLeast(0f)
+            return pageEdgeDistancePx.coerceIn(0f, maxSafeEdge)
+        }
+
+    /**
+     * Clamped vertical page margin (`px`) ensuring at least ~2 body lines remain available between
+     * running captions even on compact or split-screen viewports (`Issue #195`).
+     */
+    val effectiveVerticalEdgePx: Float
+        get() {
+            val safeReserves = headerReservePx.coerceAtLeast(0f) + footerReservePx.coerceAtLeast(0f)
+            val minContentH = max(MIN_CONTENT_DIMENSION_PX.toFloat(), fontSizePx.coerceAtLeast(8f) * 2f)
+            val maxSafeEdge = ((viewportHeightPx.toFloat() - safeReserves - minContentH) * 0.5f).coerceAtLeast(0f)
+            return pageEdgeDistancePx.coerceIn(0f, maxSafeEdge)
+        }
+
     val contentLeftPx: Float
-        get() = pageEdgeDistancePx.coerceAtLeast(0f)
+        get() = effectiveHorizontalEdgePx
 
     val contentTopPx: Float
-        get() = (pageEdgeDistancePx + headerReservePx).coerceAtLeast(0f)
+        get() = (effectiveVerticalEdgePx + headerReservePx.coerceAtLeast(0f)).coerceAtLeast(0f)
 
     val contentWidthPx: Int
-        get() = (viewportWidthPx - (pageEdgeDistancePx * 2f).roundToInt()).coerceAtLeast(MIN_CONTENT_DIMENSION_PX)
+        get() = (viewportWidthPx - (effectiveHorizontalEdgePx * 2f).roundToInt()).coerceAtLeast(MIN_CONTENT_DIMENSION_PX)
 
     val contentHeightPx: Int
         get() = (
             viewportHeightPx -
-                (pageEdgeDistancePx * 2f + headerReservePx + footerReservePx).roundToInt()
+                (effectiveVerticalEdgePx * 2f + headerReservePx.coerceAtLeast(0f) + footerReservePx.coerceAtLeast(0f)).roundToInt()
             ).coerceAtLeast(MIN_CONTENT_DIMENSION_PX)
 
     val effectiveColumnCount: Int
@@ -864,7 +888,7 @@ class StaticLayoutPaginator(
 
         val bodyFontSize = config.fontSizePx.coerceAtLeast(8f)
         val cellAdvanceY = bodyFontSize * VERTICAL_CELL_ADVANCE_FACTOR
-        val maxCellsPerColumn = floor(contentHeight / cellAdvanceY).toInt().coerceAtLeast(4)
+        val maxCellsPerColumn = floor(contentHeight / cellAdvanceY).toInt().coerceAtLeast(1)
 
         val columnWidth = bodyFontSize * VERTICAL_COLUMN_WIDTH_FACTOR
         val columnStepX = columnWidth + config.lineDistancePx.coerceAtLeast(4f)

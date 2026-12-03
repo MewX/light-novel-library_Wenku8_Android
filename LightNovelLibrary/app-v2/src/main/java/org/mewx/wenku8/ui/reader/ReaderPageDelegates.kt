@@ -279,18 +279,51 @@ internal fun resolveReaderFlowTitleTextStyle(
  * Resolves `LazyColumn` content padding for `CONTINUOUS_SCROLL` (`上下卷轴`), honoring
  * `pageEdgeDistanceDp` all the way down to `0.dp` (matching paged mode) while reserving
  * [captionEdgeReserveDp] at the top and bottom for the running header and footer captions.
+ *
+ * When [maxContainerWidthDp] is specified, horizontal padding is defensively clamped so wide
+ * tablet margins (up to `96dp`) never collapse prose below ~3 glyphs on narrow split-screen panes
+ * or folded cover screens (`Issue #195`).
  */
 internal fun resolveContinuousScrollContentPadding(
     pageEdgeDistanceDp: Int,
     captionEdgeReserveDp: Dp,
+    fontSizeSp: Int = 18,
+    maxContainerWidthDp: Dp = Dp.Unspecified,
 ): PaddingValues {
-    val edgeDp = pageEdgeDistanceDp.coerceAtLeast(0).dp
-    val verticalEdgeDp = captionEdgeReserveDp + edgeDp
+    val requestedEdgeDp = pageEdgeDistanceDp.coerceAtLeast(0).dp
+    val horizontalEdgeDp = if (maxContainerWidthDp != Dp.Unspecified) {
+        val minContentWidthDp = maxOf(64.dp, (fontSizeSp.coerceAtLeast(8) * 3).dp)
+        val maxSafeHorizontalEdgeDp = ((maxContainerWidthDp - minContentWidthDp) * 0.5f).coerceAtLeast(0.dp)
+        minOf(requestedEdgeDp, maxSafeHorizontalEdgeDp)
+    } else {
+        requestedEdgeDp
+    }
+    val verticalEdgeDp = captionEdgeReserveDp + requestedEdgeDp
     return PaddingValues(
-        start = edgeDp,
-        end = edgeDp,
+        start = horizontalEdgeDp,
+        end = horizontalEdgeDp,
         top = verticalEdgeDp,
         bottom = verticalEdgeDp,
+    )
+}
+
+/**
+ * Resolves the centered maximum column width for `CONTINUOUS_SCROLL` (`上下卷轴`).
+ *
+ * Preserves `680.dp` for standard reading sizes (`<= 30 sp`), and expands smoothly up to
+ * `1080.dp` when large tablet font sizes (`32–72 sp`) and wide margins are active so prose
+ * isn't squeezed into a narrow column on 10–14.6" tablets (`Issue #195`).
+ */
+internal fun resolveContinuousScrollMaxReadableWidthDp(
+    fontSizeSp: Int,
+    pageEdgeDistanceDp: Int,
+): Dp {
+    val safeFont = fontSizeSp.coerceAtLeast(8)
+    val safeEdge = pageEdgeDistanceDp.coerceAtLeast(0)
+    val targetWidthDp = (safeFont * 22 + safeEdge * 2).dp
+    return targetWidthDp.coerceIn(
+        CONTINUOUS_SCROLL_MAX_READABLE_WIDTH_DP,
+        CONTINUOUS_SCROLL_LARGE_FONT_MAX_READABLE_WIDTH_DP,
     )
 }
 
@@ -2826,7 +2859,12 @@ private fun ContinuousScrollReaderDelegate(
         density = density,
     ).copy(fontFamily = customFontFamily)
 
-    Box(
+    val maxReadableWidthDp = resolveContinuousScrollMaxReadableWidthDp(
+        fontSizeSp = fontSizeSp,
+        pageEdgeDistanceDp = pageEdgeDistanceDp,
+    )
+
+    BoxWithConstraints(
         contentAlignment = Alignment.TopCenter,
         modifier = Modifier
             .fillMaxSize()
@@ -2835,15 +2873,18 @@ private fun ContinuousScrollReaderDelegate(
                 detectTapGestures { onToggleHud() }
             },
     ) {
+        val effectiveContainerWidthDp = minOf(maxWidth, maxReadableWidthDp)
         LazyColumn(
             state = listState,
             contentPadding = resolveContinuousScrollContentPadding(
                 pageEdgeDistanceDp = pageEdgeDistanceDp,
                 captionEdgeReserveDp = captionEdgeReserveDp,
+                fontSizeSp = fontSizeSp,
+                maxContainerWidthDp = effectiveContainerWidthDp,
             ),
             verticalArrangement = Arrangement.spacedBy(paragraphDistanceDp.coerceAtLeast(0).dp),
             modifier = Modifier
-                .widthIn(max = CONTINUOUS_SCROLL_MAX_READABLE_WIDTH_DP)
+                .widthIn(max = maxReadableWidthDp)
                 .fillMaxSize()
                 .testTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST),
         ) {
@@ -3034,7 +3075,7 @@ private fun ContinuousScrollReaderDelegate(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .widthIn(max = CONTINUOUS_SCROLL_MAX_READABLE_WIDTH_DP)
+                    .widthIn(max = maxReadableWidthDp)
                     .fillMaxWidth()
                     .padding(
                         horizontal = READER_CAPTION_HORIZONTAL_PADDING,
@@ -3052,7 +3093,7 @@ private fun ContinuousScrollReaderDelegate(
         ) {
             Row(
                 modifier = Modifier
-                    .widthIn(max = CONTINUOUS_SCROLL_MAX_READABLE_WIDTH_DP)
+                    .widthIn(max = maxReadableWidthDp)
                     .fillMaxWidth()
                     .padding(
                         horizontal = READER_CAPTION_HORIZONTAL_PADDING,
@@ -3078,6 +3119,7 @@ private fun ContinuousScrollReaderDelegate(
 }
 
 internal val CONTINUOUS_SCROLL_MAX_READABLE_WIDTH_DP = 680.dp
+internal val CONTINUOUS_SCROLL_LARGE_FONT_MAX_READABLE_WIDTH_DP = 1080.dp
 
 internal data class ReaderIllustrationBadgeStyle(
     val containerColor: Color,

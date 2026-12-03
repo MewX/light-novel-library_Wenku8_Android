@@ -40,7 +40,7 @@ data class ResolvedReaderSpreadGeometry(
  * - [ReaderColumnMode.DUAL]: Activates 2 columns whenever `viewportWidthDp >= 560dp` (including
  *   tablet portrait or landscape phones when explicitly requested) while protecting portrait phones.
  * - **Legibility guard**: Always falls back to 1 column if each column would be narrower than
- *   `max(220.dp, fontSizePx * 9)` so large font sizes (`32–36 sp`) never crush lines.
+ *   `max(220.dp, fontSizePx * 9)` so large font sizes (`32–72 sp`) never crush lines.
  */
 fun resolveReaderSpreadGeometry(
     columnMode: ReaderColumnMode,

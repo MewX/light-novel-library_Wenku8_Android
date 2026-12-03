@@ -168,4 +168,40 @@ class ReaderSpreadPolicyTest {
         )
         assertEquals("Extreme font size must safely fall back to 1 column", 1, result.columnCount)
     }
+
+    @Test
+    fun largeTabletFontSizesUpTo72Sp_keepDualColumnOnUltraWideAndFallBackOnStandardTablets() {
+        // 14.6" ultra-wide tablet landscape (1480x924dp): 56sp * 9 = 504dp per column fits two columns comfortably
+        val ultraWideAt56 = resolveReaderSpreadGeometry(
+            columnMode = ReaderColumnMode.AUTO,
+            viewportWidthPx = (1480 * density).toInt(),
+            viewportHeightPx = (924 * density).toInt(),
+            density = density,
+            fontSizePx = 56f * density,
+            pageEdgeDistancePx = 32f * density,
+        )
+        assertEquals(2, ultraWideAt56.columnCount)
+
+        // At 72sp (72 * 9 = 648dp per column) + 96dp margins on 1480dp, two columns would be crushed -> fallback to 1
+        val ultraWideAt72 = resolveReaderSpreadGeometry(
+            columnMode = ReaderColumnMode.AUTO,
+            viewportWidthPx = (1480 * density).toInt(),
+            viewportHeightPx = (924 * density).toInt(),
+            density = density,
+            fontSizePx = 72f * density,
+            pageEdgeDistancePx = 96f * density,
+        )
+        assertEquals(1, ultraWideAt72.columnCount)
+
+        // 10" tablet landscape (1024x640dp) at 56sp cleanly falls back to single column
+        val standardTabletAt56 = resolveReaderSpreadGeometry(
+            columnMode = ReaderColumnMode.AUTO,
+            viewportWidthPx = (1024 * density).toInt(),
+            viewportHeightPx = (640 * density).toInt(),
+            density = density,
+            fontSizePx = 56f * density,
+            pageEdgeDistancePx = 24f * density,
+        )
+        assertEquals(1, standardTabletAt56.columnCount)
+    }
 }

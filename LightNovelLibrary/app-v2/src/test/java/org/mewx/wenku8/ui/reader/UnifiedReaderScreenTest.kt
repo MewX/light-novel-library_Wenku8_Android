@@ -4211,6 +4211,43 @@ class UnifiedReaderScreenTest {
         assertEquals(8.dp, eightDpEdgePadding.calculateEndPadding(LayoutDirection.Ltr))
         assertEquals(33.dp, eightDpEdgePadding.calculateTopPadding())
         assertEquals(33.dp, eightDpEdgePadding.calculateBottomPadding())
+
+        // Tablet wide margin is honored on a wide container, and defensively clamped on a narrow pane
+        val wideTabletPadding = resolveContinuousScrollContentPadding(
+            pageEdgeDistanceDp = 96,
+            captionEdgeReserveDp = 25.dp,
+            fontSizeSp = 72,
+            maxContainerWidthDp = 1080.dp,
+        )
+        assertEquals(96.dp, wideTabletPadding.calculateStartPadding(LayoutDirection.Ltr))
+        assertEquals(96.dp, wideTabletPadding.calculateEndPadding(LayoutDirection.Ltr))
+
+        val narrowPanePadding = resolveContinuousScrollContentPadding(
+            pageEdgeDistanceDp = 96,
+            captionEdgeReserveDp = 25.dp,
+            fontSizeSp = 72,
+            maxContainerWidthDp = 320.dp,
+        )
+        assertEquals(52.dp, narrowPanePadding.calculateStartPadding(LayoutDirection.Ltr))
+        assertEquals(52.dp, narrowPanePadding.calculateEndPadding(LayoutDirection.Ltr))
+
+        // Continuous-scroll readable width stays 680dp for normal sizes and expands up to 1080dp for large tablet fonts
+        assertEquals(
+            CONTINUOUS_SCROLL_MAX_READABLE_WIDTH_DP,
+            resolveContinuousScrollMaxReadableWidthDp(fontSizeSp = 18, pageEdgeDistanceDp = 8),
+        )
+        assertEquals(
+            CONTINUOUS_SCROLL_MAX_READABLE_WIDTH_DP,
+            resolveContinuousScrollMaxReadableWidthDp(fontSizeSp = 28, pageEdgeDistanceDp = 16),
+        )
+        assertEquals(
+            824.dp,
+            resolveContinuousScrollMaxReadableWidthDp(fontSizeSp = 36, pageEdgeDistanceDp = 16),
+        )
+        assertEquals(
+            CONTINUOUS_SCROLL_LARGE_FONT_MAX_READABLE_WIDTH_DP,
+            resolveContinuousScrollMaxReadableWidthDp(fontSizeSp = 64, pageEdgeDistanceDp = 64),
+        )
     }
 
     @Test

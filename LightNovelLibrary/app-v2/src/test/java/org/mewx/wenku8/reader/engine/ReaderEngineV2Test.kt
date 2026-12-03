@@ -1406,6 +1406,88 @@ class ReaderEngineV2Test {
         assertEquals(0, emptyLayout.pages[0].chapterCharEnd)
     }
 
+    @Test
+    fun horizontalAndVerticalPaginator_supportLargeTabletFontSizesUpTo72Sp_andClampMarginsOnNarrowWindows() {
+        val raw = buildMultiPageChapter("第一卷", "大平板大字号排版验证", paragraphCount = 8)
+        val ast = WenkuChapterParser.parse(
+            aid = 195,
+            vid = 1,
+            cid = 1951,
+            volumeTitle = "第一卷",
+            chapterTitle = "大平板大字号排版验证",
+            rawChapterText = raw,
+        )
+        val paginator = StaticLayoutPaginator(DeterministicCellLineBreaker)
+
+        // 1. 12.4" tablet landscape (1400x876dp @ 2x) with expanded max 72sp font + 96dp edge margins
+        val tabletHorizontalConfig = ReaderLayoutConfig(
+            viewportWidthPx = 2800,
+            viewportHeightPx = 1752,
+            fontSizePx = 144f, // 72sp @ 2x
+            lineDistancePx = 128f, // 64dp @ 2x
+            paragraphDistancePx = 192f, // 96dp @ 2x
+            pageEdgeDistancePx = 192f, // 96dp @ 2x
+            headerReservePx = 50f,
+            footerReservePx = 50f,
+        )
+        assertEquals(192f, tabletHorizontalConfig.effectiveHorizontalEdgePx, 0.01f)
+        assertEquals(192f, tabletHorizontalConfig.effectiveVerticalEdgePx, 0.01f)
+        val tabletHLayout = paginator.paginate(ast, tabletHorizontalConfig)
+        assertTrue(tabletHLayout.pages.size >= 4)
+        val midAnchor = tabletHLayout.pages[tabletHLayout.pages.size / 2].startAnchor
+
+        // Vertical Bunkobon at 72sp also paginates cleanly and preserves total character coverage
+        val tabletVLayout = paginator.paginate(ast, tabletHorizontalConfig.copy(isVerticalBunkobon = true))
+        assertTrue(tabletVLayout.pages.size >= 4)
+        assertEquals(
+            tabletHLayout.pages.sumOf { it.characterCountOnPage },
+            tabletVLayout.pages.sumOf { it.characterCountOnPage },
+        )
+
+        // 2. Narrow split-screen / folded cover screen (320x520dp @ 2x) retaining tablet 72sp + 96dp settings:
+        //    defensive edge clamp must keep content within viewport bounds and preserve reading anchor
+        val narrowFoldedConfig = ReaderLayoutConfig(
+            viewportWidthPx = 640,
+            viewportHeightPx = 1040,
+            fontSizePx = 144f, // 72sp @ 2x
+            lineDistancePx = 128f,
+            paragraphDistancePx = 192f,
+            pageEdgeDistancePx = 192f, // 96dp * 2 = 384px would otherwise squeeze width to 256px (< 3 glyphs)
+            headerReservePx = 50f,
+            footerReservePx = 50f,
+        )
+        assertTrue(
+            "Horizontal margin must clamp below 192px on narrow 640px pane at 144px font; got ${narrowFoldedConfig.effectiveHorizontalEdgePx}",
+            narrowFoldedConfig.effectiveHorizontalEdgePx < 192f,
+        )
+        assertTrue(
+            "Content box must stay strictly inside viewport width",
+            narrowFoldedConfig.contentLeftPx + narrowFoldedConfig.contentWidthPx <= narrowFoldedConfig.viewportWidthPx + 1f,
+        )
+        assertTrue(
+            "Content box must stay strictly inside viewport height",
+            narrowFoldedConfig.contentTopPx + narrowFoldedConfig.contentHeightPx <= narrowFoldedConfig.viewportHeightPx + 1f,
+        )
+        val foldedHLayout = paginator.paginate(ast, narrowFoldedConfig)
+        assertTrue(foldedHLayout.pages.isNotEmpty())
+        val resolvedPage = foldedHLayout.resolvePageIndexForAnchor(midAnchor)
+        assertTrue(resolvedPage in foldedHLayout.pages.indices)
+
+        // Extreme short split-screen vertical Bunkobon (< 4 cells tall) must not overflow bottom edge
+        val ultraShortVerticalConfig = narrowFoldedConfig.copy(
+            viewportHeightPx = 520,
+            isVerticalBunkobon = true,
+        )
+        val shortVLayout = paginator.paginate(ast, ultraShortVerticalConfig)
+        assertTrue(shortVLayout.pages.isNotEmpty())
+        val verticalCols = shortVLayout.pages.flatMap { it.elements }.filterIsInstance<ReaderPageElement.VerticalColumn>()
+        assertTrue(verticalCols.isNotEmpty())
+        assertTrue(
+            "Ultra-short vertical pane must limit cells per column instead of forcing 4 overflowing cells",
+            verticalCols.all { it.verticalText.length <= 2 },
+        )
+    }
+
     private fun buildMultiPageChapter(
         volumeTitle: String,
         chapterTitle: String,
