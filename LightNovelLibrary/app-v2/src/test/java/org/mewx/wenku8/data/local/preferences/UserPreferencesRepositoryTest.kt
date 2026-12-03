@@ -12,18 +12,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.ui.navigation.DefaultHomeDestination
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class UserPreferencesRepositoryTest {
 
     @get:Rule
     val temporaryFolder = TemporaryFolder()
 
     private fun createRepository(scope: TestScope): UserPreferencesRepository {
-        val testFile = temporaryFolder.newFile("test_settings.preferences_pb")
+        val testFile = File(temporaryFolder.newFolder(), "test_settings.preferences_pb")
         val dataStore = PreferenceDataStoreFactory.create(
             scope = scope.backgroundScope,
             produceFile = { testFile },
@@ -116,18 +122,60 @@ class UserPreferencesRepositoryTest {
         assertEquals(DefaultHomeDestination.BOOKSHELF, migrated.defaultHomeDestination)
         assertEquals(UserPreferencesRepository.CURRENT_V1_MIGRATION_VERSION, migrated.legacyV1InternalMigrationVersion)
 
-        // Out-of-range typography inputs clamp cleanly to [8..36], [0..32], [0..48], [0..32].
+        // Out-of-range typography inputs clamp cleanly to global caps [8..72], [0..64], [0..96], [0..96].
         repository.setReaderTypography(
             fontSizeSp = 99,
             lineDistanceDp = -5,
             paragraphDistanceDp = 999,
-            pageEdgeDistanceDp = 64,
+            pageEdgeDistanceDp = 128,
         )
         val clamped = repository.preferencesFlow.first()
-        assertEquals(36, clamped.readerFontSizeSp)
+        assertEquals(72, clamped.readerFontSizeSp)
         assertEquals(0, clamped.readerLineDistanceDp)
-        assertEquals(48, clamped.readerParagraphDistanceDp)
-        assertEquals(32, clamped.readerPageEdgeDistanceDp)
+        assertEquals(96, clamped.readerParagraphDistanceDp)
+        assertEquals(96, clamped.readerPageEdgeDistanceDp)
+
+        // Large-screen tablet / accessibility values persist losslessly without truncation
+        repository.setReaderTypography(
+            fontSizeSp = 56,
+            lineDistanceDp = 48,
+            paragraphDistanceDp = 72,
+            pageEdgeDistanceDp = 64,
+        )
+        val tabletSized = repository.preferencesFlow.first()
+        assertEquals(56, tabletSized.readerFontSizeSp)
+        assertEquals(48, tabletSized.readerLineDistanceDp)
+        assertEquals(72, tabletSized.readerParagraphDistanceDp)
+        assertEquals(64, tabletSized.readerPageEdgeDistanceDp)
+
+        // Portable backup import also preserves tablet values and clamps corrupted extremes safely
+        repository.applyImportedPortablePreferences(
+            Wenku8UserPreferences(
+                readerFontSizeSp = 64,
+                readerLineDistanceDp = 54,
+                readerParagraphDistanceDp = 84,
+                readerPageEdgeDistanceDp = 80,
+            ),
+        )
+        val importedTablet = repository.preferencesFlow.first()
+        assertEquals(64, importedTablet.readerFontSizeSp)
+        assertEquals(54, importedTablet.readerLineDistanceDp)
+        assertEquals(84, importedTablet.readerParagraphDistanceDp)
+        assertEquals(80, importedTablet.readerPageEdgeDistanceDp)
+
+        repository.applyImportedPortablePreferences(
+            Wenku8UserPreferences(
+                readerFontSizeSp = 200,
+                readerLineDistanceDp = 150,
+                readerParagraphDistanceDp = -12,
+                readerPageEdgeDistanceDp = 300,
+            ),
+        )
+        val importedClamped = repository.preferencesFlow.first()
+        assertEquals(72, importedClamped.readerFontSizeSp)
+        assertEquals(64, importedClamped.readerLineDistanceDp)
+        assertEquals(0, importedClamped.readerParagraphDistanceDp)
+        assertEquals(96, importedClamped.readerPageEdgeDistanceDp)
     }
 
     @Test

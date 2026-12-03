@@ -36,10 +36,10 @@ import java.io.IOException
  * Covers legacy `v1.31` `GlobalConfig.SettingItems` (`settings.wk8`) plus `v2.0` additions:
  * - `language` (`SC` / `TC`) -> [appLanguage]
  * - `eink_mode` (`0` / `1`) -> [einkModeEnabled]
- * - `reader_font_size` (`8..36` sp, covering `v1.31`'s `8..32` sp) -> [readerFontSizeSp]
- * - `reader_line_distance` (`0..32` dp) -> [readerLineDistanceDp]
- * - `reader_paragraph_distance` (`0..48` dp) -> [readerParagraphDistanceDp]
- * - `reader_paragraph_edge_distance` (`0..32` dp) -> [readerPageEdgeDistanceDp]
+ * - `reader_font_size` (`8..72` sp persisted, adaptive UI caps `36`/`56`/`72` sp; covering `v1.31`'s `8..32` sp) -> [readerFontSizeSp]
+ * - `reader_line_distance` (`0..64` dp persisted, adaptive UI caps `32`/`48`/`64` dp) -> [readerLineDistanceDp]
+ * - `reader_paragraph_distance` (`0..96` dp persisted, adaptive UI caps `48`/`72`/`96` dp) -> [readerParagraphDistanceDp]
+ * - `reader_paragraph_edge_distance` (`0..96` dp persisted, adaptive UI caps `32`/`64`/`96` dp) -> [readerPageEdgeDistanceDp]
  * - `reader_font_path` (`""` = system default) -> [readerCustomFontPath]
  * - `reader_background_path` (`""` = system default) -> [readerCustomBackgroundPath]
  * - Plus `v2.0`: [themeMode] (where [Wenku8ThemeMode.SYSTEM] unifies system Day/Night + Material You
@@ -98,19 +98,19 @@ data class Wenku8UserPreferences(
         const val BUILTIN_SERIF_FONT_TOKEN = "builtin:serif"
 
         const val MIN_READER_FONT_SIZE_SP = 8
-        const val MAX_READER_FONT_SIZE_SP = 36
+        const val MAX_READER_FONT_SIZE_SP = 72
         const val DEFAULT_READER_FONT_SIZE_SP = 18
 
         const val MIN_READER_LINE_DISTANCE_DP = 0
-        const val MAX_READER_LINE_DISTANCE_DP = 32
+        const val MAX_READER_LINE_DISTANCE_DP = 64
         const val DEFAULT_READER_LINE_DISTANCE_DP = 16
 
         const val MIN_READER_PARAGRAPH_DISTANCE_DP = 0
-        const val MAX_READER_PARAGRAPH_DISTANCE_DP = 48
+        const val MAX_READER_PARAGRAPH_DISTANCE_DP = 96
         const val DEFAULT_READER_PARAGRAPH_DISTANCE_DP = 20
 
         const val MIN_READER_PAGE_EDGE_DISTANCE_DP = 0
-        const val MAX_READER_PAGE_EDGE_DISTANCE_DP = 32
+        const val MAX_READER_PAGE_EDGE_DISTANCE_DP = 96
         const val DEFAULT_READER_PAGE_EDGE_DISTANCE_DP = 8
 
         const val MIN_TTS_SPEECH_RATE = 0.5f

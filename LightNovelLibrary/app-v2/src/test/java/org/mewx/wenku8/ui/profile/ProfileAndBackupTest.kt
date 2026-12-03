@@ -622,6 +622,106 @@ class ProfileAndBackupTest {
         }
 
     @Test
+    fun backupArchive_roundTripsLargeTabletTypography_andPreservesCrossDeviceSaveCompatibility() =
+        runTest {
+            val sourceDb = buildFileBackedDb("tablet_typo_source")
+            val destDb = buildFileBackedDb("tablet_typo_dest")
+            try {
+                val sourceFilesDir = tempFolder.newFolder("tablet_typo_src_files")
+                val sourceCacheDir = tempFolder.newFolder("tablet_typo_src_cache")
+                val sourcePrefsFile = File(tempFolder.newFolder("tablet_typo_src_prefs"), "settings.preferences_pb")
+                val sourcePrefsRepo = UserPreferencesRepository(
+                    PreferenceDataStoreFactory.create(scope = backgroundScope) { sourcePrefsFile },
+                )
+
+                val destFilesDir = tempFolder.newFolder("tablet_typo_dst_files")
+                val destCacheDir = tempFolder.newFolder("tablet_typo_dst_cache")
+                val destPrefsFile = File(tempFolder.newFolder("tablet_typo_dst_prefs"), "settings.preferences_pb")
+                val destPrefsRepo = UserPreferencesRepository(
+                    PreferenceDataStoreFactory.create(scope = backgroundScope) { destPrefsFile },
+                )
+
+                // Tablet-sized typography persisted on source device
+                sourcePrefsRepo.setReaderTypography(
+                    fontSizeSp = 64,
+                    lineDistanceDp = 52,
+                    paragraphDistanceDp = 84,
+                    pageEdgeDistanceDp = 76,
+                )
+
+                val sourceBackupRepo = BackupArchiveRepository(
+                    database = sourceDb,
+                    userPreferencesRepository = sourcePrefsRepo,
+                    cacheRootProvider = { sourceCacheDir },
+                    assetRootsProvider = { listOf(sourceFilesDir) },
+                    ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+                )
+                val destBackupRepo = BackupArchiveRepository(
+                    database = destDb,
+                    userPreferencesRepository = destPrefsRepo,
+                    cacheRootProvider = { destCacheDir },
+                    assetRootsProvider = { listOf(destFilesDir) },
+                    ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+                )
+
+                val tabletZipBytes = ByteArrayOutputStream().also { out ->
+                    val exportRes = sourceBackupRepo.exportBackupArchive(BackupArchiveMode.LIGHT_SAVE, out)
+                    assertTrue("Tablet typography export must succeed: ${exportRes.exceptionOrNull()}", exportRes.isSuccess)
+                }.toByteArray()
+
+                // Verify portable settings.json keeps identical schema field names for backward compatibility
+                var settingsJsonText: String? = null
+                java.util.zip.ZipInputStream(ByteArrayInputStream(tabletZipBytes)).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        if (entry.name == "settings.json") {
+                            settingsJsonText = zis.readBytes().toString(Charsets.UTF_8)
+                            break
+                        }
+                        entry = zis.nextEntry
+                    }
+                }
+                assertNotNull("Backup archive must contain settings.json", settingsJsonText)
+                val exportedJson = org.json.JSONObject(settingsJsonText!!)
+                assertEquals(64, exportedJson.getInt("readerFontSizeSp"))
+                assertEquals(52, exportedJson.getInt("readerLineDistanceDp"))
+                assertEquals(84, exportedJson.getInt("readerParagraphDistanceDp"))
+                assertEquals(76, exportedJson.getInt("readerPageEdgeDistanceDp"))
+
+                // Restoring onto destination device (e.g. a phone) preserves all 4 values losslessly
+                val importRes = destBackupRepo.importBackupArchiveSmartMerge(ByteArrayInputStream(tabletZipBytes))
+                assertTrue("Tablet backup import must succeed: ${importRes.exceptionOrNull()}", importRes.isSuccess)
+                val restored = destPrefsRepo.preferencesFlow.first()
+                assertEquals(64, restored.readerFontSizeSp)
+                assertEquals(52, restored.readerLineDistanceDp)
+                assertEquals(84, restored.readerParagraphDistanceDp)
+                assertEquals(76, restored.readerPageEdgeDistanceDp)
+
+                // Importing a legacy v2.0 archive with phone-sized settings also succeeds cleanly
+                sourcePrefsRepo.setReaderTypography(
+                    fontSizeSp = 20,
+                    lineDistanceDp = 12,
+                    paragraphDistanceDp = 16,
+                    pageEdgeDistanceDp = 8,
+                )
+                val legacySizedZipBytes = ByteArrayOutputStream().also { out ->
+                    assertTrue(sourceBackupRepo.exportBackupArchive(BackupArchiveMode.LIGHT_SAVE, out).isSuccess)
+                }.toByteArray()
+                assertTrue(
+                    destBackupRepo.importBackupArchiveSmartMerge(ByteArrayInputStream(legacySizedZipBytes)).isSuccess,
+                )
+                val restoredLegacy = destPrefsRepo.preferencesFlow.first()
+                assertEquals(20, restoredLegacy.readerFontSizeSp)
+                assertEquals(12, restoredLegacy.readerLineDistanceDp)
+                assertEquals(16, restoredLegacy.readerParagraphDistanceDp)
+                assertEquals(8, restoredLegacy.readerPageEdgeDistanceDp)
+            } finally {
+                sourceDb.close()
+                destDb.close()
+            }
+        }
+
+    @Test
     fun profileAndStudioScreenRendersAllCardsTriggersFastCleanLicenseAndAboutEasterEgg() {
         val db = buildFileBackedDb("ui_profile")
         try {
