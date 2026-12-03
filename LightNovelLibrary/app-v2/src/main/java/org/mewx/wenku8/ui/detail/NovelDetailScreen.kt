@@ -6,6 +6,16 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,11 +40,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.BookmarkAdded
 import androidx.compose.material.icons.outlined.Close
@@ -100,8 +114,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -115,10 +135,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.animation.EnterExitState
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.BitmapImage
 import coil3.compose.AsyncImage
@@ -152,6 +168,7 @@ import org.mewx.wenku8.ui.reader.ArtbookSourceAnchor
 import org.mewx.wenku8.ui.reader.captureArtbookSourceAnchorFromCoordinates
 import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.LocalWenku8SharedTransition
+import org.mewx.wenku8.ui.theme.Wenku8ColorSchemes
 import org.mewx.wenku8.ui.theme.Wenku8SharedElementKeys
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
 import org.mewx.wenku8.ui.theme.expressiveSharedFloatSpec
@@ -189,12 +206,18 @@ object NovelDetailTestTags {
     const val TOC_SEARCH_TOGGLE = "novel_detail_toc_search_toggle"
     const val TOC_SEARCH_INPUT = "novel_detail_toc_search_input"
     const val TOC_ORDER_TOGGLE = "novel_detail_toc_order_toggle"
+    const val TOC_LOCATE_LAST_READ_CHIP = "novel_detail_toc_locate_last_read"
+    const val VOLUME_CARD_PREFIX = "novel_detail_volume_card_"
     const val VOLUME_HEADER_PREFIX = "novel_detail_volume_header_"
+    const val VOLUME_LAST_READ_BADGE_PREFIX = "novel_detail_volume_last_read_badge_"
     const val VOLUME_MENU_BUTTON_PREFIX = "novel_detail_volume_menu_"
     const val VOLUME_MENU_CLEAR_CACHE = "novel_detail_volume_menu_clear_cache"
     const val VOLUME_MENU_REDOWNLOAD = "novel_detail_volume_menu_redownload"
     const val VOLUME_ILLUS_CHIP_PREFIX = "novel_detail_volume_illus_chip_"
     const val CHAPTER_ROW_PREFIX = "novel_detail_chapter_row_"
+    const val CHAPTER_READING_BADGE_PREFIX = "novel_detail_chapter_reading_badge_"
+    const val CHAPTER_READING_PROGRESS_BAR_PREFIX = "novel_detail_chapter_reading_progress_"
+    const val CHAPTER_CACHED_BADGE_PREFIX = "novel_detail_chapter_cached_badge_"
     const val CLEAR_CACHE_CONFIRM_DIALOG = "novel_detail_clear_cache_confirm_dialog"
     const val CLEAR_CACHE_CONFIRM_BUTTON = "novel_detail_clear_cache_confirm_button"
     const val DOWNLOADER_SHEET = "novel_detail_downloader_sheet"
@@ -320,6 +343,8 @@ fun NovelDetailScreen(
     var chapterFilterQuery by rememberSaveable(aid) { mutableStateOf("") }
     var isReverseVolumeOrder by rememberSaveable(aid) { mutableStateOf(false) }
     var isDownloaderSheetOpen by rememberSaveable(aid) { mutableStateOf(false) }
+    var locateReadingProgressNonce by remember(aid) { mutableStateOf(0) }
+    val detailListState = rememberLazyListState()
     var showInlineCoverLightbox by rememberSaveable(aid) { mutableStateOf(false) }
     var inlineCoverLightboxAnchor by remember(aid) { mutableStateOf<ArtbookSourceAnchor?>(null) }
     var inlineCoverLiveAnchorProvider by remember(aid) { mutableStateOf<(() -> ArtbookSourceAnchor?)?>(null) }
@@ -605,7 +630,32 @@ fun NovelDetailScreen(
                     canRequestAdsOverride = canRequestAdsForAdOverride,
                     enableLiveAdViewInflation = enableLiveAdViewInflation,
                 )
+                val runningDownloadProgress = currentDownloadProgress?.takeIf {
+                    it.state == NovelDownloadRunState.RUNNING
+                }
+                val hasActiveRunningDownload = runningDownloadProgress != null
+                val readingProgressVolume = snapshot.volumes.firstOrNull { it.containsReadingProgress }
+
+                LaunchedEffect(locateReadingProgressNonce) {
+                    if (locateReadingProgressNonce <= 0) return@LaunchedEffect
+                    val volumeIdx = filteredAndOrderedVolumes.indexOfFirst { it.containsReadingProgress }
+                    val targetIndex = computeVolumeLazyItemIndex(
+                        showOfflinePreservedBanner = showOfflinePreservedBanner,
+                        hasActiveRunningDownload = hasActiveRunningDownload,
+                        showBannerAdCard = bannerAdHolder.shouldRenderVisibleCard,
+                        volumeIndexInList = volumeIdx,
+                    )
+                    if (targetIndex >= 0) {
+                        if (isEinkMode) {
+                            detailListState.scrollToItem(targetIndex)
+                        } else {
+                            detailListState.animateScrollToItem(targetIndex)
+                        }
+                    }
+                }
+
                 LazyColumn(
+                    state = detailListState,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
@@ -827,12 +877,10 @@ fun NovelDetailScreen(
                     }
 
                     // 4. Active Download Progress Banner (when downloading this novel)
-                    if (currentDownloadProgress != null &&
-                        currentDownloadProgress.state == NovelDownloadRunState.RUNNING
-                    ) {
+                    if (runningDownloadProgress != null) {
                         item(key = "detail_active_download_banner") {
                             ActiveNovelDownloadCard(
-                                progress = currentDownloadProgress,
+                                progress = runningDownloadProgress,
                                 isEinkMode = isEinkMode,
                                 onCancel = { novelDownloadRepository.cancelDownload(aid) },
                             )
@@ -869,12 +917,28 @@ fun NovelDetailScreen(
                             isSearchVisible = isChapterFilterVisible,
                             searchQuery = chapterFilterQuery,
                             isReverseOrder = isReverseVolumeOrder,
+                            hasReadingProgressLocation = readingProgressVolume != null,
                             onToggleSearch = {
                                 isChapterFilterVisible = !isChapterFilterVisible
                                 if (!isChapterFilterVisible) chapterFilterQuery = ""
                             },
                             onSearchQueryChange = { chapterFilterQuery = it },
                             onToggleReverseOrder = { isReverseVolumeOrder = !isReverseVolumeOrder },
+                            onLocateReadingProgress = {
+                                val targetVol = readingProgressVolume ?: return@VolumeDirectoryHeader
+                                if (chapterFilterQuery.isNotBlank() &&
+                                    filteredAndOrderedVolumes.none { it.vid == targetVol.vid }
+                                ) {
+                                    chapterFilterQuery = ""
+                                    isChapterFilterVisible = false
+                                }
+                                val baseIds = effectiveExpandedVolumeIds
+                                initializedDefaultAccordion = true
+                                if (targetVol.vid !in baseIds) {
+                                    expandedVolumeIds = baseIds + targetVol.vid
+                                }
+                                locateReadingProgressNonce += 1
+                            },
                         )
                     }
 
@@ -2063,17 +2127,58 @@ private fun VolumeDirectoryHeader(
     isSearchVisible: Boolean,
     searchQuery: String,
     isReverseOrder: Boolean,
+    hasReadingProgressLocation: Boolean,
     onToggleSearch: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onToggleReverseOrder: () -> Unit,
+    onLocateReadingProgress: () -> Unit,
 ) {
     val fontScale = LocalDensity.current.fontScale
+    val isEinkMode = LocalEinkMode.current
+    val locateChip: @Composable () -> Unit = {
+        AssistChip(
+            onClick = onLocateReadingProgress,
+            label = {
+                Text(
+                    text = stringResource(R.string.detail_toc_locate_reading_action),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.Bookmark,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+            },
+            colors = if (isEinkMode) {
+                AssistChipDefaults.assistChipColors()
+            } else {
+                AssistChipDefaults.assistChipColors(
+                    leadingIconContentColor = MaterialTheme.colorScheme.primary,
+                    labelColor = MaterialTheme.colorScheme.primary,
+                )
+            },
+            border = if (isEinkMode) {
+                BorderStroke(1.dp, Wenku8ColorSchemes.EinkHairlineBorderColor)
+            } else {
+                AssistChipDefaults.assistChipBorder(
+                    enabled = true,
+                    borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                )
+            },
+            modifier = Modifier.testTag(NovelDetailTestTags.TOC_LOCATE_LAST_READ_CHIP),
+        )
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val useStackedActions = maxWidth < 348.dp || fontScale > 1.05f
+            val inlineThresholdDp = if (hasReadingProgressLocation) 416.dp else 348.dp
+            val useStackedActions = maxWidth < inlineThresholdDp || fontScale > 1.05f
             if (useStackedActions) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -2091,6 +2196,9 @@ private fun VolumeDirectoryHeader(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                         itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
+                        if (hasReadingProgressLocation) {
+                            locateChip()
+                        }
                         FilterChip(
                             selected = isSearchVisible,
                             onClick = onToggleSearch,
@@ -2148,6 +2256,10 @@ private fun VolumeDirectoryHeader(
                         modifier = Modifier.weight(1f),
                     )
 
+                    if (hasReadingProgressLocation) {
+                        locateChip()
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
                     FilterChip(
                         selected = isSearchVisible,
                         onClick = onToggleSearch,
@@ -2240,7 +2352,11 @@ private sealed interface PendingDetailCacheClearTarget {
     ) : PendingDetailCacheClearTarget
 }
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@OptIn(
+    ExperimentalLayoutApi::class,
+    ExperimentalFoundationApi::class,
+    ExperimentalMaterial3ExpressiveApi::class,
+)
 @Composable
 private fun VolumeAccordionCard(
     volume: VolumeAccordionModel,
@@ -2253,18 +2369,59 @@ private fun VolumeAccordionCard(
     onRequestClearChapterCache: (ChapterRowModel) -> Unit,
 ) {
     val fontScale = LocalDensity.current.fontScale
+    val isEinkMode = LocalEinkMode.current
     var showVolumeMenu by remember(volume.vid) { mutableStateOf(false) }
     val hasVolumeCache = volume.cachedChapterCount > 0
+    val isReadingVolume = volume.containsReadingProgress
     val volumeMoreActionsLabel = stringResource(R.string.detail_volume_more_actions)
+    val cardContainerColor = when {
+        isEinkMode -> MaterialTheme.colorScheme.surface
+        isReadingVolume -> MaterialTheme.colorScheme.primaryContainer
+            .copy(alpha = 0.22f)
+            .compositeOver(MaterialTheme.colorScheme.surfaceContainerLow)
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val cardBorder = when {
+        isEinkMode -> BorderStroke(
+            width = if (isReadingVolume) 2.dp else 1.dp,
+            color = Wenku8ColorSchemes.EinkHairlineBorderColor,
+        )
+        isReadingVolume -> BorderStroke(
+            width = 1.5.dp,
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
+        )
+        else -> null
+    }
+    val volumeTitleColor = when {
+        isEinkMode -> MaterialTheme.colorScheme.onSurface
+        isReadingVolume -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val cachedPillContainerColor = if (isEinkMode) {
+        MaterialTheme.colorScheme.surface
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHighest
+    }
+    val cachedPillContentColor = if (isEinkMode) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (isExpanded) 180f else 0f,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "volume_chevron_rotation_${volume.vid}",
+    )
 
     Card(
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            containerColor = cardContainerColor,
         ),
         shape = MaterialTheme.shapes.medium,
+        border = cardBorder,
         modifier = Modifier
             .fillMaxWidth()
-            .einkHairlineBorder(MaterialTheme.shapes.medium),
+            .testTag(NovelDetailTestTags.VOLUME_CARD_PREFIX + volume.vid),
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val useStackedBadges = maxWidth < 348.dp || fontScale > 1.05f
@@ -2297,24 +2454,46 @@ private fun VolumeAccordionCard(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(
-                                text = volume.volumeTitle,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (volume.containsReadingProgress || volume.cachedChapterCount > 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (isReadingVolume) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Bookmark,
+                                        contentDescription = null,
+                                        tint = volumeTitleColor,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                Text(
+                                    text = volume.volumeTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = if (isReadingVolume) FontWeight.Bold else FontWeight.SemiBold,
+                                    color = volumeTitleColor,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (isReadingVolume || volume.cachedChapterCount > 0) {
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    if (volume.containsReadingProgress) {
+                                    if (isReadingVolume) {
                                         BadgePill(
                                             text = stringResource(R.string.detail_volume_last_read_badge),
-                                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            containerColor = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                                            leadingIcon = Icons.Outlined.Bookmark,
+                                            shape = CircleShape,
+                                            fontWeight = FontWeight.SemiBold,
+                                            applyEinkHairline = false,
+                                            modifier = Modifier.testTag(
+                                                NovelDetailTestTags.VOLUME_LAST_READ_BADGE_PREFIX + volume.vid,
+                                            ),
                                         )
                                     }
                                     if (volume.cachedChapterCount > 0) {
@@ -2324,29 +2503,45 @@ private fun VolumeAccordionCard(
                                                 volume.cachedChapterCount,
                                                 volume.totalChapterCount,
                                             ),
-                                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            containerColor = cachedPillContainerColor,
+                                            contentColor = cachedPillContentColor,
+                                            leadingIcon = Icons.Outlined.DownloadDone,
                                         )
                                     }
                                 }
                             }
                         }
                     } else {
+                        if (isReadingVolume) {
+                            Icon(
+                                imageVector = Icons.Outlined.Bookmark,
+                                contentDescription = null,
+                                tint = volumeTitleColor,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                         Text(
                             text = volume.volumeTitle,
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = if (isReadingVolume) FontWeight.Bold else FontWeight.SemiBold,
+                            color = volumeTitleColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
 
-                        if (volume.containsReadingProgress) {
+                        if (isReadingVolume) {
                             BadgePill(
                                 text = stringResource(R.string.detail_volume_last_read_badge),
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                leadingIcon = Icons.Outlined.Bookmark,
+                                shape = CircleShape,
+                                fontWeight = FontWeight.SemiBold,
+                                applyEinkHairline = false,
+                                modifier = Modifier.testTag(
+                                    NovelDetailTestTags.VOLUME_LAST_READ_BADGE_PREFIX + volume.vid,
+                                ),
                             )
                         }
                         if (volume.cachedChapterCount > 0) {
@@ -2356,16 +2551,22 @@ private fun VolumeAccordionCard(
                                     volume.cachedChapterCount,
                                     volume.totalChapterCount,
                                 ),
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                containerColor = cachedPillContainerColor,
+                                contentColor = cachedPillContentColor,
+                                leadingIcon = Icons.Outlined.DownloadDone,
                             )
                         }
                     }
 
                     Icon(
-                        imageVector = if (isExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        imageVector = Icons.Outlined.ExpandMore,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (isReadingVolume && !isEinkMode) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.graphicsLayer { rotationZ = chevronRotation },
                     )
 
                     if (hasVolumeCache) {
@@ -2426,139 +2627,61 @@ private fun VolumeAccordionCard(
                     }
                 }
 
-                if (isExpanded && volume.chapters.isNotEmpty()) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    volume.chapters.forEachIndexed { index, chapter ->
-                        if (index > 0) {
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                                modifier = Modifier.padding(horizontal = 14.dp),
-                            )
-                        }
-                        val hasChapterBadges = chapter.isCurrentReadingChapter ||
-                            chapter.isIllustrationChapter ||
-                            chapter.isCached
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .combinedClickable(
+                AnimatedVisibility(
+                    visible = isExpanded && volume.chapters.isNotEmpty(),
+                    enter = expandVertically(
+                        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+                    ) + fadeIn(
+                        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+                    ),
+                    exit = shrinkVertically(
+                        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+                    ) + fadeOut(
+                        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+                    ),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(
+                            color = if (isReadingVolume && !isEinkMode) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            },
+                        )
+                        volume.chapters.forEachIndexed { index, chapter ->
+                            val prevIsReading = index > 0 && volume.chapters[index - 1].isCurrentReadingChapter
+                            if (index > 0 && !chapter.isCurrentReadingChapter && !prevIsReading) {
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier.padding(horizontal = 14.dp),
+                                )
+                            }
+                            if (chapter.isCurrentReadingChapter) {
+                                ActiveReadingChapterRow(
+                                    chapter = chapter,
+                                    readingProgressPercent = readingProgressPercent,
+                                    useStackedBadges = useStackedBadges,
+                                    isEinkMode = isEinkMode,
                                     onClick = { onChapterClicked(chapter) },
                                     onLongClick = {
                                         if (chapter.isCached) {
                                             onRequestClearChapterCache(chapter)
                                         }
                                     },
-                                    hapticFeedbackEnabled = chapter.isCached,
                                 )
-                                .testTag(NovelDetailTestTags.CHAPTER_ROW_PREFIX + chapter.cid)
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (chapter.isIllustrationChapter) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Image,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.tertiary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            if (useStackedBadges) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Text(
-                                        text = chapter.chapterTitle,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = if (chapter.isCurrentReadingChapter) {
-                                            FontWeight.SemiBold
-                                        } else {
-                                            FontWeight.Normal
-                                        },
-                                        color = if (chapter.isCurrentReadingChapter) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        },
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (hasChapterBadges) {
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            if (chapter.isCurrentReadingChapter) {
-                                                BadgePill(
-                                                    text = stringResource(
-                                                        R.string.detail_chapter_reading_now_format,
-                                                        readingProgressPercent,
-                                                    ),
-                                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                )
-                                            } else if (chapter.isIllustrationChapter) {
-                                                BadgePill(
-                                                    text = stringResource(R.string.detail_chapter_illustration_badge),
-                                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                                                )
-                                            }
-
-                                            if (chapter.isCached) {
-                                                BadgePill(
-                                                    text = stringResource(R.string.detail_chapter_cached_badge),
-                                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
                             } else {
-                                Text(
-                                    text = chapter.chapterTitle,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (chapter.isCurrentReadingChapter) {
-                                        FontWeight.SemiBold
-                                    } else {
-                                        FontWeight.Normal
+                                StandardChapterRow(
+                                    chapter = chapter,
+                                    useStackedBadges = useStackedBadges,
+                                    cachedPillContainerColor = cachedPillContainerColor,
+                                    cachedPillContentColor = cachedPillContentColor,
+                                    onClick = { onChapterClicked(chapter) },
+                                    onLongClick = {
+                                        if (chapter.isCached) {
+                                            onRequestClearChapterCache(chapter)
+                                        }
                                     },
-                                    color = if (chapter.isCurrentReadingChapter) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
                                 )
-
-                                if (chapter.isCurrentReadingChapter) {
-                                    BadgePill(
-                                        text = stringResource(
-                                            R.string.detail_chapter_reading_now_format,
-                                            readingProgressPercent,
-                                        ),
-                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    )
-                                } else if (chapter.isIllustrationChapter) {
-                                    BadgePill(
-                                        text = stringResource(R.string.detail_chapter_illustration_badge),
-                                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                                    )
-                                }
-
-                                if (chapter.isCached) {
-                                    BadgePill(
-                                        text = stringResource(R.string.detail_chapter_cached_badge),
-                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    )
-                                }
                             }
                         }
                     }
@@ -2566,6 +2689,294 @@ private fun VolumeAccordionCard(
             }
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@Composable
+private fun ActiveReadingChapterRow(
+    chapter: ChapterRowModel,
+    readingProgressPercent: Int,
+    useStackedBadges: Boolean,
+    isEinkMode: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val activeShape = MaterialTheme.shapes.medium
+    val containerColor = if (isEinkMode) {
+        MaterialTheme.colorScheme.surface
+    } else {
+        MaterialTheme.colorScheme.primaryContainer
+    }
+    val contentColor = if (isEinkMode) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    }
+    val border = if (isEinkMode) {
+        BorderStroke(2.dp, Wenku8ColorSchemes.EinkHairlineBorderColor)
+    } else {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+    }
+    val accentBarColor = if (isEinkMode) {
+        Wenku8ColorSchemes.EinkHairlineBorderColor
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val readingBadge: @Composable () -> Unit = {
+        BadgePill(
+            text = stringResource(
+                R.string.detail_chapter_reading_now_format,
+                readingProgressPercent,
+            ),
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+            leadingIcon = Icons.Outlined.AutoStories,
+            shape = CircleShape,
+            fontWeight = FontWeight.SemiBold,
+            applyEinkHairline = false,
+            modifier = Modifier.testTag(NovelDetailTestTags.CHAPTER_READING_BADGE_PREFIX + chapter.cid),
+        )
+    }
+    val cachedBadge: @Composable () -> Unit = {
+        BadgePill(
+            text = stringResource(R.string.detail_chapter_cached_badge),
+            containerColor = if (isEinkMode) MaterialTheme.colorScheme.surface else Color.Transparent,
+            contentColor = if (isEinkMode) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                contentColor.copy(alpha = 0.9f)
+            },
+            leadingIcon = Icons.Outlined.DownloadDone,
+            border = if (isEinkMode) {
+                null
+            } else {
+                BorderStroke(1.dp, contentColor.copy(alpha = 0.35f))
+            },
+            modifier = Modifier.testTag(NovelDetailTestTags.CHAPTER_CACHED_BADGE_PREFIX + chapter.cid),
+        )
+    }
+
+    Surface(
+        color = containerColor,
+        contentColor = contentColor,
+        shape = activeShape,
+        border = border,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .clip(activeShape)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+                hapticFeedbackEnabled = chapter.isCached,
+            )
+            .testTag(NovelDetailTestTags.CHAPTER_ROW_PREFIX + chapter.cid),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .drawBehind {
+                        val barWidthPx = 4.dp.toPx()
+                        val verticalInsetPx = 2.dp.toPx()
+                        val barHeightPx = (size.height - verticalInsetPx * 2f).coerceAtLeast(barWidthPx)
+                        drawRoundRect(
+                            color = accentBarColor,
+                            topLeft = Offset(0f, (size.height - barHeightPx) / 2f),
+                            size = Size(barWidthPx, barHeightPx),
+                            cornerRadius = CornerRadius(barWidthPx / 2f, barWidthPx / 2f),
+                        )
+                    }
+                    .padding(start = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (chapter.isIllustrationChapter) {
+                    Icon(
+                        imageVector = Icons.Outlined.Image,
+                        contentDescription = null,
+                        tint = contentColor,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                if (useStackedBadges) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = chapter.chapterTitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = contentColor,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            readingBadge()
+                            if (chapter.isCached) {
+                                cachedBadge()
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = chapter.chapterTitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = contentColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    readingBadge()
+                    if (chapter.isCached) {
+                        cachedBadge()
+                    }
+                }
+            }
+
+            // M3e §3.5: static resting reading progress always uses flat LinearProgressIndicator.
+            LinearProgressIndicator(
+                progress = { (readingProgressPercent.coerceIn(0, 100)) / 100f },
+                color = accentBarColor,
+                trackColor = if (isEinkMode) {
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                } else {
+                    contentColor.copy(alpha = 0.18f)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .testTag(NovelDetailTestTags.CHAPTER_READING_PROGRESS_BAR_PREFIX + chapter.cid),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@Composable
+private fun StandardChapterRow(
+    chapter: ChapterRowModel,
+    useStackedBadges: Boolean,
+    cachedPillContainerColor: Color,
+    cachedPillContentColor: Color,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val hasChapterBadges = chapter.isIllustrationChapter || chapter.isCached
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+                hapticFeedbackEnabled = chapter.isCached,
+            )
+            .testTag(NovelDetailTestTags.CHAPTER_ROW_PREFIX + chapter.cid)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (chapter.isIllustrationChapter) {
+            Icon(
+                imageVector = Icons.Outlined.Image,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        if (useStackedBadges) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = chapter.chapterTitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Normal,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (hasChapterBadges) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (chapter.isIllustrationChapter) {
+                            BadgePill(
+                                text = stringResource(R.string.detail_chapter_illustration_badge),
+                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                            )
+                        }
+                        if (chapter.isCached) {
+                            BadgePill(
+                                text = stringResource(R.string.detail_chapter_cached_badge),
+                                containerColor = cachedPillContainerColor,
+                                contentColor = cachedPillContentColor,
+                                leadingIcon = Icons.Outlined.DownloadDone,
+                                modifier = Modifier.testTag(
+                                    NovelDetailTestTags.CHAPTER_CACHED_BADGE_PREFIX + chapter.cid,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            Text(
+                text = chapter.chapterTitle,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Normal,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (chapter.isIllustrationChapter) {
+                BadgePill(
+                    text = stringResource(R.string.detail_chapter_illustration_badge),
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                )
+            }
+            if (chapter.isCached) {
+                BadgePill(
+                    text = stringResource(R.string.detail_chapter_cached_badge),
+                    containerColor = cachedPillContainerColor,
+                    contentColor = cachedPillContentColor,
+                    leadingIcon = Icons.Outlined.DownloadDone,
+                    modifier = Modifier.testTag(
+                        NovelDetailTestTags.CHAPTER_CACHED_BADGE_PREFIX + chapter.cid,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+internal fun computeVolumeLazyItemIndex(
+    showOfflinePreservedBanner: Boolean,
+    hasActiveRunningDownload: Boolean,
+    showBannerAdCard: Boolean,
+    volumeIndexInList: Int,
+): Int {
+    if (volumeIndexInList < 0) return -1
+    var prefix = 5 // hero_header + stats_strip + action_deck + synopsis_card + toc_header
+    if (showOfflinePreservedBanner) prefix += 1
+    if (hasActiveRunningDownload) prefix += 1
+    if (showBannerAdCard) prefix += 1
+    return prefix + volumeIndexInList
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -2784,16 +3195,27 @@ private fun BadgePill(
     containerColor: Color,
     contentColor: Color,
     leadingIcon: ImageVector? = null,
+    shape: Shape = MaterialTheme.shapes.extraSmall,
+    border: BorderStroke? = null,
+    fontWeight: FontWeight? = null,
+    applyEinkHairline: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
+    val isEinkMode = LocalEinkMode.current
+    val resolvedBorder = when {
+        border != null -> border
+        applyEinkHairline && isEinkMode -> BorderStroke(1.dp, Wenku8ColorSchemes.EinkHairlineBorderColor)
+        else -> null
+    }
     Surface(
         color = containerColor,
         contentColor = contentColor,
-        shape = MaterialTheme.shapes.extraSmall,
-        modifier = modifier.einkHairlineBorder(MaterialTheme.shapes.extraSmall),
+        shape = shape,
+        border = resolvedBorder,
+        modifier = modifier,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
@@ -2807,6 +3229,7 @@ private fun BadgePill(
             Text(
                 text = text,
                 style = MaterialTheme.typography.labelSmall,
+                fontWeight = fontWeight,
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,

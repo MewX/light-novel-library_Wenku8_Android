@@ -1329,6 +1329,170 @@ class NovelDetailAndDownloadTest {
             textLayouts.single().layoutInput.style.color,
         )
     }
+
+    @Test
+    fun computeVolumeLazyItemIndex_accountsForOptionalBannersAndInvalidIndices() {
+        assertEquals(-1, computeVolumeLazyItemIndex(false, false, false, -1))
+        assertEquals(5, computeVolumeLazyItemIndex(false, false, false, 0))
+        assertEquals(7, computeVolumeLazyItemIndex(false, false, false, 2))
+        assertEquals(6, computeVolumeLazyItemIndex(true, false, false, 0))
+        assertEquals(7, computeVolumeLazyItemIndex(true, true, false, 0))
+        assertEquals(8, computeVolumeLazyItemIndex(true, true, true, 0))
+        assertEquals(11, computeVolumeLazyItemIndex(true, true, true, 3))
+    }
+
+    @Test
+    fun readingProgressHighlights_renderDistinctAnchorsInPureAmoled_andLocateChipReExpandsCollapsedVolume() {
+        runBlocking {
+            detailRepository.refreshNovelDetail(5, Wenku8API.AppLanguage.SC)
+            downloadRepository.executeDownload(
+                NovelDownloadRequest(
+                    aid = 5,
+                    appLanguage = Wenku8API.AppLanguage.SC,
+                    mode = NovelDownloadMode.SELECT_VOLUMES,
+                    selectedVolumeIds = setOf(10, 20),
+                    overwriteSelectedVolumes = true,
+                ),
+            )
+            database.readingProgressDao().upsertProgress(
+                ReadingProgressEntity(
+                    aid = 5,
+                    vid = 20,
+                    cid = 201,
+                    volumeTitle = "第二卷 狼与琥珀色的忧郁",
+                    chapterTitle = "第一话 旅途再启",
+                    paragraphIndex = 4,
+                    charOffset = 0,
+                    legacyScrollPx = 0,
+                    progressPermille = 420,
+                    updatedAtMs = 10_000L,
+                ),
+            )
+        }
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.PURE_AMOLED) {
+                NovelDetailScreen(
+                    aid = 5,
+                    novelDetailRepository = detailRepository,
+                    bookshelfRepository = bookshelfRepository,
+                    novelDownloadRepository = downloadRepository,
+                    appLanguage = Wenku8API.AppLanguage.SC,
+                    enableLiveAdViewInflation = false,
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val listNode = composeTestRule.onNodeWithTag(NovelDetailTestTags.SCREEN_ROOT + "_list")
+
+        // 1. Directory header exposes the quick-locate chip when reading progress exists.
+        listNode.performScrollToNode(hasTestTag(NovelDetailTestTags.TOC_LOCATE_LAST_READ_CHIP))
+        composeTestRule.onNodeWithTag(NovelDetailTestTags.TOC_LOCATE_LAST_READ_CHIP).assertIsDisplayed()
+
+        // 2. Volume 20 (contains progress) is auto-expanded with its focal badge, active chapter capsule,
+        //    reading badge, static progress bar, and subordinate cached badge; Volume 10 does not have a reading badge.
+        listNode.performScrollToNode(hasTestTag(NovelDetailTestTags.VOLUME_CARD_PREFIX + 20))
+        composeTestRule.onNodeWithTag(
+            NovelDetailTestTags.VOLUME_LAST_READ_BADGE_PREFIX + 20,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        assertEquals(
+            0,
+            composeTestRule.onAllNodesWithTag(
+                NovelDetailTestTags.VOLUME_LAST_READ_BADGE_PREFIX + 10,
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().size,
+        )
+        listNode.performScrollToNode(hasTestTag(NovelDetailTestTags.CHAPTER_ROW_PREFIX + 201))
+        composeTestRule.onNodeWithTag(
+            NovelDetailTestTags.CHAPTER_READING_BADGE_PREFIX + 201,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(
+            NovelDetailTestTags.CHAPTER_READING_PROGRESS_BAR_PREFIX + 201,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(
+            NovelDetailTestTags.CHAPTER_CACHED_BADGE_PREFIX + 201,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+
+        // 3. Manually collapse Volume 20, then tap the locate chip -> Volume 20 re-expands cleanly.
+        listNode.performScrollToNode(hasTestTag(NovelDetailTestTags.VOLUME_HEADER_PREFIX + 20))
+        composeTestRule.onNodeWithTag(NovelDetailTestTags.VOLUME_HEADER_PREFIX + 20).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(
+            "Collapsed volume must hide its chapters before locate tap",
+            0,
+            composeTestRule.onAllNodesWithTag(NovelDetailTestTags.CHAPTER_ROW_PREFIX + 201)
+                .fetchSemanticsNodes().size,
+        )
+
+        listNode.performScrollToNode(hasTestTag(NovelDetailTestTags.TOC_LOCATE_LAST_READ_CHIP))
+        composeTestRule.onNodeWithTag(NovelDetailTestTags.TOC_LOCATE_LAST_READ_CHIP).performClick()
+        composeTestRule.waitForIdle()
+
+        listNode.performScrollToNode(hasTestTag(NovelDetailTestTags.CHAPTER_ROW_PREFIX + 201))
+        composeTestRule.onNodeWithTag(
+            NovelDetailTestTags.CHAPTER_READING_BADGE_PREFIX + 201,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(
+            NovelDetailTestTags.CHAPTER_READING_PROGRESS_BAR_PREFIX + 201,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+    }
+
+    @Test
+    fun readingProgressHighlights_renderCleanlyInEinkMode() {
+        runBlocking {
+            detailRepository.refreshNovelDetail(5, Wenku8API.AppLanguage.SC)
+            database.readingProgressDao().upsertProgress(
+                ReadingProgressEntity(
+                    aid = 5,
+                    vid = 10,
+                    cid = 101,
+                    volumeTitle = "第一卷 旅途的开端",
+                    chapterTitle = "第一话 贤狼与商人",
+                    paragraphIndex = 2,
+                    charOffset = 0,
+                    legacyScrollPx = 0,
+                    progressPermille = 650,
+                    updatedAtMs = 12_000L,
+                ),
+            )
+        }
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.E_INK) {
+                NovelDetailScreen(
+                    aid = 5,
+                    novelDetailRepository = detailRepository,
+                    bookshelfRepository = bookshelfRepository,
+                    novelDownloadRepository = downloadRepository,
+                    appLanguage = Wenku8API.AppLanguage.SC,
+                    enableLiveAdViewInflation = false,
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val listNode = composeTestRule.onNodeWithTag(NovelDetailTestTags.SCREEN_ROOT + "_list")
+        listNode.performScrollToNode(hasTestTag(NovelDetailTestTags.CHAPTER_ROW_PREFIX + 101))
+        composeTestRule.onNodeWithTag(
+            NovelDetailTestTags.VOLUME_LAST_READ_BADGE_PREFIX + 10,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(
+            NovelDetailTestTags.CHAPTER_READING_BADGE_PREFIX + 101,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(
+            NovelDetailTestTags.CHAPTER_READING_PROGRESS_BAR_PREFIX + 101,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+    }
 }
 
 private class FakeDetailAndDownloadGateway : WenkuCatalogGateway {

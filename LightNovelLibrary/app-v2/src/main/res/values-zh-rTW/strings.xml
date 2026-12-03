@@ -505,6 +505,7 @@
     <string name="detail_toc_search_placeholder">篩選分卷或章節標題…</string>
     <string name="detail_toc_order_asc">正序</string>
     <string name="detail_toc_order_desc">倒序</string>
+    <string name="detail_toc_locate_reading_action">定位進度</string>
     <string name="detail_volume_last_read_badge">上次讀到</string>
     <string name="detail_volume_illustration_chip">插圖章節</string>
     <string name="detail_volume_cached_ratio_format">已快取 %1$d/%2$d</string>
@@ -632,6 +633,7 @@
     <string name="reader_toc_current_volume_header_format">本卷目錄 (%1$d)</string>
     <string name="reader_toc_illustration_badge">🖼 插圖</string>
     <string name="reader_toc_cached_badge">已快取</string>
+    <string name="reader_toc_current_badge">正在閱讀</string>
     <string name="press_twice_to_exit">"<b>退出請再戳一下返回鍵哦～</b> &lt;(=～￣▽￣)→)￣▽￣=)&gt;o "</string>
 
     <!-- Supporter Verification & Rank Emblems -->

@@ -85,4 +85,52 @@ class Wenku8ThemePaletteAndTypographyTest {
         assertEquals(false, customFilePrefs.isBuiltinSerifFont)
         assertEquals(true, customFilePrefs.hasCustomFontFile)
     }
+
+    @Test
+    fun darkThemesDistinctPrimaryAndSecondaryContainers_andAllSchemesMeetReadingHighlightContrast() {
+        val darkSchemes = listOf(
+            "CarbonNight" to Wenku8ColorSchemes.CarbonNightColorScheme,
+            "PureAmoled" to Wenku8ColorSchemes.PureAmoledColorScheme,
+        )
+        for ((name, scheme) in darkSchemes) {
+            val dr = scheme.primaryContainer.red - scheme.secondaryContainer.red
+            val dg = scheme.primaryContainer.green - scheme.secondaryContainer.green
+            val db = scheme.primaryContainer.blue - scheme.secondaryContainer.blue
+            val rgbDistance = kotlin.math.sqrt(dr * dr + dg * dg + db * db)
+            assertTrue(
+                "$name primaryContainer and secondaryContainer must be clearly distinguishable, got distance=$rgbDistance",
+                rgbDistance >= 0.10f,
+            )
+            assertTrue(
+                "$name onSecondaryContainer contrast must meet WCAG AA (>= 4.5)",
+                calculateContrastRatio(scheme.onSecondaryContainer, scheme.secondaryContainer) >= 4.5f,
+            )
+            assertTrue(
+                "$name primary/onPrimary focal pill contrast must meet WCAG AAA (>= 7.0)",
+                calculateContrastRatio(scheme.onPrimary, scheme.primary) >= 7.0f,
+            )
+        }
+
+        val allSchemes = listOf(
+            "ClassicBlue" to Wenku8ColorSchemes.ClassicBlueColorScheme,
+            "ArchivalDay" to Wenku8ColorSchemes.ArchivalDayColorScheme,
+            "CarbonNight" to Wenku8ColorSchemes.CarbonNightColorScheme,
+            "PureAmoled" to Wenku8ColorSchemes.PureAmoledColorScheme,
+            "Eink" to Wenku8ColorSchemes.EinkMonochromeColorScheme,
+        )
+        for ((name, scheme) in allSchemes) {
+            assertTrue(
+                "$name active chapter primaryContainer/onPrimaryContainer contrast must meet WCAG AA (>= 4.5)",
+                calculateContrastRatio(scheme.onPrimaryContainer, scheme.primaryContainer) >= 4.5f,
+            )
+            assertTrue(
+                "$name cached badge surfaceContainerHighest/onSurfaceVariant contrast must meet WCAG AA (>= 4.5)",
+                calculateContrastRatio(scheme.onSurfaceVariant, scheme.surfaceContainerHighest) >= 4.5f,
+            )
+            assertTrue(
+                "$name focal badge primary/onPrimary UI contrast must be >= 3.0",
+                calculateContrastRatio(scheme.onPrimary, scheme.primary) >= 3.0f,
+            )
+        }
+    }
 }

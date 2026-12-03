@@ -5229,6 +5229,18 @@ class UnifiedReaderScreenTest {
             headerBounds.top < 100.dp,
         )
         composeTestRule.onNodeWithTag(ReaderTestTags.TOC_CHAPTER_ITEM_PREFIX + firstCid).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(
+            ReaderTestTags.TOC_CURRENT_BADGE_PREFIX + firstCid,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        assertEquals(
+            "Only the active reading chapter should render the current-reading badge in Reader TOC",
+            0,
+            composeTestRule.onAllNodesWithTag(
+                ReaderTestTags.TOC_CURRENT_BADGE_PREFIX + (firstCid + 1),
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().size,
+        )
     }
 
     @Test

@@ -16,6 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -127,6 +128,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -212,6 +216,7 @@ import org.mewx.wenku8.ui.detail.ReaderLaunchRequest
 import org.mewx.wenku8.ui.profile.openSafeBrowserUrl
 import org.mewx.wenku8.ui.theme.AppScreenOrientationMode
 import org.mewx.wenku8.ui.theme.LocalEinkMode
+import org.mewx.wenku8.ui.theme.Wenku8ColorSchemes
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
 import org.mewx.wenku8.ui.theme.findOrientationHostActivity
@@ -276,6 +281,7 @@ object ReaderTestTags {
     const val TOC_HEADER_TITLE = "reader_toc_header_title"
     const val TOC_VOLUME_SUBTITLE = "reader_toc_volume_subtitle"
     const val TOC_CHAPTER_ITEM_PREFIX = "reader_toc_chapter_"
+    const val TOC_CURRENT_BADGE_PREFIX = "reader_toc_current_badge_"
     const val BOOKMARKS_SHEET = "reader_bookmarks_sheet"
     const val BRIGHTNESS_PILL = "reader_brightness_pill"
     const val SWITCH_VOLUME_KEYS = "reader_switch_volume_keys"
@@ -3851,13 +3857,32 @@ fun UnifiedReaderScreen(
                         ) { entry ->
                             val isCurrent = entry.cid == activeChapter?.cid
                             val isCached = entry.cid in cachedChapterIds
+                            val isEinkToc = LocalEinkMode.current
+                            val rowContainerColor = when {
+                                !isCurrent -> Color.Transparent
+                                isEinkToc -> MaterialTheme.colorScheme.surface
+                                else -> MaterialTheme.colorScheme.primaryContainer
+                            }
+                            val rowContentColor = when {
+                                !isCurrent -> MaterialTheme.colorScheme.onSurface
+                                isEinkToc -> MaterialTheme.colorScheme.onSurface
+                                else -> MaterialTheme.colorScheme.onPrimaryContainer
+                            }
+                            val rowBorder = when {
+                                !isCurrent -> null
+                                isEinkToc -> BorderStroke(2.dp, Wenku8ColorSchemes.EinkHairlineBorderColor)
+                                else -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                            }
+                            val accentBarColor = if (isEinkToc) {
+                                Wenku8ColorSchemes.EinkHairlineBorderColor
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            }
                             Surface(
-                                color = if (isCurrent) {
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                } else {
-                                    Color.Transparent
-                                },
+                                color = rowContainerColor,
+                                contentColor = rowContentColor,
                                 shape = MaterialTheme.shapes.medium,
+                                border = rowBorder,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
@@ -3873,21 +3898,78 @@ fun UnifiedReaderScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                        .then(
+                                            if (isCurrent) {
+                                                Modifier
+                                                    .drawBehind {
+                                                        val barWidthPx = 4.dp.toPx()
+                                                        val verticalInsetPx = 2.dp.toPx()
+                                                        val barHeightPx = (size.height - verticalInsetPx * 2f)
+                                                            .coerceAtLeast(barWidthPx)
+                                                        drawRoundRect(
+                                                            color = accentBarColor,
+                                                            topLeft = Offset(0f, (size.height - barHeightPx) / 2f),
+                                                            size = Size(barWidthPx, barHeightPx),
+                                                            cornerRadius = CornerRadius(
+                                                                barWidthPx / 2f,
+                                                                barWidthPx / 2f,
+                                                            ),
+                                                        )
+                                                    }
+                                                    .padding(start = 12.dp)
+                                            } else {
+                                                Modifier
+                                            },
+                                        ),
                                 ) {
                                     Text(
                                         text = entry.chapterTitle,
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                        color = rowContentColor,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
+                                    if (isCurrent) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .padding(start = 8.dp)
+                                                .testTag("${ReaderTestTags.TOC_CURRENT_BADGE_PREFIX}${entry.cid}"),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.AutoStories,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(12.dp),
+                                                )
+                                                Text(
+                                                    text = stringResource(R.string.reader_toc_current_badge),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                        }
+                                    }
                                     if (entry.isIllustrationChapter) {
                                         Text(
                                             text = stringResource(R.string.reader_toc_illustration_badge),
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.tertiary,
+                                            color = if (isCurrent) {
+                                                rowContentColor
+                                            } else {
+                                                MaterialTheme.colorScheme.tertiary
+                                            },
                                             maxLines = 1,
                                             softWrap = false,
                                             modifier = Modifier.padding(start = 8.dp),
@@ -3897,7 +3979,11 @@ fun UnifiedReaderScreen(
                                         Text(
                                             text = stringResource(R.string.reader_toc_cached_badge),
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
+                                            color = if (isCurrent) {
+                                                rowContentColor.copy(alpha = 0.8f)
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
                                             maxLines = 1,
                                             softWrap = false,
                                             modifier = Modifier.padding(start = 8.dp),
