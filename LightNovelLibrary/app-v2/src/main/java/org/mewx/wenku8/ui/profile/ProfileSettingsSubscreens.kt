@@ -55,6 +55,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -108,6 +109,8 @@ import org.mewx.wenku8.R
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.data.donor.DonorEntryMode
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
+import org.mewx.wenku8.data.local.preferences.resolveEffectiveTypographySliderRange
+import org.mewx.wenku8.data.local.preferences.resolveReaderTypographyBounds
 import org.mewx.wenku8.data.migration.DocumentTreeSaveSource
 import org.mewx.wenku8.data.migration.LegacyV1StorageMigrator
 import org.mewx.wenku8.data.repository.BackupArchiveMode
@@ -801,6 +804,12 @@ private fun ReaderTypographySettingsBody(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val typographyBounds = resolveReaderTypographyBounds(
+        smallestScreenWidthDp = configuration.smallestScreenWidthDp,
+        screenWidthDp = configuration.screenWidthDp,
+        screenHeightDp = configuration.screenHeightDp,
+    )
     val coroutineScope = rememberCoroutineScope()
     var assetErrorText by rememberSaveable { mutableStateOf<String?>(null) }
     val fontInvalidMessage = stringResource(R.string.profile_reader_font_invalid)
@@ -875,7 +884,7 @@ private fun ReaderTypographySettingsBody(
                 .clip(MaterialTheme.shapes.large)
                 .einkHairlineBorder(MaterialTheme.shapes.large),
         ) {
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 220.dp)
@@ -896,12 +905,18 @@ private fun ReaderTypographySettingsBody(
                     lineDistanceDp = preferences.readerLineDistanceDp,
                     density = LocalDensity.current,
                 ).copy(fontFamily = previewFontFamily)
+                val minPreviewContentWidth = maxOf(64.dp, (preferences.readerFontSizeSp.coerceAtLeast(8) * 3).dp)
+                val maxSafePreviewHorizontalPadding = ((maxWidth - minPreviewContentWidth) * 0.5f).coerceAtLeast(10.dp)
+                val previewHorizontalPadding = preferences.readerPageEdgeDistanceDp
+                    .coerceAtLeast(10)
+                    .dp
+                    .coerceAtMost(maxSafePreviewHorizontalPadding)
                 Column(
                     verticalArrangement = Arrangement.spacedBy(preferences.readerParagraphDistanceDp.coerceAtLeast(0).dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(
-                            horizontal = preferences.readerPageEdgeDistanceDp.coerceAtLeast(10).dp,
+                            horizontal = previewHorizontalPadding,
                             vertical = 14.dp,
                         )
                         .testTag(ProfileStudioTestTags.TYPOGRAPHY_PREVIEW_BOX),
@@ -990,7 +1005,8 @@ private fun ReaderTypographySettingsBody(
                         LabeledIntSliderRow(
                             label = stringResource(R.string.profile_reader_font_size_format, preferences.readerFontSizeSp),
                             value = preferences.readerFontSizeSp,
-                            valueRange = Wenku8UserPreferences.MIN_READER_FONT_SIZE_SP..Wenku8UserPreferences.MAX_READER_FONT_SIZE_SP,
+                            valueRange = typographyBounds.fontSizeSpRange,
+                            absoluteMax = Wenku8UserPreferences.MAX_READER_FONT_SIZE_SP,
                             sliderTestTag = ProfileStudioTestTags.FONT_SIZE_SLIDER,
                             onValueSelected = { newSize ->
                                 onTypographyChanged(
@@ -1005,7 +1021,8 @@ private fun ReaderTypographySettingsBody(
                         LabeledIntSliderRow(
                             label = stringResource(R.string.profile_reader_line_dist_format, preferences.readerLineDistanceDp),
                             value = preferences.readerLineDistanceDp,
-                            valueRange = Wenku8UserPreferences.MIN_READER_LINE_DISTANCE_DP..Wenku8UserPreferences.MAX_READER_LINE_DISTANCE_DP,
+                            valueRange = typographyBounds.lineDistanceDpRange,
+                            absoluteMax = Wenku8UserPreferences.MAX_READER_LINE_DISTANCE_DP,
                             sliderTestTag = ProfileStudioTestTags.LINE_DIST_SLIDER,
                             onValueSelected = { newLine ->
                                 onTypographyChanged(
@@ -1020,7 +1037,8 @@ private fun ReaderTypographySettingsBody(
                         LabeledIntSliderRow(
                             label = stringResource(R.string.profile_reader_para_dist_format, preferences.readerParagraphDistanceDp),
                             value = preferences.readerParagraphDistanceDp,
-                            valueRange = Wenku8UserPreferences.MIN_READER_PARAGRAPH_DISTANCE_DP..Wenku8UserPreferences.MAX_READER_PARAGRAPH_DISTANCE_DP,
+                            valueRange = typographyBounds.paragraphDistanceDpRange,
+                            absoluteMax = Wenku8UserPreferences.MAX_READER_PARAGRAPH_DISTANCE_DP,
                             sliderTestTag = ProfileStudioTestTags.PARA_DIST_SLIDER,
                             onValueSelected = { newPara ->
                                 onTypographyChanged(
@@ -1035,7 +1053,8 @@ private fun ReaderTypographySettingsBody(
                         LabeledIntSliderRow(
                             label = stringResource(R.string.profile_reader_edge_dist_format, preferences.readerPageEdgeDistanceDp),
                             value = preferences.readerPageEdgeDistanceDp,
-                            valueRange = Wenku8UserPreferences.MIN_READER_PAGE_EDGE_DISTANCE_DP..Wenku8UserPreferences.MAX_READER_PAGE_EDGE_DISTANCE_DP,
+                            valueRange = typographyBounds.pageEdgeDistanceDpRange,
+                            absoluteMax = Wenku8UserPreferences.MAX_READER_PAGE_EDGE_DISTANCE_DP,
                             sliderTestTag = ProfileStudioTestTags.EDGE_DIST_SLIDER,
                             onValueSelected = { newEdge ->
                                 onTypographyChanged(
@@ -1233,25 +1252,90 @@ private fun LabeledIntSliderRow(
     label: String,
     value: Int,
     valueRange: IntRange,
+    absoluteMax: Int = valueRange.last,
     sliderTestTag: String,
     onValueSelected: (Int) -> Unit,
 ) {
+    var activeDragMax by remember(valueRange, absoluteMax) { mutableStateOf<Int?>(null) }
+    val effectiveRange = resolveEffectiveTypographySliderRange(
+        baseRange = valueRange,
+        currentValue = value,
+        absoluteMax = absoluteMax,
+        lockedDragMax = activeDragMax,
+    )
+    val min = effectiveRange.first
+    val sliderMax = effectiveRange.last
+    val maxStepperValue = maxOf(sliderMax, absoluteMax)
+
     Column {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                IconButton(
+                    enabled = value > min,
+                    onClick = {
+                        activeDragMax = null
+                        onValueSelected((value - 1).coerceAtLeast(min))
+                    },
+                    modifier = Modifier
+                        .size(38.dp)
+                        .testTag("${sliderTestTag}_dec"),
+                ) {
+                    Text(
+                        text = "−",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (value > min) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                        },
+                    )
+                }
+                IconButton(
+                    enabled = value < maxStepperValue,
+                    onClick = {
+                        activeDragMax = null
+                        onValueSelected((value + 1).coerceAtMost(maxStepperValue))
+                    },
+                    modifier = Modifier
+                        .size(38.dp)
+                        .testTag("${sliderTestTag}_inc"),
+                ) {
+                    Text(
+                        text = "+",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (value < maxStepperValue) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                        },
+                    )
+                }
+            }
+        }
         Slider(
-            value = value.coerceIn(valueRange).toFloat(),
+            value = value.coerceIn(min, sliderMax).toFloat(),
             onValueChange = { rawFloat ->
-                val stepped = rawFloat.roundToInt().coerceIn(valueRange)
+                val lockedMax = activeDragMax ?: sliderMax
+                activeDragMax = lockedMax
+                val stepped = rawFloat.roundToInt().coerceIn(min, lockedMax)
                 if (stepped != value) {
                     onValueSelected(stepped)
                 }
             },
-            valueRange = valueRange.first.toFloat()..valueRange.last.toFloat(),
-            steps = (valueRange.last - valueRange.first - 1).coerceAtLeast(0),
+            onValueChangeFinished = { activeDragMax = null },
+            valueRange = min.toFloat()..sliderMax.toFloat(),
             modifier = Modifier
                 .fillMaxWidth()
                 .semantics { contentDescription = label }
@@ -1270,6 +1354,12 @@ private fun StorageAndBackupSettingsBody(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val typographyBounds = resolveReaderTypographyBounds(
+        smallestScreenWidthDp = configuration.smallestScreenWidthDp,
+        screenWidthDp = configuration.screenWidthDp,
+        screenHeightDp = configuration.screenHeightDp,
+    )
     val coroutineScope = rememberCoroutineScope()
     val backupFailedMessage = stringResource(R.string.profile_backup_failed)
 

@@ -2261,6 +2261,161 @@ class ProfileAndBackupTest {
             .assertIsDisplayed()
     }
 
+    @Test
+    fun readerTypographySubscreen_onPhone_supportsPlusOverflowStepperAndPreservesRestoredTabletValues() {
+        var prefsState by mutableStateOf(
+            Wenku8UserPreferences(
+                readerFontSizeSp = 36,
+                readerLineDistanceDp = 16,
+                readerParagraphDistanceDp = 20,
+                readerPageEdgeDistanceDp = 8,
+            ),
+        )
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme {
+                ProfileSettingsSubscreen(
+                    section = ProfileSettingsSection.READER_TYPOGRAPHY,
+                    preferences = prefsState,
+                    onNavigateBack = {},
+                    onThemeModeSelected = {},
+                    onDefaultHomeSelected = {},
+                    onAppLanguageSelected = {},
+                    onEinkModeChanged = {},
+                    onReaderTypographyChanged = { size, line, para, edge ->
+                        prefsState = prefsState.copy(
+                            readerFontSizeSp = size,
+                            readerLineDistanceDp = line,
+                            readerParagraphDistanceDp = para,
+                            readerPageEdgeDistanceDp = edge,
+                        )
+                    },
+                    onReaderCustomFontPathChanged = {},
+                    onReaderCustomBackgroundPathChanged = {},
+                    onVolumeKeyPagingChanged = {},
+                )
+            }
+        }
+
+        fun sliderRangeOf(tag: String): ClosedFloatingPointRange<Float> {
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(tag))
+            return composeTestRule
+                .onNodeWithTag(tag)
+                .fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo]
+                .range
+        }
+
+        // Compact phone tier bounds
+        assertEquals(8f..36f, sliderRangeOf(ProfileStudioTestTags.FONT_SIZE_SLIDER))
+        assertEquals(0f..32f, sliderRangeOf(ProfileStudioTestTags.LINE_DIST_SLIDER))
+        assertEquals(0f..48f, sliderRangeOf(ProfileStudioTestTags.PARA_DIST_SLIDER))
+        assertEquals(0f..32f, sliderRangeOf(ProfileStudioTestTags.EDGE_DIST_SLIDER))
+
+        // Option 2: '+' stepper can nudge past 36sp on phone and expands slider max cleanly
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag("${ProfileStudioTestTags.FONT_SIZE_SLIDER}_inc"))
+        composeTestRule.onNodeWithTag("${ProfileStudioTestTags.FONT_SIZE_SLIDER}_inc").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(37, prefsState.readerFontSizeSp)
+        assertEquals(8f..37f, sliderRangeOf(ProfileStudioTestTags.FONT_SIZE_SLIDER))
+
+        // '-' returns to 36sp
+        composeTestRule.onNodeWithTag("${ProfileStudioTestTags.FONT_SIZE_SLIDER}_dec").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(36, prefsState.readerFontSizeSp)
+        assertEquals(8f..36f, sliderRangeOf(ProfileStudioTestTags.FONT_SIZE_SLIDER))
+
+        // Restored tablet backup values remain intact on phone without truncation and preview stays visible
+        prefsState = prefsState.copy(
+            readerFontSizeSp = 60,
+            readerLineDistanceDp = 52,
+            readerParagraphDistanceDp = 80,
+            readerPageEdgeDistanceDp = 72,
+        )
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.TYPOGRAPHY_PREVIEW_BOX).assertIsDisplayed()
+        assertEquals(8f..60f, sliderRangeOf(ProfileStudioTestTags.FONT_SIZE_SLIDER))
+        assertEquals(0f..52f, sliderRangeOf(ProfileStudioTestTags.LINE_DIST_SLIDER))
+        assertEquals(0f..80f, sliderRangeOf(ProfileStudioTestTags.PARA_DIST_SLIDER))
+        assertEquals(0f..72f, sliderRangeOf(ProfileStudioTestTags.EDGE_DIST_SLIDER))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w1024dp-h640dp")
+    fun readerTypographySubscreen_onMediumTablet_expandsAllFourSliderCaps() {
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme {
+                ProfileSettingsSubscreen(
+                    section = ProfileSettingsSection.READER_TYPOGRAPHY,
+                    preferences = Wenku8UserPreferences(),
+                    onNavigateBack = {},
+                    onThemeModeSelected = {},
+                    onDefaultHomeSelected = {},
+                    onAppLanguageSelected = {},
+                    onEinkModeChanged = {},
+                    onReaderTypographyChanged = { _, _, _, _ -> },
+                    onReaderCustomFontPathChanged = {},
+                    onReaderCustomBackgroundPathChanged = {},
+                    onVolumeKeyPagingChanged = {},
+                )
+            }
+        }
+
+        fun sliderRangeOf(tag: String): ClosedFloatingPointRange<Float> {
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(tag))
+            return composeTestRule
+                .onNodeWithTag(tag)
+                .fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo]
+                .range
+        }
+
+        assertEquals(8f..56f, sliderRangeOf(ProfileStudioTestTags.FONT_SIZE_SLIDER))
+        assertEquals(0f..48f, sliderRangeOf(ProfileStudioTestTags.LINE_DIST_SLIDER))
+        assertEquals(0f..72f, sliderRangeOf(ProfileStudioTestTags.PARA_DIST_SLIDER))
+        assertEquals(0f..64f, sliderRangeOf(ProfileStudioTestTags.EDGE_DIST_SLIDER))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w1280dp-h900dp")
+    fun readerTypographySubscreen_onExpandedTablet_expandsAllFourSliderCapsToGlobalMax() {
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme {
+                ProfileSettingsSubscreen(
+                    section = ProfileSettingsSection.READER_TYPOGRAPHY,
+                    preferences = Wenku8UserPreferences(),
+                    onNavigateBack = {},
+                    onThemeModeSelected = {},
+                    onDefaultHomeSelected = {},
+                    onAppLanguageSelected = {},
+                    onEinkModeChanged = {},
+                    onReaderTypographyChanged = { _, _, _, _ -> },
+                    onReaderCustomFontPathChanged = {},
+                    onReaderCustomBackgroundPathChanged = {},
+                    onVolumeKeyPagingChanged = {},
+                )
+            }
+        }
+
+        fun sliderRangeOf(tag: String): ClosedFloatingPointRange<Float> {
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(tag))
+            return composeTestRule
+                .onNodeWithTag(tag)
+                .fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo]
+                .range
+        }
+
+        assertEquals(8f..72f, sliderRangeOf(ProfileStudioTestTags.FONT_SIZE_SLIDER))
+        assertEquals(0f..64f, sliderRangeOf(ProfileStudioTestTags.LINE_DIST_SLIDER))
+        assertEquals(0f..96f, sliderRangeOf(ProfileStudioTestTags.PARA_DIST_SLIDER))
+        assertEquals(0f..96f, sliderRangeOf(ProfileStudioTestTags.EDGE_DIST_SLIDER))
+    }
+
     class MultiWindowTestActivity : Activity() {
         var inMultiWindow: Boolean = false
         override fun isInMultiWindowMode(): Boolean = inMultiWindow

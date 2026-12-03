@@ -5178,6 +5178,241 @@ class UnifiedReaderScreenTest {
         )
         composeTestRule.onNodeWithTag(ReaderTestTags.TOC_CHAPTER_ITEM_PREFIX + firstCid).assertIsDisplayed()
     }
+
+    @Test
+    fun readerTypographyPanel_onPhone_usesCompactCaps_allowsPlusStepperOverflow_andPreservesRestoredTabletValues() {
+        seedTwoChapterNovel()
+        var currentPrefs by mutableStateOf(Wenku8UserPreferences())
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme {
+                UnifiedReaderScreen(
+                    launchRequest = ReaderLaunchRequest(
+                        aid = 1587,
+                        vid = 600,
+                        cid = 6001,
+                        novelTitle = "狼与香辛料",
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一章 旅途的开始",
+                    ),
+                    database = database,
+                    catalogGateway = fakeGateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    preferences = currentPrefs,
+                    onReaderTypographyChanged = { size, line, para, edge ->
+                        currentPrefs = currentPrefs.copy(
+                            readerFontSizeSp = size,
+                            readerLineDistanceDp = line,
+                            readerParagraphDistanceDp = para,
+                            readerPageEdgeDistanceDp = edge,
+                        )
+                    },
+                    onNavigateBack = {},
+                    lineBreaker = DeterministicCellLineBreaker,
+                    ioDispatcher = Dispatchers.Main.immediate,
+                    computeDispatcher = Dispatchers.Main.immediate,
+                )
+            }
+        }
+
+        waitForFirstPage()
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput { click(center) }
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).performClick()
+        composeTestRule.onNodeWithTag(ReaderTestTags.TYPOGRAPHY_PANEL).assertIsDisplayed()
+
+        fun sliderRangeOf(tag: String): ClosedFloatingPointRange<Float> =
+            composeTestRule
+                .onNodeWithTag(tag)
+                .fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo]
+                .range
+
+        // Compact phone tier defaults: 36sp / 32dp / 48dp / 32dp
+        assertEquals(8f..36f, sliderRangeOf(ReaderTestTags.SLIDER_FONT_SIZE))
+        assertEquals(0f..32f, sliderRangeOf(ReaderTestTags.SLIDER_LINE_DISTANCE))
+        assertEquals(0f..48f, sliderRangeOf(ReaderTestTags.SLIDER_PARAGRAPH_DISTANCE))
+        assertEquals(0f..32f, sliderRangeOf(ReaderTestTags.SLIDER_PAGE_EDGE))
+
+        // At compact cap (36sp), '+' stepper can step beyond tier cap to 37sp without slider jump
+        currentPrefs = currentPrefs.copy(readerFontSizeSp = 36)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_FONT_SIZE}_inc").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(37, currentPrefs.readerFontSizeSp)
+        assertEquals(8f..37f, sliderRangeOf(ReaderTestTags.SLIDER_FONT_SIZE))
+
+        // '-' steps cleanly back to 36sp and restores compact range
+        composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_FONT_SIZE}_dec").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(36, currentPrefs.readerFontSizeSp)
+        assertEquals(8f..36f, sliderRangeOf(ReaderTestTags.SLIDER_FONT_SIZE))
+
+        // Tablet backup value (52sp) restored on phone stays intact without truncation; dragging left locks scale mid-drag
+        currentPrefs = currentPrefs.copy(readerFontSizeSp = 52)
+        composeTestRule.waitForIdle()
+        assertEquals(8f..52f, sliderRangeOf(ReaderTestTags.SLIDER_FONT_SIZE))
+        composeTestRule.onNodeWithTag(ReaderTestTags.SLIDER_FONT_SIZE).performScrollTo().performTouchInput {
+            down(Offset(width * 0.92f, centerY))
+            moveBy(Offset(-width * 0.55f, 0f))
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTIVE_SLIDER_OPAQUE_CAPSULE).assertIsDisplayed()
+        assertEquals(8f..52f, sliderRangeOf(ReaderTestTags.SLIDER_FONT_SIZE))
+        composeTestRule.onNodeWithTag(ReaderTestTags.SLIDER_FONT_SIZE).performTouchInput { up() }
+        composeTestRule.waitForIdle()
+        assertTrue(
+            "Expected font size to drop below 36sp after dragging left, got ${currentPrefs.readerFontSizeSp}",
+            currentPrefs.readerFontSizeSp < 36,
+        )
+        assertEquals(8f..36f, sliderRangeOf(ReaderTestTags.SLIDER_FONT_SIZE))
+
+        // At absolute global max (72sp), '+' button disables cleanly
+        currentPrefs = currentPrefs.copy(readerFontSizeSp = Wenku8UserPreferences.MAX_READER_FONT_SIZE_SP)
+        composeTestRule.waitForIdle()
+        assertEquals(8f..72f, sliderRangeOf(ReaderTestTags.SLIDER_FONT_SIZE))
+        val incAtMax = composeTestRule
+            .onNodeWithTag("${ReaderTestTags.SLIDER_FONT_SIZE}_inc")
+            .fetchSemanticsNode()
+        assertTrue(
+            "Expected '+' button to be disabled at global max 72sp",
+            androidx.compose.ui.semantics.SemanticsProperties.Disabled in incAtMax.config,
+        )
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w1024dp-h640dp")
+    fun readerTypographyPanel_onMediumTablet_expandsSliderCapsAutomatically() {
+        seedTwoChapterNovel()
+        var currentPrefs by mutableStateOf(Wenku8UserPreferences(readerFontSizeSp = 56))
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme {
+                UnifiedReaderScreen(
+                    launchRequest = ReaderLaunchRequest(
+                        aid = 1587,
+                        vid = 600,
+                        cid = 6001,
+                        novelTitle = "狼与香辛料",
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一章 旅途的开始",
+                    ),
+                    database = database,
+                    catalogGateway = fakeGateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    preferences = currentPrefs,
+                    onReaderTypographyChanged = { size, line, para, edge ->
+                        currentPrefs = currentPrefs.copy(
+                            readerFontSizeSp = size,
+                            readerLineDistanceDp = line,
+                            readerParagraphDistanceDp = para,
+                            readerPageEdgeDistanceDp = edge,
+                        )
+                    },
+                    onNavigateBack = {},
+                    lineBreaker = DeterministicCellLineBreaker,
+                    ioDispatcher = Dispatchers.Main.immediate,
+                    computeDispatcher = Dispatchers.Main.immediate,
+                )
+            }
+        }
+
+        waitForFirstPage()
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput { click(center) }
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).performClick()
+        composeTestRule.onNodeWithTag(ReaderTestTags.TYPOGRAPHY_PANEL).assertIsDisplayed()
+
+        fun sliderRangeOf(tag: String): ClosedFloatingPointRange<Float> =
+            composeTestRule
+                .onNodeWithTag(tag)
+                .fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo]
+                .range
+
+        assertEquals(8f..56f, sliderRangeOf(ReaderTestTags.SLIDER_FONT_SIZE))
+        assertEquals(0f..48f, sliderRangeOf(ReaderTestTags.SLIDER_LINE_DISTANCE))
+        assertEquals(0f..72f, sliderRangeOf(ReaderTestTags.SLIDER_PARAGRAPH_DISTANCE))
+        assertEquals(0f..64f, sliderRangeOf(ReaderTestTags.SLIDER_PAGE_EDGE))
+
+        // '+' at medium-tablet tier cap (56sp) can still step to 57sp
+        composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_FONT_SIZE}_inc").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(57, currentPrefs.readerFontSizeSp)
+        assertEquals(8f..57f, sliderRangeOf(ReaderTestTags.SLIDER_FONT_SIZE))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w1280dp-h900dp")
+    fun readerTypographyPanel_onExpandedTablet_uses72SpCapsAndWidensContinuousScrollForLargeFont() {
+        runBlocking {
+            seedDualColumnChapter(aid = 2495, vid = 995, cid = 9951, novelTitle = "超大平板大字号验证")
+        }
+        var currentPrefs by mutableStateOf(
+            Wenku8UserPreferences(
+                readerPageTurnMode = ReaderPageTurnMode.CONTINUOUS_SCROLL,
+                readerFontSizeSp = 64,
+                readerPageEdgeDistanceDp = 64,
+            ),
+        )
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme {
+                UnifiedReaderScreen(
+                    launchRequest = ReaderLaunchRequest(
+                        aid = 2495,
+                        vid = 995,
+                        cid = 9951,
+                        novelTitle = "超大平板大字号验证",
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一章 大屏卷轴",
+                    ),
+                    database = database,
+                    catalogGateway = fakeGateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    preferences = currentPrefs,
+                    onReaderTypographyChanged = { size, line, para, edge ->
+                        currentPrefs = currentPrefs.copy(
+                            readerFontSizeSp = size,
+                            readerLineDistanceDp = line,
+                            readerParagraphDistanceDp = para,
+                            readerPageEdgeDistanceDp = edge,
+                        )
+                    },
+                    onNavigateBack = {},
+                    lineBreaker = DeterministicCellLineBreaker,
+                    ioDispatcher = Dispatchers.Main.immediate,
+                    computeDispatcher = Dispatchers.Main.immediate,
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule.onAllNodesWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST).fetchSemanticsNodes().isNotEmpty()
+        }
+        val listBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST)
+            .getUnclippedBoundsInRoot()
+        val listWidthDp = listBounds.right.value - listBounds.left.value
+        assertTrue(
+            "Expected continuous scroll list at 64sp on 1280dp tablet to widen beyond 680dp (got ${listWidthDp}dp)",
+            listWidthDp > 900f && listWidthDp <= 1081f,
+        )
+
+        composeTestRule.onNodeWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST).performTouchInput { click(center) }
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).performClick()
+        composeTestRule.onNodeWithTag(ReaderTestTags.TYPOGRAPHY_PANEL).assertIsDisplayed()
+
+        fun sliderRangeOf(tag: String): ClosedFloatingPointRange<Float> =
+            composeTestRule
+                .onNodeWithTag(tag)
+                .fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo]
+                .range
+
+        assertEquals(8f..72f, sliderRangeOf(ReaderTestTags.SLIDER_FONT_SIZE))
+        assertEquals(0f..64f, sliderRangeOf(ReaderTestTags.SLIDER_LINE_DISTANCE))
+        assertEquals(0f..96f, sliderRangeOf(ReaderTestTags.SLIDER_PARAGRAPH_DISTANCE))
+        assertEquals(0f..96f, sliderRangeOf(ReaderTestTags.SLIDER_PAGE_EDGE))
+    }
 }
 
 private class ControlledLifecycleOwner(initialState: Lifecycle.State) : LifecycleOwner {

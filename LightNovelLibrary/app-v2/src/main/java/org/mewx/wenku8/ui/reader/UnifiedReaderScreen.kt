@@ -181,6 +181,8 @@ import org.mewx.wenku8.data.local.db.entity.ReadingProgressEntity
 import org.mewx.wenku8.data.local.db.entity.ReadingSessionEntity
 import org.mewx.wenku8.widget.ContinueReadingWidgetUpdater
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
+import org.mewx.wenku8.data.local.preferences.resolveEffectiveTypographySliderRange
+import org.mewx.wenku8.data.local.preferences.resolveReaderTypographyBounds
 import org.mewx.wenku8.data.local.preferences.resolveSyncedThemeForPaperPreset
 import org.mewx.wenku8.data.remote.api.WenkuCatalogGateway
 import org.mewx.wenku8.data.repository.CustomAssetSlot
@@ -4357,32 +4359,37 @@ private fun ReaderTypographyReflowOverlay(
         )
     }
 
+    val typographyBounds = resolveReaderTypographyBounds(
+        smallestScreenWidthDp = configuration.smallestScreenWidthDp,
+        screenWidthDp = configuration.screenWidthDp,
+        screenHeightDp = configuration.screenHeightDp,
+    )
     val sliderDefinitions = listOf(
         ReaderTypographySliderField.FONT_SIZE to SliderSpec(
             value = fontSizeSp,
-            min = Wenku8UserPreferences.MIN_READER_FONT_SIZE_SP,
-            max = Wenku8UserPreferences.MAX_READER_FONT_SIZE_SP,
+            baseRange = typographyBounds.fontSizeSpRange,
+            absoluteMax = Wenku8UserPreferences.MAX_READER_FONT_SIZE_SP,
             unit = "sp",
             tag = ReaderTestTags.SLIDER_FONT_SIZE,
         ),
         ReaderTypographySliderField.LINE_DISTANCE to SliderSpec(
             value = lineDistanceDp,
-            min = Wenku8UserPreferences.MIN_READER_LINE_DISTANCE_DP,
-            max = Wenku8UserPreferences.MAX_READER_LINE_DISTANCE_DP,
+            baseRange = typographyBounds.lineDistanceDpRange,
+            absoluteMax = Wenku8UserPreferences.MAX_READER_LINE_DISTANCE_DP,
             unit = "dp",
             tag = ReaderTestTags.SLIDER_LINE_DISTANCE,
         ),
         ReaderTypographySliderField.PARAGRAPH_DISTANCE to SliderSpec(
             value = paragraphDistanceDp,
-            min = Wenku8UserPreferences.MIN_READER_PARAGRAPH_DISTANCE_DP,
-            max = Wenku8UserPreferences.MAX_READER_PARAGRAPH_DISTANCE_DP,
+            baseRange = typographyBounds.paragraphDistanceDpRange,
+            absoluteMax = Wenku8UserPreferences.MAX_READER_PARAGRAPH_DISTANCE_DP,
             unit = "dp",
             tag = ReaderTestTags.SLIDER_PARAGRAPH_DISTANCE,
         ),
         ReaderTypographySliderField.PAGE_EDGE to SliderSpec(
             value = pageEdgeDistanceDp,
-            min = Wenku8UserPreferences.MIN_READER_PAGE_EDGE_DISTANCE_DP,
-            max = Wenku8UserPreferences.MAX_READER_PAGE_EDGE_DISTANCE_DP,
+            baseRange = typographyBounds.pageEdgeDistanceDpRange,
+            absoluteMax = Wenku8UserPreferences.MAX_READER_PAGE_EDGE_DISTANCE_DP,
             unit = "dp",
             tag = ReaderTestTags.SLIDER_PAGE_EDGE,
         ),
@@ -4510,8 +4517,8 @@ private fun ReaderTypographyReflowOverlay(
                                 "${field.label} (${spec.value} ${spec.unit})"
                             },
                             value = spec.value,
-                            min = spec.min,
-                            max = spec.max,
+                            baseRange = spec.baseRange,
+                            absoluteMax = spec.absoluteMax,
                             sliderTag = spec.tag,
                             isCapsuleMode = isCapsuleMode,
                             onValueChange = { onSliderDragValueChanged(field, it) },
@@ -4691,13 +4698,24 @@ private fun ReaderTypographyReflowOverlay(
 private fun TypographySliderRow(
     label: String,
     value: Int,
-    min: Int,
-    max: Int,
+    baseRange: IntRange,
+    absoluteMax: Int,
     sliderTag: String,
     isCapsuleMode: Boolean,
     onValueChange: (Int) -> Unit,
     onValueChangeFinished: () -> Unit,
 ) {
+    var activeDragMax by remember(baseRange, absoluteMax) { mutableStateOf<Int?>(null) }
+    val effectiveRange = resolveEffectiveTypographySliderRange(
+        baseRange = baseRange,
+        currentValue = value,
+        absoluteMax = absoluteMax,
+        lockedDragMax = if (isCapsuleMode) activeDragMax else null,
+    )
+    val min = effectiveRange.first
+    val sliderMax = effectiveRange.last
+    val maxStepperValue = maxOf(sliderMax, absoluteMax)
+
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -4717,10 +4735,13 @@ private fun TypographySliderRow(
                     IconButton(
                         enabled = value > min,
                         onClick = {
+                            activeDragMax = null
                             onValueChange((value - 1).coerceAtLeast(min))
                             onValueChangeFinished()
                         },
-                        modifier = Modifier.size(38.dp),
+                        modifier = Modifier
+                            .size(38.dp)
+                            .testTag("${sliderTag}_dec"),
                     ) {
                         Text(
                             text = "−",
@@ -4733,17 +4754,20 @@ private fun TypographySliderRow(
                         )
                     }
                     IconButton(
-                        enabled = value < max,
+                        enabled = value < maxStepperValue,
                         onClick = {
-                            onValueChange((value + 1).coerceAtMost(max))
+                            activeDragMax = null
+                            onValueChange((value + 1).coerceAtMost(maxStepperValue))
                             onValueChangeFinished()
                         },
-                        modifier = Modifier.size(38.dp),
+                        modifier = Modifier
+                            .size(38.dp)
+                            .testTag("${sliderTag}_inc"),
                     ) {
                         Text(
                             text = "+",
                             style = MaterialTheme.typography.titleMedium,
-                            color = if (value < max) {
+                            color = if (value < maxStepperValue) {
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
@@ -4754,10 +4778,17 @@ private fun TypographySliderRow(
             }
         }
         Slider(
-            value = value.toFloat(),
-            valueRange = min.toFloat()..max.toFloat(),
-            onValueChange = { onValueChange(it.roundToInt()) },
-            onValueChangeFinished = onValueChangeFinished,
+            value = value.coerceIn(min, sliderMax).toFloat(),
+            valueRange = min.toFloat()..sliderMax.toFloat(),
+            onValueChange = { rawFloat ->
+                val lockedMax = activeDragMax ?: sliderMax
+                activeDragMax = lockedMax
+                onValueChange(rawFloat.roundToInt().coerceIn(min, lockedMax))
+            },
+            onValueChangeFinished = {
+                activeDragMax = null
+                onValueChangeFinished()
+            },
             modifier = Modifier.testTag(sliderTag),
         )
     }
@@ -4794,8 +4825,8 @@ private fun ReaderToggleSettingRow(
 
 private data class SliderSpec(
     val value: Int,
-    val min: Int,
-    val max: Int,
+    val baseRange: IntRange,
+    val absoluteMax: Int,
     val unit: String,
     val tag: String,
 )
