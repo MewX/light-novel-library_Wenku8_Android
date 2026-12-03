@@ -171,18 +171,36 @@ data class HeatmapDayCell(
 
 internal const val SESSION_MAX_CREDITED_CHARS_PER_SEC: Long = 25L // 1,500 chars/min
 internal const val SESSION_OUTLIER_DROP_CHARS_PER_SEC: Long = 50L // 3,000 chars/min
+internal const val SESSION_OUTLIER_DROP_DURATION_SECONDS: Long = 21_600L // 6 hours per single chapter session
+internal const val MAX_DAILY_READING_SECONDS: Long = 86_400L // 24 hours physical cap per calendar day
+
+/**
+ * Non-destructive read-time sanitization for historical `reading_sessions.duration_seconds` rows
+ * so legacy pre-#232 background/lock-screen inflation (e.g. a 50-hour sleep span flushed as one
+ * chapter row, #246) or pre-#243 unattended keep-screen-on sessions never inflate cumulative
+ * reading time, daily averages, or heatmap cells while keeping all normal historical reading
+ * intact.
+ *
+ * Mirrors [org.mewx.wenku8.data.local.db.dao.ReadingSessionDao.observeTotalReadingSeconds].
+ */
+internal fun sanitizeSessionDuration(durationSeconds: Long): Long {
+    if (durationSeconds <= 0L || durationSeconds > SESSION_OUTLIER_DROP_DURATION_SECONDS) return 0L
+    return durationSeconds
+}
 
 /**
  * Non-destructive read-time sanitization for historical and newly recorded `reading_sessions` rows
- * so legacy rapid-flip outliers (e.g. flipping 20 pages in 10s -> 60,000 chars/min) never inflate
- * cumulative character counts while keeping all normal historical reading intact (#243).
+ * so legacy rapid-flip outliers (e.g. flipping 20 pages in 10s -> 60,000 chars/min) and legacy
+ * duration outliers (>6h single-session background inflation) never inflate cumulative character
+ * counts while keeping all normal historical reading intact (#243, #246).
  *
  * Mirrors [org.mewx.wenku8.data.local.db.dao.ReadingSessionDao.observeTotalCharactersRead].
  */
 internal fun sanitizeSessionCharacters(durationSeconds: Long, charactersRead: Long): Long {
-    if (durationSeconds <= 0L || charactersRead <= 0L) return 0L
-    if (charactersRead > durationSeconds * SESSION_OUTLIER_DROP_CHARS_PER_SEC) return 0L
-    return charactersRead.coerceAtMost(durationSeconds * SESSION_MAX_CREDITED_CHARS_PER_SEC)
+    val safeDuration = sanitizeSessionDuration(durationSeconds)
+    if (safeDuration <= 0L || charactersRead <= 0L) return 0L
+    if (charactersRead > safeDuration * SESSION_OUTLIER_DROP_CHARS_PER_SEC) return 0L
+    return charactersRead.coerceAtMost(safeDuration * SESSION_MAX_CREDITED_CHARS_PER_SEC)
 }
 
 /**
@@ -215,16 +233,23 @@ fun computeReadingActivityStats(
     var totalChars = 0L
 
     for (session in sessions) {
-        val dur = session.durationSeconds.coerceAtLeast(0).toLong()
+        val dur = sanitizeSessionDuration(session.durationSeconds.toLong())
         if (dur == 0L) continue
         val sanitizedChars = sanitizeSessionCharacters(
             durationSeconds = dur,
             charactersRead = session.charactersRead.coerceAtLeast(0).toLong(),
         )
-        totalSeconds += dur
-        totalChars += sanitizedChars
         durationByDay[session.dateEpochDay] = (durationByDay[session.dateEpochDay] ?: 0L) + dur
         charsByDay[session.dateEpochDay] = (charsByDay[session.dateEpochDay] ?: 0L) + sanitizedChars
+        totalChars += sanitizedChars
+    }
+
+    // Enforce the physical 24-hour ceiling (`86,400s`) per calendar day so aggregated durations
+    // can never display impossible >24h/day values even if multiple long rows land on one day (#246).
+    for (day in durationByDay.keys.toList()) {
+        val cappedDaySeconds = (durationByDay[day] ?: 0L).coerceAtMost(MAX_DAILY_READING_SECONDS)
+        durationByDay[day] = cappedDaySeconds
+        totalSeconds += cappedDaySeconds
     }
 
     val sortedActiveDays = durationByDay.keys

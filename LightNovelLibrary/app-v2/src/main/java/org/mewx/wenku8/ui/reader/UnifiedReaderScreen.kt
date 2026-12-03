@@ -509,7 +509,9 @@ internal class ChapterCharRangeSet {
  *   chapters within the session so typography reflows and cross-chapter flip-backs never
  *   double-count characters.
  * - Caps uninterrupted non-TTS foreground dwell on a single idle page at [MAX_IDLE_PAGE_DWELL_MS]
- *   (5 minutes) so leaving `FLAG_KEEP_SCREEN_ON` open unattended never logs hours of fake reading.
+ *   (5 minutes), continuous TTS stretches at [MAX_IDLE_TTS_SEGMENT_MS] (2 hours), and any single
+ *   flushed chapter session at [MAX_SINGLE_SESSION_DURATION_SECONDS] (6 hours) so unattended
+ *   keep-screen-on or stalled TTS engines can never log impossible multi-day durations (#243, #246).
  */
 internal class ReaderSessionDurationTracker(
     initialCid: Int,
@@ -520,6 +522,8 @@ internal class ReaderSessionDurationTracker(
         const val MIN_PAGE_DWELL_MS: Long = 1_500L
         const val MAX_CREDITED_CHARS_PER_SEC: Int = 25 // 1,500 chars/min
         const val MAX_IDLE_PAGE_DWELL_MS: Long = 300_000L // 5 min per idle non-TTS page
+        const val MAX_IDLE_TTS_SEGMENT_MS: Long = 7_200_000L // 2 h per continuous TTS stretch (#246)
+        const val MAX_SINGLE_SESSION_DURATION_SECONDS: Int = 21_600 // 6 h hard ceiling per flush (#246)
         const val MIN_UNCREDITED_SESSION_FLUSH_SECONDS: Int = 3
         const val MAX_TRACKED_CHAPTER_RANGE_CACHE: Int = 32
     }
@@ -566,16 +570,15 @@ internal class ReaderSessionDurationTracker(
     }
 
     /**
-     * Updates whether TTS audio is actively speaking. While speaking, foreground duration is not
-     * clipped by [MAX_IDLE_PAGE_DWELL_MS].
+     * Updates whether TTS audio is actively speaking. While speaking, foreground duration is exempt
+     * from [MAX_IDLE_PAGE_DWELL_MS] and instead bounded by [MAX_IDLE_TTS_SEGMENT_MS] (2 hours) and
+     * [MAX_SINGLE_SESSION_DURATION_SECONDS] (6 hours).
      */
     fun onTtsSpeakingChanged(isSpeaking: Boolean, nowElapsedMs: Long) {
         if (isSpeaking == isTtsSpeaking) return
         foldRunningSegment(nowElapsedMs = nowElapsedMs, keepRunning = activeSegmentStartElapsedMs != null)
         isTtsSpeaking = isSpeaking
-        if (!isSpeaking) {
-            currentPageSegmentActiveMs = 0L
-        }
+        currentPageSegmentActiveMs = 0L
     }
 
     /**
@@ -707,7 +710,7 @@ internal class ReaderSessionDurationTracker(
 
         return FlushableReadingSession(
             cid = cidToFlush,
-            durationSeconds = elapsedSec.coerceAtLeast(1),
+            durationSeconds = elapsedSec.coerceIn(1, MAX_SINGLE_SESSION_DURATION_SECONDS),
             charactersRead = chars,
         )
     }
@@ -715,17 +718,20 @@ internal class ReaderSessionDurationTracker(
     private fun foldRunningSegment(nowElapsedMs: Long, keepRunning: Boolean) {
         val startedAt = activeSegmentStartElapsedMs ?: return
         val rawDeltaMs = (nowElapsedMs - startedAt).coerceAtLeast(0L)
-        val countedDeltaMs = if (isTtsSpeaking) {
-            rawDeltaMs
+        val segmentIdleCapMs = if (isTtsSpeaking) {
+            MAX_IDLE_TTS_SEGMENT_MS
         } else {
-            val remainingIdleBudget = (MAX_IDLE_PAGE_DWELL_MS - currentPageSegmentActiveMs)
-                .coerceAtLeast(0L)
-            rawDeltaMs.coerceAtMost(remainingIdleBudget)
+            MAX_IDLE_PAGE_DWELL_MS
         }
+        val remainingIdleBudget = (segmentIdleCapMs - currentPageSegmentActiveMs)
+            .coerceAtLeast(0L)
+        val maxSessionMs = MAX_SINGLE_SESSION_DURATION_SECONDS.toLong() * 1000L
+        val remainingSessionBudget = (maxSessionMs - accumulatedActiveMs).coerceAtLeast(0L)
+        val countedDeltaMs = rawDeltaMs
+            .coerceAtMost(remainingIdleBudget)
+            .coerceAtMost(remainingSessionBudget)
         accumulatedActiveMs += countedDeltaMs
-        if (!isTtsSpeaking) {
-            currentPageSegmentActiveMs += countedDeltaMs
-        }
+        currentPageSegmentActiveMs += countedDeltaMs
         pendingPage?.let { pending ->
             if (pending.cid == activeCid) {
                 pending.dwellActiveMs += countedDeltaMs

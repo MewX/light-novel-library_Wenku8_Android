@@ -220,6 +220,74 @@ class ReadingFootprintAndWidgetTest {
         assertEquals(0L, sanitizeSessionCharacters(durationSeconds = 0L, charactersRead = 500L))
         assertEquals(1_500L, sanitizeSessionCharacters(durationSeconds = 60L, charactersRead = 2_000L))
         assertEquals(0L, sanitizeSessionCharacters(durationSeconds = 60L, charactersRead = 3_001L))
+        assertEquals(0L, sanitizeSessionDuration(-10L))
+        assertEquals(0L, sanitizeSessionDuration(0L))
+        assertEquals(21_600L, sanitizeSessionDuration(21_600L))
+        assertEquals(0L, sanitizeSessionDuration(21_601L))
+        assertEquals(0L, sanitizeSessionDuration(193_200L))
+        assertEquals(0L, sanitizeSessionCharacters(durationSeconds = 21_601L, charactersRead = 5_000L))
+        assertEquals(50_000L, sanitizeSessionCharacters(durationSeconds = 21_600L, charactersRead = 50_000L))
+    }
+
+    @Test
+    fun legacyDurationOutliers_andDaily24HourCap_sanitizedConsistentlyAcrossKotlinAndRoomDao() = runBlocking {
+        val todayDay = LocalDate.of(2026, 12, 3).toEpochDay()
+        val rows = listOf(
+            // 1. Issue #246: 53h 40m (193,200s) pre-#232 background-sleep row on Dec 2 -> dropped
+            ReadingSessionEntity(aid = 1, cid = 10, dateEpochDay = todayDay - 1, durationSeconds = 193_200, charactersRead = 4_000),
+            // 2. Normal reading on the same day (Dec 2: 60 min, 20,000 chars) -> preserved intact
+            ReadingSessionEntity(aid = 1, cid = 11, dateEpochDay = todayDay - 1, durationSeconds = 3_600, charactersRead = 20_000),
+            // 3. Standalone overnight sleep row (8h = 28,800s) on Dec 1 -> dropped; day must stay inactive
+            ReadingSessionEntity(aid = 2, cid = 20, dateEpochDay = todayDay - 2, durationSeconds = 28_800, charactersRead = 3_000),
+            // 4. Exact 6h boundary (21,600s) on Nov 30 -> preserved verbatim
+            ReadingSessionEntity(aid = 3, cid = 30, dateEpochDay = todayDay - 3, durationSeconds = 21_600, charactersRead = 50_000),
+            // 5. Just above 6h boundary (21,601s) on Nov 30 -> dropped
+            ReadingSessionEntity(aid = 3, cid = 31, dateEpochDay = todayDay - 3, durationSeconds = 21_601, charactersRead = 50_000),
+            // 6. Five valid 6h rows on today (total 108,000s = 30h) -> daily duration capped at 86,400s (24h)
+            ReadingSessionEntity(aid = 4, cid = 41, dateEpochDay = todayDay, durationSeconds = 21_600, charactersRead = 10_000),
+            ReadingSessionEntity(aid = 4, cid = 42, dateEpochDay = todayDay, durationSeconds = 21_600, charactersRead = 10_000),
+            ReadingSessionEntity(aid = 4, cid = 43, dateEpochDay = todayDay, durationSeconds = 21_600, charactersRead = 10_000),
+            ReadingSessionEntity(aid = 4, cid = 44, dateEpochDay = todayDay, durationSeconds = 21_600, charactersRead = 10_000),
+            ReadingSessionEntity(aid = 4, cid = 45, dateEpochDay = todayDay, durationSeconds = 21_600, charactersRead = 10_000),
+        )
+        for (row in rows) {
+            database.readingSessionDao().insertSession(row)
+        }
+
+        val stored = database.readingSessionDao().getAllSessions()
+        val stats = computeReadingActivityStats(
+            sessions = stored,
+            todayEpochDay = todayDay,
+            weeksCount = 16,
+        )
+        val daoTotalSeconds = database.readingSessionDao().observeTotalReadingSeconds().first()
+        val daoTotalChars = database.readingSessionDao().observeTotalCharactersRead().first()
+
+        // Active days: Nov 30 (21,600s), Dec 2 (3,600s), Dec 3 (capped 86,400s); Dec 1 excluded
+        assertEquals(3, stats.activeDaysCount)
+        assertEquals(2, stats.currentStreakDays)
+        assertEquals(21_600L + 3_600L + 86_400L, stats.totalReadingSeconds)
+        assertEquals(stats.totalReadingSeconds, daoTotalSeconds)
+        assertEquals(20_000L + 50_000L + 50_000L, stats.totalCharactersRead)
+        assertEquals(stats.totalCharactersRead, daoTotalChars)
+        assertTrue(stats.averageDailyReadingMinutes <= 1_440L)
+
+        val cellsByDay = stats.heatmapWeeks.flatten().associateBy { it.epochDay }
+        // Dec 2: 53h outlier dropped, normal 60m row preserved
+        assertEquals(3_600L, cellsByDay.getValue(todayDay - 1).durationSeconds)
+        assertEquals(20_000L, cellsByDay.getValue(todayDay - 1).charactersRead)
+        assertEquals(4, cellsByDay.getValue(todayDay - 1).intensityLevel)
+        // Dec 1: overnight-only outlier day stays empty
+        assertEquals(0L, cellsByDay.getValue(todayDay - 2).durationSeconds)
+        assertEquals(0L, cellsByDay.getValue(todayDay - 2).charactersRead)
+        assertEquals(0, cellsByDay.getValue(todayDay - 2).intensityLevel)
+        // Dec 3: 30h summed rows clamped at 24h (86,400s = 1,440 min)
+        assertEquals(86_400L, cellsByDay.getValue(todayDay).durationSeconds)
+
+        // Subquery DAO query must remain reactive across deleteAllSessions()
+        database.readingSessionDao().deleteAllSessions()
+        assertEquals(0L, database.readingSessionDao().observeTotalReadingSeconds().first())
+        assertEquals(0L, database.readingSessionDao().observeTotalCharactersRead().first())
     }
 
     @Test

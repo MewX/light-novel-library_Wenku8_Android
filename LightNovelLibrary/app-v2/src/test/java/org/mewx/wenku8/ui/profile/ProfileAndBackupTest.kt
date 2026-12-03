@@ -576,6 +576,15 @@ class ProfileAndBackupTest {
                         charactersRead = 800, // 2,400 chars/min -> clamped to 500
                     ),
                 )
+                sourceDb.readingSessionDao().insertSession(
+                    ReadingSessionEntity(
+                        aid = 1306,
+                        cid = 41004,
+                        dateEpochDay = 20_002L,
+                        durationSeconds = 193_200, // #246 53h 40m legacy sleep outlier -> dropped at read time
+                        charactersRead = 4_000,
+                    ),
+                )
 
                 val sourceBackupRepo = BackupArchiveRepository(
                     database = sourceDb,
@@ -597,14 +606,14 @@ class ProfileAndBackupTest {
                     assertTrue("Backup export must succeed: ${exportRes.exceptionOrNull()}", exportRes.isSuccess)
                 }.toByteArray()
 
-                // First import merges all 3 rows losslessly; second import is 100% idempotent
+                // First import merges all 4 rows losslessly; second import is 100% idempotent
                 val firstImport = destBackupRepo.importBackupArchiveSmartMerge(ByteArrayInputStream(zipBytes))
                 assertTrue("First import must succeed: ${firstImport.exceptionOrNull()}", firstImport.isSuccess)
                 val secondImport = destBackupRepo.importBackupArchiveSmartMerge(ByteArrayInputStream(zipBytes))
                 assertTrue("Second import must succeed: ${secondImport.exceptionOrNull()}", secondImport.isSuccess)
 
                 val restoredRows = destDb.readingSessionDao().getAllSessions()
-                assertEquals(3, restoredRows.size)
+                assertEquals(4, restoredRows.size)
 
                 // Read-time sanitization matches identically across Room DAO and ReadingFootprintScreen
                 val stats = computeReadingActivityStats(

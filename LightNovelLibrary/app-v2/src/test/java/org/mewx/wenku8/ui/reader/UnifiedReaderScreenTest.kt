@@ -3550,6 +3550,58 @@ class UnifiedReaderScreenTest {
             FlushableReadingSession(cid = 604, durationSeconds = 15, charactersRead = 250),
             secondHalf,
         )
+
+        // 5. Stalled TTS engine on a single page with keep-screen-on caps at 2 hours (7,200s) (#246)
+        val stalledTtsTracker = ReaderSessionDurationTracker(
+            initialCid = 605,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        stalledTtsTracker.onPageEntered(cid = 605, charStart = 0, charEnd = 500, nowElapsedMs = 0L)
+        // Sitting idle for 4 min before starting TTS gets a fresh 2-hour TTS budget upon start
+        stalledTtsTracker.onTtsSpeakingChanged(isSpeaking = true, nowElapsedMs = 240_000L)
+        val stalledTtsFlush = stalledTtsTracker.consumeFlushable(
+            nowElapsedMs = 240_000L + 10L * 3_600_000L,
+            clearCreditedRanges = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            FlushableReadingSession(cid = 605, durationSeconds = 7_440, charactersRead = 500),
+            stalledTtsFlush,
+        )
+
+        // 6. Marathon continuous session on one chapter hard-caps at 6 hours (21,600s) so live
+        // sessions can never exceed the read-time outlier drop ceiling (#246)
+        val marathonTracker = ReaderSessionDurationTracker(
+            initialCid = 606,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        marathonTracker.onPageEntered(cid = 606, charStart = 0, charEnd = 500, nowElapsedMs = 0L)
+        marathonTracker.onTtsSpeakingChanged(isSpeaking = true, nowElapsedMs = 0L)
+        var elapsed = 0L
+        for (segment in 1..4) {
+            elapsed += 2L * 3_600_000L // 4 x 2h = 8h with page transitions refreshing the 2h TTS cap
+            marathonTracker.onPageEntered(
+                cid = 606,
+                charStart = segment * 500,
+                charEnd = (segment + 1) * 500,
+                nowElapsedMs = elapsed,
+            )
+        }
+        val marathonFlush = marathonTracker.consumeFlushable(
+            nowElapsedMs = elapsed + 3_600_000L,
+            clearCreditedRanges = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            FlushableReadingSession(
+                cid = 606,
+                durationSeconds = ReaderSessionDurationTracker.MAX_SINGLE_SESSION_DURATION_SECONDS,
+                charactersRead = 1_500, // 3 pages read within the 6h budget; post-cap page credited 0
+            ),
+            marathonFlush,
+        )
     }
 
     @Test
