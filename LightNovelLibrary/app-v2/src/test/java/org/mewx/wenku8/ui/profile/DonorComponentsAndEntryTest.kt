@@ -330,6 +330,7 @@ class DonorComponentsAndEntryTest {
     fun `DonorOtpVerificationSheet completes two-step verification and isolates neutral copy`() {
         var activatedState: VerifyOtpOutcome.Activated? = null
         var capturedHelpSubject: String? = null
+        var capturedHelpBody: String? = null
 
         composeRule.setContent {
             Wenku8ExpressiveTheme {
@@ -346,7 +347,10 @@ class DonorComponentsAndEntryTest {
                     },
                     onDismiss = {},
                     onActivated = { activatedState = it },
-                    onSendHelpEmail = { subject, _ -> capturedHelpSubject = subject },
+                    onSendHelpEmail = { subject, body ->
+                        capturedHelpSubject = subject
+                        capturedHelpBody = body
+                    },
                 )
             }
         }
@@ -354,13 +358,26 @@ class DonorComponentsAndEntryTest {
         // Neutral title shown, zero external sponsor copy
         composeRule.onNodeWithText("测试邮箱验证").assertIsDisplayed()
 
-        // Help email button captures neutral subject
+        // Help panel starts collapsed by default on Step 1 (no accidental mailto button exposed)
+        assertEquals(0, composeRule.onAllNodesWithTag(DonorProfileTestTags.OTP_HELP_EMAIL_BUTTON).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag(DonorProfileTestTags.OTP_HELP_COPY_EMAIL_BUTTON).fetchSemanticsNodes().size)
+
+        // Expanding help while email is empty only exposes clipboard copy, never direct mailto
+        composeRule.onNodeWithTag(DonorProfileTestTags.OTP_HELP_TOGGLE).performClick()
+        composeRule.onNodeWithTag(DonorProfileTestTags.OTP_HELP_COPY_EMAIL_BUTTON).assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag(DonorProfileTestTags.OTP_HELP_EMAIL_BUTTON).fetchSemanticsNodes().size)
+
+        // Entering an email enables the help email launcher with real email & neutral body
+        composeRule.onNodeWithTag(DonorProfileTestTags.OTP_EMAIL_INPUT).performTextInput("i@mewx.org")
         composeRule.onNodeWithTag(DonorProfileTestTags.OTP_HELP_EMAIL_BUTTON).performClick()
         assertEquals("[Wenku8] 测试邮箱验证协助", capturedHelpSubject)
+        assertTrue(capturedHelpBody.orEmpty().contains("i@mewx.org"))
+        assertFalse(capturedHelpBody.orEmpty().contains("Buy Me a Coffee"))
+        assertFalse(capturedHelpBody.orEmpty().contains("赞助"))
 
-        // Step 1 -> send OTP
-        composeRule.onNodeWithTag(DonorProfileTestTags.OTP_EMAIL_INPUT).performTextInput("i@mewx.org")
+        // Step 1 -> send OTP (automatically re-collapses help panel for clean Step 2)
         composeRule.onNodeWithTag(DonorProfileTestTags.OTP_SEND_BUTTON).performClick()
+        assertEquals(0, composeRule.onAllNodesWithTag(DonorProfileTestTags.OTP_HELP_EMAIL_BUTTON).fetchSemanticsNodes().size)
 
         // Step 2 -> wrong code displays remaining attempts, right code activates
         composeRule.onNodeWithTag(DonorProfileTestTags.OTP_CODE_INPUT).performTextInput("000000")
@@ -373,6 +390,41 @@ class DonorComponentsAndEntryTest {
         composeRule.onNodeWithTag(DonorProfileTestTags.OTP_CODE_INPUT).performTextInput("482910")
         composeRule.onNodeWithTag(DonorProfileTestTags.OTP_VERIFY_BUTTON).performClick()
         assertEquals(5, activatedState?.state?.serverCount)
+    }
+
+    @Test
+    fun `DonorOtpVerificationSheet auto-expands troubleshooting on delivery failure with enriched direct template`() {
+        var capturedHelpSubject: String? = null
+        var capturedHelpBody: String? = null
+
+        composeRule.setContent {
+            Wenku8ExpressiveTheme {
+                DonorOtpVerificationSheet(
+                    entryMode = DonorEntryMode.VISIBLE,
+                    isPlayStoreChannel = false,
+                    onRequestOtp = { RequestOtpOutcome.EmailDeliveryFailed },
+                    onVerifyOtp = { _, _, _ -> VerifyOtpOutcome.NetworkError },
+                    onDismiss = {},
+                    onActivated = {},
+                    onSendHelpEmail = { subject, body ->
+                        capturedHelpSubject = subject
+                        capturedHelpBody = body
+                    },
+                )
+            }
+        }
+
+        // Initially collapsed
+        assertEquals(0, composeRule.onAllNodesWithTag(DonorProfileTestTags.OTP_HELP_EMAIL_BUTTON).fetchSemanticsNodes().size)
+
+        // Request OTP -> delivery fails -> help section auto-expands with direct mailto launcher
+        composeRule.onNodeWithTag(DonorProfileTestTags.OTP_EMAIL_INPUT).performTextInput("donor@example.com")
+        composeRule.onNodeWithTag(DonorProfileTestTags.OTP_SEND_BUTTON).performClick()
+        composeRule.onNodeWithTag(DonorProfileTestTags.OTP_HELP_EMAIL_BUTTON).assertIsDisplayed().performClick()
+
+        assertEquals("[Wenku8] 赞助者邮箱验证协助", capturedHelpSubject)
+        assertTrue(capturedHelpBody.orEmpty().contains("donor@example.com"))
+        assertTrue(capturedHelpBody.orEmpty().contains("Buy Me a Coffee"))
     }
 
     @Test

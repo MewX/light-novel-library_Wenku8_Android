@@ -670,11 +670,15 @@
     <string name="donor_action_verify_code">驗證並啟用</string>
     <string name="donor_action_resend_code">重新發送驗證碼</string>
     <string name="donor_action_resend_countdown_format">重新發送 (%1$ds)</string>
+    <string name="donor_help_step1_toggle">驗證遇到問題？</string>
+    <string name="donor_help_step1_body">此驗證僅適用於已在 Buy Me a Coffee 完成贊助的用戶。請先在上方輸入您付款時使用的電郵地址；如忘記付款電郵或需更換綁定，可複製下方地址並附上付款收據聯絡管理員。</string>
     <string name="donor_help_card_title">未收到驗證碼？</string>
     <string name="donor_help_card_body">如剛剛完成贊助，同步可能存在 1–5 分鐘延遲，可稍後重發；亦請檢查垃圾郵件箱（寄件人 admin@wenku8.app）並核對電郵是否與 Buy Me a Coffee 付款電郵一致。</string>
+    <string name="donor_help_copy_email_button">複製電郵 admin@wenku8.app</string>
+    <string name="donor_help_email_copied_toast">已複製聯絡電郵：%1$s</string>
     <string name="donor_help_email_button">發送電郵聯絡 admin@wenku8.app</string>
     <string name="donor_help_email_subject">[Wenku8] 贊助者電郵驗證協助</string>
-    <string name="donor_help_email_body_format">嘗試驗證的電郵：%1$s\n應用版本：v%2$s (%3$d)\n發行渠道：%4$s\n裝置型號：%5$s\n\n請在此補充說明：\n</string>
+    <string name="donor_help_email_body_format">嘗試驗證的電郵：%1$s\n應用版本：v%2$s (%3$d)\n發行渠道：%4$s\n裝置型號：%5$s\n\n請補充以下資料以便核查：\n1. Buy Me a Coffee 付款電郵及贊助日期（可附收據截圖）：\n2. 遇到的具體問題：\n</string>
     <string name="donor_activated_snackbar">驗證成功！已開啟純淨閱讀模式</string>
     <string name="donor_activated_evicted_snackbar">驗證成功！已自動替換最久未使用的舊裝置名額</string>
     <string name="donor_error_invalid_email">請輸入有效的電郵地址</string>
@@ -705,8 +709,11 @@
     <string name="donor_hidden_refresh_action">重新整理狀態</string>
     <string name="donor_hidden_logout_confirm_title">退出本機守護者認證？</string>
     <string name="donor_hidden_future_perks_note">感謝持續支持，後續還將陸續解鎖更多守護者專屬體驗。</string>
+    <string name="donor_hidden_help_step1_toggle">需要驗證協助？</string>
+    <string name="donor_hidden_help_step1_body">請先在上方輸入已登記的電郵地址獲取驗證碼；如需協助，可複製下方聯絡電郵。</string>
     <string name="donor_hidden_help_card_body">同步可能存在 1–5 分鐘延遲，請稍後重試；亦請檢查垃圾郵件箱（寄件人 admin@wenku8.app）並確認電郵地址無誤。</string>
     <string name="donor_hidden_help_email_subject">[Wenku8] 測試電郵驗證協助</string>
+    <string name="donor_hidden_help_email_body_format">嘗試驗證的電郵：%1$s\n應用版本：v%2$s (%3$d)\n發行渠道：%4$s\n裝置型號：%5$s\n\n請在此補充說明遇到的問題：\n</string>
     <string name="donor_card_collapse_desc">收起卡片</string>
     <string name="donor_card_expand_desc">展開卡片</string>
 </resources>

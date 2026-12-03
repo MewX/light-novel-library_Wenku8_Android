@@ -1,6 +1,9 @@
 package org.mewx.wenku8.ui.profile
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,14 +30,15 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Verified
@@ -142,6 +146,8 @@ object DonorProfileTestTags {
     const val OTP_RESEND_BUTTON = "donor_otp_resend_button"
     const val OTP_CHANGE_EMAIL_BUTTON = "donor_otp_change_email_button"
     const val OTP_ERROR_TEXT = "donor_otp_error_text"
+    const val OTP_HELP_TOGGLE = "donor_otp_help_toggle"
+    const val OTP_HELP_COPY_EMAIL_BUTTON = "donor_otp_help_copy_email_button"
     const val OTP_HELP_EMAIL_BUTTON = "donor_otp_help_email_button"
 }
 
@@ -1339,6 +1345,7 @@ fun DonorOtpVerificationSheet(
     var emailInput by rememberSaveable { mutableStateOf("") }
     var otpInput by rememberSaveable { mutableStateOf("") }
     var isCodeStep by rememberSaveable { mutableStateOf(false) }
+    var isHelpExpanded by rememberSaveable { mutableStateOf(false) }
     var isBusy by remember { mutableStateOf(false) }
     var cooldownSecRemaining by rememberSaveable { mutableIntStateOf(0) }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1363,7 +1370,11 @@ fun DonorOtpVerificationSheet(
         },
     )
     val helpEmailBody = stringResource(
-        R.string.donor_help_email_body_format,
+        if (entryMode.isNeutralCopyOnly) {
+            R.string.donor_hidden_help_email_body_format
+        } else {
+            R.string.donor_help_email_body_format
+        },
         emailInput.trim().ifEmpty { "-" },
         BuildConfig.VERSION_NAME,
         BuildConfig.VERSION_CODE,
@@ -1381,6 +1392,7 @@ fun DonorOtpVerificationSheet(
                     when (val res = onRequestOtp(trimmed)) {
                         is RequestOtpOutcome.Sent -> {
                             isCodeStep = true
+                            isHelpExpanded = false
                             cooldownSecRemaining = res.cooldownSec.coerceAtLeast(1)
                         }
                         RequestOtpOutcome.InvalidEmail -> {
@@ -1396,12 +1408,14 @@ fun DonorOtpVerificationSheet(
                         }
                         RequestOtpOutcome.DailyLimitReached -> {
                             errorMessage = context.getString(R.string.donor_error_daily_limit)
+                            isHelpExpanded = true
                         }
                         RequestOtpOutcome.RateLimited -> {
                             errorMessage = context.getString(R.string.donor_error_rate_limited)
                         }
                         RequestOtpOutcome.EmailDeliveryFailed -> {
                             errorMessage = context.getString(R.string.donor_error_email_send_failed)
+                            isHelpExpanded = true
                         }
                         RequestOtpOutcome.UnavailableStub -> {
                             errorMessage = context.getString(R.string.donor_error_unavailable_stub)
@@ -1445,12 +1459,15 @@ fun DonorOtpVerificationSheet(
                         }
                         VerifyOtpOutcome.AttemptsExceeded -> {
                             errorMessage = context.getString(R.string.donor_error_attempts_exceeded)
+                            isHelpExpanded = true
                         }
                         VerifyOtpOutcome.VelocityLimited -> {
                             errorMessage = context.getString(R.string.donor_error_velocity_limited)
+                            isHelpExpanded = true
                         }
                         VerifyOtpOutcome.DeviceProofRejected -> {
                             errorMessage = context.getString(R.string.donor_error_device_proof)
+                            isHelpExpanded = true
                         }
                         VerifyOtpOutcome.UnavailableStub -> {
                             errorMessage = context.getString(R.string.donor_error_unavailable_stub)
@@ -1639,68 +1656,140 @@ fun DonorOtpVerificationSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            // Persistent troubleshooting & 1-tap help email card
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(14.dp),
+            // Progressive-disclosure troubleshooting section: collapsed by default on both steps
+            // so casual/curious visitors never mistake the support email launcher for a primary CTA,
+            // and auto-expanded only when an actionable delivery or quota error occurs.
+            val helpToggleTitle = stringResource(
+                when {
+                    isCodeStep -> R.string.donor_help_card_title
+                    entryMode.isNeutralCopyOnly -> R.string.donor_hidden_help_step1_toggle
+                    else -> R.string.donor_help_step1_toggle
+                },
+            )
+            val canLaunchHelpEmail = isCodeStep || emailInput.trim().isNotEmpty()
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .einkHairlineBorder(RoundedCornerShape(14.dp)),
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Outlined.HelpOutline,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.donor_help_card_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = stringResource(
-                            if (entryMode.isNeutralCopyOnly) {
-                                R.string.donor_hidden_help_card_body
-                            } else {
-                                R.string.donor_help_card_body
-                            },
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(
+                        role = Role.Button,
+                        onClick = { isHelpExpanded = !isHelpExpanded },
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = {
-                            if (onSendHelpEmail != null) {
-                                onSendHelpEmail(helpEmailSubject, helpEmailBody)
-                            } else {
-                                openFeedbackEmail(
-                                    context = context,
-                                    subject = helpEmailSubject,
-                                    body = helpEmailBody,
-                                    address = DONOR_SUPPORT_EMAIL_ADDRESS,
-                                )
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag(DonorProfileTestTags.OTP_HELP_EMAIL_BUTTON),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Email,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
+                    .padding(horizontal = 4.dp, vertical = 10.dp)
+                    .testTag(DonorProfileTestTags.OTP_HELP_TOGGLE),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(17.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = helpToggleTitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = if (isHelpExpanded) {
+                        Icons.Outlined.ExpandLess
+                    } else {
+                        Icons.Outlined.ExpandMore
+                    },
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            if (isHelpExpanded) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .einkHairlineBorder(RoundedCornerShape(14.dp)),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            text = stringResource(
+                                when {
+                                    isCodeStep && entryMode.isNeutralCopyOnly ->
+                                        R.string.donor_hidden_help_card_body
+                                    isCodeStep -> R.string.donor_help_card_body
+                                    entryMode.isNeutralCopyOnly ->
+                                        R.string.donor_hidden_help_step1_body
+                                    else -> R.string.donor_help_step1_body
+                                },
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(text = stringResource(R.string.donor_help_email_button))
+                        Spacer(modifier = Modifier.height(10.dp))
+                        if (canLaunchHelpEmail) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (onSendHelpEmail != null) {
+                                        onSendHelpEmail(helpEmailSubject, helpEmailBody)
+                                    } else {
+                                        openFeedbackEmail(
+                                            context = context,
+                                            subject = helpEmailSubject,
+                                            body = helpEmailBody,
+                                            address = DONOR_SUPPORT_EMAIL_ADDRESS,
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag(DonorProfileTestTags.OTP_HELP_EMAIL_BUTTON),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Email,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(text = stringResource(R.string.donor_help_email_button))
+                            }
+                        } else {
+                            TextButton(
+                                onClick = {
+                                    val clipboard = context.getSystemService(
+                                        android.content.Context.CLIPBOARD_SERVICE,
+                                    ) as? ClipboardManager
+                                    clipboard?.setPrimaryClip(
+                                        ClipData.newPlainText("email", DONOR_SUPPORT_EMAIL_ADDRESS),
+                                    )
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(
+                                            R.string.donor_help_email_copied_toast,
+                                            DONOR_SUPPORT_EMAIL_ADDRESS,
+                                        ),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag(DonorProfileTestTags.OTP_HELP_COPY_EMAIL_BUTTON),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(text = stringResource(R.string.donor_help_copy_email_button))
+                            }
+                        }
                     }
                 }
             }

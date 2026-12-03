@@ -670,11 +670,15 @@
     <string name="donor_action_verify_code">验证并启用</string>
     <string name="donor_action_resend_code">重新发送验证码</string>
     <string name="donor_action_resend_countdown_format">重新发送 (%1$ds)</string>
+    <string name="donor_help_step1_toggle">验证遇到问题？</string>
+    <string name="donor_help_step1_body">此验证仅适用于已在 Buy Me a Coffee 完成赞助的用户。请先在上方输入您付款时使用的邮箱；若忘记付款邮箱或需换绑，可复制下方地址并附上付款收据联系管理员。</string>
     <string name="donor_help_card_title">没收到验证码？</string>
     <string name="donor_help_card_body">如刚刚完成赞助，同步可能存在 1–5 分钟延迟，可稍后重发；也请检查垃圾箱（发件人 admin@wenku8.app）并核对邮箱是否与 Buy Me a Coffee 支付邮箱一致。</string>
+    <string name="donor_help_copy_email_button">复制邮箱 admin@wenku8.app</string>
+    <string name="donor_help_email_copied_toast">已复制联系邮箱：%1$s</string>
     <string name="donor_help_email_button">发送邮件联系 admin@wenku8.app</string>
     <string name="donor_help_email_subject">[Wenku8] 赞助者邮箱验证协助</string>
-    <string name="donor_help_email_body_format">尝试验证的邮箱：%1$s\n应用版本：v%2$s (%3$d)\n发行渠道：%4$s\n设备型号：%5$s\n\n请在此补充说明：\n</string>
+    <string name="donor_help_email_body_format">尝试验证的邮箱：%1$s\n应用版本：v%2$s (%3$d)\n发行渠道：%4$s\n设备型号：%5$s\n\n请补充以下信息以便核查：\n1. Buy Me a Coffee 付款邮箱与赞助日期（可附收据截图）：\n2. 遇到的具体问题：\n</string>
     <string name="donor_activated_snackbar">验证成功！已开启纯净阅读模式</string>
     <string name="donor_activated_evicted_snackbar">验证成功！已自动替换最久未使用的旧设备名额</string>
     <string name="donor_error_invalid_email">请输入有效的邮箱地址</string>
@@ -705,8 +709,11 @@
     <string name="donor_hidden_refresh_action">刷新状态</string>
     <string name="donor_hidden_logout_confirm_title">退出本机守护者认证？</string>
     <string name="donor_hidden_future_perks_note">感谢持续支持，后续还将陆续解锁更多守护者专属体验。</string>
+    <string name="donor_hidden_help_step1_toggle">需要验证协助？</string>
+    <string name="donor_hidden_help_step1_body">请先在上方输入已登记的邮箱地址获取验证码；如需协助，可复制下方联系邮箱。</string>
     <string name="donor_hidden_help_card_body">同步可能存在 1–5 分钟延迟，请稍后重试；也请检查垃圾箱（发件人 admin@wenku8.app）并确认邮箱地址无误。</string>
     <string name="donor_hidden_help_email_subject">[Wenku8] 测试邮箱验证协助</string>
+    <string name="donor_hidden_help_email_body_format">尝试验证的邮箱：%1$s\n应用版本：v%2$s (%3$d)\n发行渠道：%4$s\n设备型号：%5$s\n\n请在此补充说明遇到的问题：\n</string>
     <string name="donor_card_collapse_desc">收起卡片</string>
     <string name="donor_card_expand_desc">展开卡片</string>
 </resources>
