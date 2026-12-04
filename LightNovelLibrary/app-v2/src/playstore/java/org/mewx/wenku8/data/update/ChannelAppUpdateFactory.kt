@@ -2,11 +2,15 @@ package org.mewx.wenku8.data.update
 
 import android.content.Context
 import com.google.android.play.core.appupdate.AppUpdateManagerFactory
+import kotlinx.coroutines.CoroutineScope
+import okhttp3.Call
 import org.mewx.wenku8.data.local.preferences.UserPreferencesRepository
+import org.mewx.wenku8.data.remote.diagnostics.RelayRouteController
 import org.mewx.wenku8.data.repository.ServerNoticeAndUpdateRepository
 
 /**
  * Flavor-scoped factory (`playstore` channel) providing [PlayStoreAppUpdateCoordinator].
+ * Strictly ignores direct-download dependencies so Play builds remain 100% policy-compliant.
  */
 object ChannelAppUpdateFactory {
     fun create(
@@ -14,6 +18,12 @@ object ChannelAppUpdateFactory {
         @Suppress("UNUSED_PARAMETER")
         serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository,
         userPreferencesRepository: UserPreferencesRepository,
+        @Suppress("UNUSED_PARAMETER")
+        applicationScope: CoroutineScope,
+        @Suppress("UNUSED_PARAMETER")
+        directGetCallFactory: Call.Factory,
+        @Suppress("UNUSED_PARAMETER")
+        relayRouteController: RelayRouteController,
     ): AppUpdateCoordinator = PlayStoreAppUpdateCoordinator(
         appUpdateManager = AppUpdateManagerFactory.create(context.applicationContext),
         userPreferencesRepository = userPreferencesRepository,

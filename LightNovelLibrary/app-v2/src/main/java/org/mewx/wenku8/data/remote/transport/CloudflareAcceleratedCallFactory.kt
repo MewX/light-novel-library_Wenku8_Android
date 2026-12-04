@@ -131,6 +131,7 @@ class CloudflareAcceleratedCallFactory(
         const val DEFAULT_PINNED_CONNECT_TIMEOUT_MS: Long = 6_000L
         const val DEFAULT_MIRROR_FAILOVER_CONNECT_TIMEOUT_MS: Long = 5_000L
         const val DEFAULT_READ_TIMEOUT_MS: Long = 25_000L
+        const val DEFAULT_STREAMING_READ_TIMEOUT_MS: Long = 30_000L
         const val DEFAULT_WRITE_TIMEOUT_MS: Long = 15_000L
         const val DEFAULT_HARD_HOST_BYPASS_MS: Long = 30L * 60L * 1_000L
         const val DEFAULT_TRANSIENT_HOST_BYPASS_MS: Long = 10L * 60L * 1_000L
@@ -386,6 +387,53 @@ class CloudflareAcceleratedCallFactory(
             if (mirrorCall != null) return mirrorCall
         }
         return systemDnsClient.newCall(upgradedRequest)
+    }
+
+    /**
+     * Creates a streaming download [Call] with redirects disabled so callers (such as the
+     * standalone APK updater) can strictly enforce a trusted-host allowlist on every redirect hop
+     * BEFORE connecting, while still riding the active verified Cloudflare Anycast edge IP and
+     * automatically falling back to System DNS when [directSystemDnsOnly] is `false`.
+     */
+    fun newStreamingDownloadCall(
+        request: Request,
+        directSystemDnsOnly: Boolean = false,
+        readTimeoutMs: Long = DEFAULT_STREAMING_READ_TIMEOUT_MS,
+    ): Call {
+        val noRedirectSystemClient = systemDnsClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .readTimeout(readTimeoutMs.coerceAtLeast(5_000L), TimeUnit.MILLISECONDS)
+            .build()
+        if (directSystemDnsOnly) {
+            return noRedirectSystemClient.newCall(request)
+        }
+        val edgeRoute = edgeRouteProvider.currentActiveEdgeRouteOrNull()
+        if (edgeRoute == null) {
+            retireActivePinnedGenerationIfAny()
+            return noRedirectSystemClient.newCall(request)
+        }
+        val isIpv6Edge = edgeRoute.rawIpBytes.size == 16
+        if (isIpv6Edge && isIpv6EdgeCurrentlyBypassed()) {
+            return noRedirectSystemClient.newCall(request)
+        }
+        val initialHost = normalizeHost(request.url.host)
+        if (!shouldPinHost(initialHost)) {
+            return noRedirectSystemClient.newCall(request)
+        }
+        val pinnedGeneration = obtainPinnedGeneration(edgeRoute)
+        val noRedirectPinnedClient = pinnedGeneration.client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .readTimeout(readTimeoutMs.coerceAtLeast(5_000L), TimeUnit.MILLISECONDS)
+            .build()
+        return FallbackDelegatingCall(
+            factory = this,
+            originalRequest = request,
+            pinnedGeneration = pinnedGeneration,
+            systemDnsClient = noRedirectSystemClient,
+            pinnedClientOverride = noRedirectPinnedClient,
+        )
     }
 
     /**
@@ -672,6 +720,7 @@ class CloudflareAcceleratedCallFactory(
         private val originalRequest: Request,
         private val pinnedGeneration: PinnedGenerationEntry,
         private val systemDnsClient: OkHttpClient,
+        private val pinnedClientOverride: OkHttpClient? = null,
     ) : Call {
 
         private val executed = AtomicBoolean(false)
@@ -732,7 +781,7 @@ class CloudflareAcceleratedCallFactory(
         }
 
         private fun buildPinnedAttemptCall(tracker: LastHostTracker): Call {
-            return pinnedGeneration.client.newBuilder()
+            return (pinnedClientOverride ?: pinnedGeneration.client).newBuilder()
                 .eventListener(tracker)
                 .build()
                 .newCall(originalRequest)

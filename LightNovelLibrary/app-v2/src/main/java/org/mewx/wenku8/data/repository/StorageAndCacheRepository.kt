@@ -139,6 +139,8 @@ class StorageAndCacheRepository(
 ) {
     companion object {
         private const val DIAGNOSTICS_RETENTION_MS: Long = 24L * 60L * 60L * 1000L
+        private const val UPDATE_CACHE_RETENTION_MS: Long = 24L * 60L * 60L * 1000L
+        const val UPDATES_CACHE_DIR_NAME: String = "updates"
         const val CUSTOM_DIR_NAME: String = "custom"
         const val IMGS_DIR_NAME: String = "imgs"
         const val SAVES_DIR_NAME: String = "saves"
@@ -384,10 +386,12 @@ class StorageAndCacheRepository(
         // 1. Clean temporary cache directory
         val cacheRoot = cacheRootProvider()
         val diagnosticsDir = File(cacheRoot, "diagnostics")
+        val updatesDir = File(cacheRoot, UPDATES_CACHE_DIR_NAME)
         if (cacheRoot.isDirectory) {
             cleanCacheDirectoryRecursively(
                 dir = cacheRoot,
                 diagnosticsDir = diagnosticsDir,
+                updatesDir = updatesDir,
                 nowMs = nowMs,
                 onDeleted = { bytes ->
                     deletedCount++
@@ -540,12 +544,14 @@ class StorageAndCacheRepository(
         val nowMs = System.currentTimeMillis()
         val cacheRoot = cacheRootProvider()
         val diagnosticsDir = File(cacheRoot, "diagnostics")
+        val updatesDir = File(cacheRoot, UPDATES_CACHE_DIR_NAME)
         var tempCacheBytes = 0L
         var tempCacheFileCount = 0
         if (cacheRoot.isDirectory) {
             measureCacheDirectoryRecursively(
                 dir = cacheRoot,
                 diagnosticsDir = diagnosticsDir,
+                updatesDir = updatesDir,
                 nowMs = nowMs,
                 onFile = { bytes ->
                     tempCacheFileCount++
@@ -753,10 +759,12 @@ class StorageAndCacheRepository(
             }
             val cacheRoot = cacheRootProvider()
             val diagnosticsDir = File(cacheRoot, "diagnostics")
+            val updatesDir = File(cacheRoot, UPDATES_CACHE_DIR_NAME)
             if (cacheRoot.isDirectory) {
                 cleanCacheDirectoryRecursively(
                     dir = cacheRoot,
                     diagnosticsDir = diagnosticsDir,
+                    updatesDir = updatesDir,
                     nowMs = System.currentTimeMillis(),
                     onDeleted = { bytes ->
                         deletedFiles++
@@ -878,6 +886,7 @@ class StorageAndCacheRepository(
     private suspend fun cleanCacheDirectoryRecursively(
         dir: File,
         diagnosticsDir: File,
+        updatesDir: File,
         nowMs: Long,
         onDeleted: (Long) -> Unit,
     ) {
@@ -885,14 +894,16 @@ class StorageAndCacheRepository(
         for (child in children) {
             currentCoroutineContext().ensureActive()
             if (child.isDirectory) {
-                cleanCacheDirectoryRecursively(child, diagnosticsDir, nowMs, onDeleted)
-                if (child != diagnosticsDir && child.list()?.isEmpty() == true) {
+                cleanCacheDirectoryRecursively(child, diagnosticsDir, updatesDir, nowMs, onDeleted)
+                if (child != diagnosticsDir && child != updatesDir && child.list()?.isEmpty() == true) {
                     child.delete()
                 }
             } else if (child.isFile) {
                 val isFreshDiagnosticReport = child.parentFile == diagnosticsDir &&
                     (nowMs - child.lastModified()) < DIAGNOSTICS_RETENTION_MS
-                if (!isFreshDiagnosticReport) {
+                val isFreshUpdateArtifact = child.parentFile == updatesDir &&
+                    (nowMs - child.lastModified()) < UPDATE_CACHE_RETENTION_MS
+                if (!isFreshDiagnosticReport && !isFreshUpdateArtifact) {
                     val bytes = child.length().coerceAtLeast(0L)
                     if (child.delete()) {
                         onDeleted(bytes)
@@ -905,6 +916,7 @@ class StorageAndCacheRepository(
     private suspend fun measureCacheDirectoryRecursively(
         dir: File,
         diagnosticsDir: File,
+        updatesDir: File,
         nowMs: Long,
         onFile: (Long) -> Unit,
     ) {
@@ -912,11 +924,13 @@ class StorageAndCacheRepository(
         for (child in children) {
             currentCoroutineContext().ensureActive()
             if (child.isDirectory) {
-                measureCacheDirectoryRecursively(child, diagnosticsDir, nowMs, onFile)
+                measureCacheDirectoryRecursively(child, diagnosticsDir, updatesDir, nowMs, onFile)
             } else if (child.isFile) {
                 val isFreshDiagnosticReport = child.parentFile == diagnosticsDir &&
                     (nowMs - child.lastModified()) < DIAGNOSTICS_RETENTION_MS
-                if (!isFreshDiagnosticReport) {
+                val isFreshUpdateArtifact = child.parentFile == updatesDir &&
+                    (nowMs - child.lastModified()) < UPDATE_CACHE_RETENTION_MS
+                if (!isFreshDiagnosticReport && !isFreshUpdateArtifact) {
                     onFile(child.length().coerceAtLeast(0L))
                 }
             }

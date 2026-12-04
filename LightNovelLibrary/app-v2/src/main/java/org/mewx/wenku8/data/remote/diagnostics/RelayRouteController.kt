@@ -7,10 +7,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ConnectionPool
 import org.mewx.wenku8.BuildConfig
 import org.mewx.wenku8.data.remote.transport.ActiveCloudflareEdgeRoute
@@ -334,6 +336,38 @@ class RelayRouteController(
     }
 
     fun currentManifestRevisionOrNull(): String? = activeLease?.manifestRevision
+
+    /**
+     * Returns whether the user currently has `"自动优化连接"` enabled.
+     */
+    fun isAutoOptimizeEnabled(): Boolean = userAutoOptimizeEnabled
+
+    /**
+     * If `"自动优化连接"` is currently running initial edge-IP selection
+     * ([AutoRoutingModeState.ComparingConnections]), waits up to [maxWaitMs] for selection to
+     * settle so cold-start version checks and APK downloads can immediately ride the preferred
+     * Cloudflare edge IP instead of racing ahead on System DNS.
+     */
+    suspend fun awaitEdgeRouteSettleIfComparing(maxWaitMs: Long = 5_000L) {
+        if (!userAutoOptimizeEnabled || activeLease != null) return
+        if (uiState.value !is AutoRoutingModeState.ComparingConnections) return
+        if (maxWaitMs <= 0L) return
+        withTimeoutOrNull(maxWaitMs) {
+            uiState.first { state -> state !is AutoRoutingModeState.ComparingConnections }
+        }
+    }
+
+    /**
+     * Triggers bounded bootstrap edge recovery when `"自动优化连接"` is enabled and a direct
+     * Cloudflare request failed with no active edge lease yet. Returns `true` if a live edge
+     * route is available afterward.
+     */
+    suspend fun ensureRouteAfterDirectFailure(): Boolean {
+        if (!userAutoOptimizeEnabled) return false
+        if (currentActiveEdgeRouteOrNull() != null) return true
+        runBootstrapRecovery()
+        return currentActiveEdgeRouteOrNull() != null
+    }
 
     /**
      * Restores default system-DNS routing and clears recorded candidate overrides without consuming

@@ -2,15 +2,32 @@ package org.mewx.wenku8.data.update
 
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.IntentSenderRequest
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+
+/**
+ * Typed failure classification for standalone APK (`default` flavor) updates so the UI can
+ * surface actionable copy alongside a browser release-page fallback.
+ */
+enum class DirectUpdateFailureReason {
+    CHECK_FAILED,
+    DOWNLOAD_FAILED,
+    BINARY_UNAVAILABLE,
+    INSUFFICIENT_STORAGE,
+    SIGNATURE_MISMATCH,
+    INSTALL_LAUNCH_FAILED,
+}
 
 /**
  * Channel-agnostic UI state for Wenku8 `:app-v2` application updates.
  *
  * - On the `playstore` flavor, states are driven exclusively by Google Play In-App Updates
  *   (`AppUpdateType.FLEXIBLE`) with zero external APK links.
- * - On the `default` flavor, states are driven by `ServerNoticeAndUpdateRepository` (`/version`)
- *   and direct release-page links (`https://wenku8.mewx.org/`).
+ * - On the `default` flavor, states are driven by `ServerNoticeAndUpdateRepository` (`/update.json`
+ *   with `/version` fallback) plus in-app resumable APK downloads over Cloudflare acceleration and
+ *   browser release-page fallback (`https://wenku8.app/`).
  */
 sealed interface AppUpdateUiState {
     data object Idle : AppUpdateUiState
@@ -26,6 +43,11 @@ sealed interface AppUpdateUiState {
         val targetVersionCode: Int,
         val isPlayStoreManaged: Boolean,
         val downloadPageUrl: String? = null,
+        val versionName: String? = null,
+        val sizeBytes: Long? = null,
+        val releaseNotesSc: String? = null,
+        val releaseNotesTc: String? = null,
+        val supportsInAppDownload: Boolean = false,
     ) : AppUpdateUiState
 
     data class Downloading(
@@ -44,6 +66,8 @@ sealed interface AppUpdateUiState {
 
     data class Failed(
         val canOpenPlayStoreFallback: Boolean,
+        val fallbackDownloadPageUrl: String? = null,
+        val failureReason: DirectUpdateFailureReason = DirectUpdateFailureReason.CHECK_FAILED,
     ) : AppUpdateUiState
 }
 
@@ -62,6 +86,11 @@ sealed interface AppUpdateAutoPrompt {
         val currentVersionCode: Int,
         override val targetVersionCode: Int,
         val downloadPageUrl: String,
+        val versionName: String? = null,
+        val sizeBytes: Long? = null,
+        val releaseNotesSc: String? = null,
+        val releaseNotesTc: String? = null,
+        val supportsInAppDownload: Boolean = false,
     ) : AppUpdateAutoPrompt
 
     /**
@@ -75,6 +104,17 @@ sealed interface AppUpdateAutoPrompt {
         val minVersionName: String? = null,
         val isPlayStoreChannel: Boolean,
         val downloadPageUrl: String? = null,
+        val supportsInAppDownload: Boolean = false,
+    ) : AppUpdateAutoPrompt
+
+    /**
+     * Surfaced on Android 8.0+ (`default` flavor only) when the user taps install for a verified
+     * downloaded APK but `REQUEST_INSTALL_PACKAGES` is not yet granted or blocked by device policy.
+     */
+    data class InstallPermissionRequired(
+        val restrictedByDevicePolicy: Boolean = false,
+        val fallbackDownloadPageUrl: String? = null,
+        override val targetVersionCode: Int = 0,
     ) : AppUpdateAutoPrompt
 }
 
@@ -89,6 +129,13 @@ interface AppUpdateCoordinator {
     val isPlayStoreChannel: Boolean
 
     /**
+     * Optional one-shot string-resource notices (e.g. user returned from Settings without granting
+     * unknown-sources permission) surfaced via Snackbar without re-opening Settings in a loop.
+     */
+    val transientNoticeEvent: SharedFlow<Int>
+        get() = EMPTY_NOTICE_FLOW
+
+    /**
      * Checks for an app update.
      * - Silent checks (`isUserInitiated = false`) obey [AUTO_CHECK_INTERVAL_MS] throttling and
      *   never surface transient failures or up-to-date notices.
@@ -98,7 +145,8 @@ interface AppUpdateCoordinator {
 
     /**
      * Reconciles any in-progress or completed Flexible update when the host Activity resumes
-     * (e.g. Play background download completed while the app was backgrounded).
+     * (e.g. Play background download completed while the app was backgrounded, or user granted
+     * Android 8+ install permission and returned to the app).
      */
     suspend fun onHostResumed()
 
@@ -109,12 +157,33 @@ interface AppUpdateCoordinator {
     fun startFlexibleUpdate(launcher: ActivityResultLauncher<IntentSenderRequest>): Boolean
 
     /**
+     * Starts an in-app background APK download on the `default` flavor when a validated release
+     * manifest is available (or fetches the manifest on demand for HTTP 426 upgrades).
+     * Always returns `false` on the `playstore` flavor.
+     */
+    fun startDirectUpdateDownload(): Boolean = false
+
+    /**
+     * Cancels any active in-app APK download on the `default` flavor and restores the prior
+     * [AppUpdateUiState.UpdateAvailable] state.
+     */
+    fun cancelUpdateDownload() {}
+
+    /**
+     * Opens system Settings (`ACTION_MANAGE_UNKNOWN_APP_SOURCES`) on Android 8.0+ (`default`
+     * flavor) and persists a short-lived marker so returning to the app automatically launches the
+     * package installer even if Android recreates the process after permission toggle.
+     */
+    fun openInstallPermissionSettings(): Boolean = false
+
+    /**
      * Processes the Activity result returned from Play's Flexible In-App Update sheet.
      */
     suspend fun onUpdateFlowResult(resultCode: Int)
 
     /**
-     * Completes a downloaded Play Flexible update (installs and restarts the app).
+     * Completes a downloaded update (restarts & installs on Play; checks permission and launches
+     * system PackageInstaller on `default`).
      */
     fun completeUpdate()
 
@@ -140,7 +209,7 @@ interface AppUpdateCoordinator {
     fun onServerUpdateHint(minVersionCode: Int?) {}
 
     /**
-     * Releases any platform listeners attached to the underlying update manager.
+     * Releases any platform listeners or in-flight update jobs attached to the coordinator.
      */
     fun dispose()
 
@@ -148,5 +217,6 @@ interface AppUpdateCoordinator {
         const val AUTO_CHECK_INTERVAL_MS: Long = 24L * 60L * 60L * 1000L
         const val PLAY_STORE_MARKET_URI_PREFIX: String = "market://details?id="
         const val PLAY_STORE_WEB_URL_PREFIX: String = "https://play.google.com/store/apps/details?id="
+        private val EMPTY_NOTICE_FLOW: SharedFlow<Int> = MutableSharedFlow<Int>().asSharedFlow()
     }
 }

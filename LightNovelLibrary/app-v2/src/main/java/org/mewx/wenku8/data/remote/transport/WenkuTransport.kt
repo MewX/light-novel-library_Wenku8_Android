@@ -1,6 +1,16 @@
 package org.mewx.wenku8.data.remote.transport
 
 /**
+ * Typed result of a lightweight `HEAD` availability probe via [WenkuTransport.headResource].
+ */
+data class HeadResourceResult(
+    val statusCode: Int,
+    val contentLength: Long,
+    val finalUrl: String,
+    val contentType: String? = null,
+)
+
+/**
  * Typed result of a sealed `WK8-RNE-1` POST request against `/v2/api`.
  */
 sealed interface RelayPostResult {
@@ -63,6 +73,13 @@ interface WenkuTransport {
      * account avatars / cover images) without attaching session cookies to third-party or CDN hosts.
      */
     suspend fun getBytes(url: String): ByteArray? = null
+
+    /**
+     * Probes [url] with an HTTP `HEAD` request (riding any active Cloudflare preferred IP) to
+     * check artifact availability and declared `Content-Length` without downloading the body.
+     * Returns `null` on transport error or in lightweight test fakes.
+     */
+    suspend fun headResource(url: String): HeadResourceResult? = null
 
     /**
      * Clears any active `PHPSESSID` session cookie held by the transport so explicit logout never

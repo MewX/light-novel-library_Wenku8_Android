@@ -319,6 +319,9 @@ class AppContainer(context: Context) {
             context = appContext,
             serverNoticeAndUpdateRepository = serverNoticeAndUpdateRepository,
             userPreferencesRepository = userPreferencesRepository,
+            applicationScope = applicationScope,
+            directGetCallFactory = sharedDirectGetCallFactory,
+            relayRouteController = relayRouteController,
         )
     }
 

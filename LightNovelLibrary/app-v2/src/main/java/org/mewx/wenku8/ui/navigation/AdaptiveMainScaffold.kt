@@ -151,6 +151,7 @@ import org.mewx.wenku8.ui.discovery.PersistentSearchEntryPill
 import org.mewx.wenku8.ui.discovery.RankingsScreen
 import org.mewx.wenku8.ui.profile.AccountLoginBottomSheet
 import org.mewx.wenku8.ui.profile.DirectUpdateAvailableDialog
+import org.mewx.wenku8.ui.profile.InstallPermissionRequiredDialog
 import org.mewx.wenku8.ui.profile.ProfileAndStudioScreen
 import org.mewx.wenku8.ui.profile.ProfileSettingsSection
 import org.mewx.wenku8.ui.profile.ProfileSettingsSubscreen
@@ -1240,11 +1241,34 @@ fun AdaptiveMainScaffold(
         }
 
         val updateSnackbarHostState = remember { SnackbarHostState() }
-        val readyToInstallMessage = stringResource(R.string.update_ready_to_install)
-        val restartInstallLabel = stringResource(R.string.update_action_restart_install)
+        val isPlayStoreUpdateChannel = appUpdateCoordinator?.isPlayStoreChannel
+            ?: (org.mewx.wenku8.BuildConfig.DISTRIBUTION_CHANNEL == "playstore")
+        val readyToInstallMessage = stringResource(
+            if (isPlayStoreUpdateChannel) {
+                R.string.update_ready_to_install
+            } else {
+                R.string.update_ready_to_install_direct
+            },
+        )
+        val restartInstallLabel = stringResource(
+            if (isPlayStoreUpdateChannel) {
+                R.string.update_action_restart_install
+            } else {
+                R.string.update_action_install_now
+            },
+        )
         val updateBadgeContentDescription = stringResource(R.string.update_badge_content_desc)
         val canShowReadyUpdateSnackbar = appUpdateUiState is AppUpdateUiState.ReadyToInstall &&
             activeScene !is ScaffoldSceneState.Reader
+
+        LaunchedEffect(appUpdateCoordinator) {
+            appUpdateCoordinator?.transientNoticeEvent?.collect { messageRes ->
+                updateSnackbarHostState.showSnackbar(
+                    message = scaffoldContext.getString(messageRes),
+                    duration = SnackbarDuration.Short,
+                )
+            }
+        }
 
         LaunchedEffect(canShowReadyUpdateSnackbar, readyToInstallMessage, restartInstallLabel) {
             if (canShowReadyUpdateSnackbar) {
@@ -2012,18 +2036,63 @@ fun AdaptiveMainScaffold(
             pendingAutoUpdatePrompt is AppUpdateAutoPrompt.DirectDownloadDialog &&
             appUpdateCoordinator != null
         ) {
+            val localizedNotes = if (appLanguage == Wenku8API.AppLanguage.TC) {
+                pendingAutoUpdatePrompt.releaseNotesTc?.takeIf { it.isNotBlank() }
+                    ?: pendingAutoUpdatePrompt.releaseNotesSc
+            } else {
+                pendingAutoUpdatePrompt.releaseNotesSc?.takeIf { it.isNotBlank() }
+                    ?: pendingAutoUpdatePrompt.releaseNotesTc
+            }
             DirectUpdateAvailableDialog(
                 currentVersionCode = pendingAutoUpdatePrompt.currentVersionCode,
                 latestVersionCode = pendingAutoUpdatePrompt.targetVersionCode,
                 downloadPageUrl = pendingAutoUpdatePrompt.downloadPageUrl,
+                versionName = pendingAutoUpdatePrompt.versionName,
+                sizeBytes = pendingAutoUpdatePrompt.sizeBytes,
+                releaseNotes = localizedNotes,
+                supportsInAppDownload = pendingAutoUpdatePrompt.supportsInAppDownload,
                 onDismiss = {
                     scaffoldCoroutineScope.launch {
                         appUpdateCoordinator.dismissAutoPrompt(suppressForThisVersion = true)
                     }
                 },
+                onStartInAppDownload = {
+                    scaffoldCoroutineScope.launch {
+                        appUpdateCoordinator.dismissAutoPrompt(suppressForThisVersion = true)
+                    }
+                    appUpdateCoordinator.startDirectUpdateDownload()
+                },
                 onOpenDownloadUrl = { url ->
                     scaffoldCoroutineScope.launch {
                         appUpdateCoordinator.dismissAutoPrompt(suppressForThisVersion = true)
+                    }
+                    if (onOpenDirectUpdateUrl != null) {
+                        onOpenDirectUpdateUrl(url)
+                    } else {
+                        openSafeBrowserUrl(scaffoldContext, url)
+                    }
+                },
+            )
+        }
+
+        if (activeScene !is ScaffoldSceneState.Reader &&
+            pendingAutoUpdatePrompt is AppUpdateAutoPrompt.InstallPermissionRequired &&
+            appUpdateCoordinator != null
+        ) {
+            InstallPermissionRequiredDialog(
+                restrictedByDevicePolicy = pendingAutoUpdatePrompt.restrictedByDevicePolicy,
+                fallbackDownloadPageUrl = pendingAutoUpdatePrompt.fallbackDownloadPageUrl,
+                onDismiss = {
+                    scaffoldCoroutineScope.launch {
+                        appUpdateCoordinator.dismissAutoPrompt(suppressForThisVersion = false)
+                    }
+                },
+                onOpenInstallSettings = {
+                    appUpdateCoordinator.openInstallPermissionSettings()
+                },
+                onOpenFallbackUrl = { url ->
+                    scaffoldCoroutineScope.launch {
+                        appUpdateCoordinator.dismissAutoPrompt(suppressForThisVersion = false)
                     }
                     if (onOpenDirectUpdateUrl != null) {
                         onOpenDirectUpdateUrl(url)
@@ -2043,6 +2112,7 @@ fun AdaptiveMainScaffold(
                 targetVersionCode = pendingAutoUpdatePrompt.targetVersionCode,
                 isPlayStoreChannel = pendingAutoUpdatePrompt.isPlayStoreChannel,
                 downloadPageUrl = pendingAutoUpdatePrompt.downloadPageUrl,
+                supportsInAppDownload = pendingAutoUpdatePrompt.supportsInAppDownload,
                 onDismiss = {
                     scaffoldCoroutineScope.launch {
                         appUpdateCoordinator.dismissAutoPrompt(suppressForThisVersion = false)
@@ -2055,12 +2125,16 @@ fun AdaptiveMainScaffold(
                     if (pendingAutoUpdatePrompt.isPlayStoreChannel) {
                         openPlayStoreListing(scaffoldContext)
                     } else {
-                        val url = pendingAutoUpdatePrompt.downloadPageUrl.orEmpty()
-                        if (url.isNotBlank()) {
-                            if (onOpenDirectUpdateUrl != null) {
-                                onOpenDirectUpdateUrl(url)
-                            } else {
-                                openSafeBrowserUrl(scaffoldContext, url)
+                        val startedInApp = pendingAutoUpdatePrompt.supportsInAppDownload &&
+                            appUpdateCoordinator.startDirectUpdateDownload()
+                        if (!startedInApp) {
+                            val url = pendingAutoUpdatePrompt.downloadPageUrl.orEmpty()
+                            if (url.isNotBlank()) {
+                                if (onOpenDirectUpdateUrl != null) {
+                                    onOpenDirectUpdateUrl(url)
+                                } else {
+                                    openSafeBrowserUrl(scaffoldContext, url)
+                                }
                             }
                         }
                     }

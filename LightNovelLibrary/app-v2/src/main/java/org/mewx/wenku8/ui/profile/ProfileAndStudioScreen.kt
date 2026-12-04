@@ -561,6 +561,12 @@ fun ProfileAndStudioScreen(
                                 appUpdateCoordinator?.checkForUpdate(isUserInitiated = true)
                             }
                         },
+                        onStartDirectUpdateDownload = {
+                            appUpdateCoordinator?.startDirectUpdateDownload()
+                        },
+                        onCancelUpdateDownload = {
+                            appUpdateCoordinator?.cancelUpdateDownload()
+                        },
                         onCompleteAppUpdate = { appUpdateCoordinator?.completeUpdate() },
                     )
                 }
@@ -716,6 +722,8 @@ private fun CompactAppUpdateSegmentedRow(
     serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository?,
     isPlayStoreChannel: Boolean,
     onManualCheckForUpdate: () -> Unit,
+    onStartDirectUpdateDownload: () -> Unit,
+    onCancelUpdateDownload: () -> Unit,
     onCompleteAppUpdate: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -740,23 +748,47 @@ private fun CompactAppUpdateSegmentedRow(
                 R.string.update_up_to_date_format,
                 appUpdateUiState.currentVersionCode,
             )
-            is AppUpdateUiState.UpdateAvailable -> stringResource(
-                R.string.update_available_card_format,
-                appUpdateUiState.targetVersionCode,
-            )
+            is AppUpdateUiState.UpdateAvailable -> {
+                val verName = appUpdateUiState.versionName?.takeIf { it.isNotBlank() }
+                if (verName != null) {
+                    stringResource(
+                        R.string.update_available_card_version_format,
+                        verName,
+                        appUpdateUiState.targetVersionCode,
+                    )
+                } else {
+                    stringResource(
+                        R.string.update_available_card_format,
+                        appUpdateUiState.targetVersionCode,
+                    )
+                }
+            }
             is AppUpdateUiState.Downloading -> {
                 val fraction = appUpdateUiState.progressFraction
-                if (fraction != null) {
+                if (fraction != null && appUpdateUiState.totalBytes >= 100L * 1024L) {
+                    stringResource(
+                        R.string.update_downloading_percent_mb_format,
+                        (fraction * 100f).toInt(),
+                        formatUpdateSizeMb(appUpdateUiState.bytesDownloaded),
+                        formatUpdateSizeMb(appUpdateUiState.totalBytes),
+                    )
+                } else if (fraction != null) {
                     stringResource(R.string.update_downloading_percent_format, (fraction * 100f).toInt())
                 } else {
                     stringResource(R.string.update_downloading)
                 }
             }
-            AppUpdateUiState.ReadyToInstall -> stringResource(R.string.update_ready_to_install)
+            AppUpdateUiState.ReadyToInstall -> stringResource(
+                if (isPlayStoreChannel) {
+                    R.string.update_ready_to_install
+                } else {
+                    R.string.update_ready_to_install_direct
+                },
+            )
             is AppUpdateUiState.Failed -> if (appUpdateUiState.canOpenPlayStoreFallback) {
                 stringResource(R.string.update_play_check_failed)
             } else {
-                stringResource(R.string.update_check_failed)
+                stringResource(directFailureMessageRes(appUpdateUiState.failureReason))
             }
         }
 
@@ -764,14 +796,16 @@ private fun CompactAppUpdateSegmentedRow(
             when (appUpdateUiState) {
                 AppUpdateUiState.ReadyToInstall -> onCompleteAppUpdate()
                 is AppUpdateUiState.UpdateAvailable -> {
-                    if (appUpdateUiState.isPlayStoreManaged) {
-                        onManualCheckForUpdate()
-                    } else {
-                        val url = appUpdateUiState.downloadPageUrl.orEmpty()
-                        if (url.isNotBlank()) {
-                            openSafeBrowserUrl(context, url)
-                        } else {
-                            onManualCheckForUpdate()
+                    when {
+                        appUpdateUiState.isPlayStoreManaged -> onManualCheckForUpdate()
+                        appUpdateUiState.supportsInAppDownload -> onStartDirectUpdateDownload()
+                        else -> {
+                            val url = appUpdateUiState.downloadPageUrl.orEmpty()
+                            if (url.isNotBlank()) {
+                                openSafeBrowserUrl(context, url)
+                            } else {
+                                onManualCheckForUpdate()
+                            }
                         }
                     }
                 }
@@ -792,7 +826,13 @@ private fun CompactAppUpdateSegmentedRow(
                         modifier = Modifier.testTag(ProfileAccountTestTags.UPDATE_RESTART_INSTALL_BUTTON),
                     ) {
                         Text(
-                            text = stringResource(R.string.update_action_restart_install),
+                            text = stringResource(
+                                if (isPlayStoreChannel) {
+                                    R.string.update_action_restart_install
+                                } else {
+                                    R.string.update_action_install_now
+                                },
+                            ),
                             maxLines = 1,
                             softWrap = false,
                         )
@@ -806,7 +846,7 @@ private fun CompactAppUpdateSegmentedRow(
                     ) {
                         Text(
                             text = stringResource(
-                                if (appUpdateUiState.isPlayStoreManaged) {
+                                if (appUpdateUiState.isPlayStoreManaged || appUpdateUiState.supportsInAppDownload) {
                                     R.string.update_action_update_now
                                 } else {
                                     R.string.update_action_download
@@ -824,9 +864,13 @@ private fun CompactAppUpdateSegmentedRow(
         val isRowEnabled = appUpdateUiState !is AppUpdateUiState.Checking &&
             appUpdateUiState !is AppUpdateUiState.Downloading
 
+        val hasDirectFallbackUrl = appUpdateUiState is AppUpdateUiState.Failed &&
+            !appUpdateUiState.canOpenPlayStoreFallback &&
+            !appUpdateUiState.fallbackDownloadPageUrl.isNullOrBlank()
         val showBottomContent = (hasInlinePrimaryAction && stackActionBelow) ||
             appUpdateUiState is AppUpdateUiState.Downloading ||
-            (appUpdateUiState is AppUpdateUiState.Failed && appUpdateUiState.canOpenPlayStoreFallback)
+            (appUpdateUiState is AppUpdateUiState.Failed &&
+                (appUpdateUiState.canOpenPlayStoreFallback || hasDirectFallbackUrl))
 
         ProfileSegmentedSettingRow(
             index = index,
@@ -848,6 +892,20 @@ private fun CompactAppUpdateSegmentedRow(
                     }
                 }
                 hasInlinePrimaryAction && !stackActionBelow -> primaryActionButton
+                appUpdateUiState is AppUpdateUiState.Downloading && !isPlayStoreChannel -> {
+                    {
+                        TextButton(
+                            onClick = onCancelUpdateDownload,
+                            modifier = Modifier.testTag(ProfileAccountTestTags.UPDATE_CANCEL_DOWNLOAD_BUTTON),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.update_action_cancel_download),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
                 appUpdateUiState is AppUpdateUiState.Downloading -> {
                     { Spacer(modifier = Modifier.size(1.dp)) }
                 }
@@ -891,6 +949,19 @@ private fun CompactAppUpdateSegmentedRow(
                                     modifier = Modifier.testTag(ProfileAccountTestTags.UPDATE_PLAY_FALLBACK_BUTTON),
                                 ) {
                                     Text(text = stringResource(R.string.update_action_open_play_store))
+                                }
+                            }
+                        } else if (appUpdateUiState is AppUpdateUiState.Failed && hasDirectFallbackUrl) {
+                            val fallbackUrl = appUpdateUiState.fallbackDownloadPageUrl.orEmpty()
+                            Row(
+                                horizontalArrangement = Arrangement.End,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                TextButton(
+                                    onClick = { openSafeBrowserUrl(context, fallbackUrl) },
+                                    modifier = Modifier.testTag(ProfileAccountTestTags.UPDATE_DIRECT_FALLBACK_BUTTON),
+                                ) {
+                                    Text(text = stringResource(R.string.update_action_download))
                                 }
                             }
                         }
