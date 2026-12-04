@@ -43,6 +43,8 @@ object CrashReporter {
         const val THEME_MODE = "theme_mode"
         /** Whether anti-blocking auto-optimize relay routing is enabled. */
         const val AUTO_ROUTING = "auto_routing"
+        /** Active GMA Next-Gen SDK Cronet transport mode (`java_fallback` or `native_default`). */
+        const val AD_CRONET_MODE = "ad_cronet_mode"
     }
 
     internal interface Backend {

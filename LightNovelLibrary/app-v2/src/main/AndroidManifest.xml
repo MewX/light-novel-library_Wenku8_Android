@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -39,6 +40,19 @@
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"
             android:value="${ADMOB_APP_ID}" />
+
+        <!-- Official Chromium Cronet MetaDataHolder (CronetManifest):
+             Disables GMS/Mainline HTTPFlags so Cronet_ForceHttpEngineInFallback cannot silently
+             redirect JavaCronetProvider back into buggy OEM APEX libmainlinecronet (#248). -->
+        <service
+            android:name="android.net.http.MetaDataHolder"
+            android:enabled="false"
+            android:exported="false"
+            tools:ignore="MissingClass">
+            <meta-data
+                android:name="android.net.http.ReadHttpFlags"
+                android:value="false" />
+        </service>
 
         <activity
             android:name=".MainActivity"

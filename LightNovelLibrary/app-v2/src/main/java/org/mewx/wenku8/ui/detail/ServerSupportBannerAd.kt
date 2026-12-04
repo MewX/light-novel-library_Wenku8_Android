@@ -5,12 +5,12 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.ViewGroup
-import android.webkit.WebSettings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -60,6 +60,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.mewx.wenku8.BuildConfig
 import org.mewx.wenku8.R
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
+import org.mewx.wenku8.util.CrashReporter
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
@@ -305,7 +306,6 @@ val LocalAdConsentCanRequestAds = compositionLocalOf { false }
 
 object ServerSupportAdInitializer {
     private val initStarted = AtomicBoolean(false)
-    private val webViewWarmUpStarted = AtomicBoolean(false)
 
     @Volatile
     private var initCompleted = CompletableDeferred<Unit>()
@@ -316,35 +316,40 @@ object ServerSupportAdInitializer {
     internal val hasStartedInitialization: Boolean
         get() = initStarted.get()
 
+    /**
+     * Forces GMA Next-Gen SDK to use Chromium's pure-Java `JavaCronetProvider` (`HttpsURLConnection`
+     * / platform OkHttp TLS 1.3 + HTTP/2) instead of OEM APEX `libmainlinecronet` or GMS
+     * `libcronet`.
+     *
+     * Eliminates fatal native `libc.so` `SIGABRT` (`fdsan` UDP/QUIC socket double-close) and
+     * `libmainlinecronet` / `libcronet` `SIGTRAP` crashes prevalent on Android 14/15 HyperOS and
+     * VPN/TUN environments (#248), with zero user-visible latency impact because inline banners are
+     * preloaded in the background via [ServerSupportBannerPreloader].
+     */
+    internal fun shouldForceJavaCronetFallback(): Boolean = true
+
+    internal fun buildInitializationConfig(
+        isDebugBuild: Boolean = BuildConfig.DEBUG,
+        forceJavaCronetFallback: Boolean = shouldForceJavaCronetFallback(),
+    ): InitializationConfig {
+        val builder = InitializationConfig.Builder(
+            ServerSupportAdConstants.activeAdMobAppId(isDebugBuild = isDebugBuild),
+        )
+            .disableMediationAdapterInitialization()
+        if (forceJavaCronetFallback) {
+            val extras = Bundle().apply {
+                putBoolean(InitializationConfig.FORCE_CRONET_FALLBACK_KEY, true)
+            }
+            builder.setExtras(extras)
+        }
+        return builder.build()
+    }
+
     fun warmUpInBackground(context: Context, scope: CoroutineScope) {
         val appContext = context.applicationContext
         scope.launch(Dispatchers.IO) {
             if (isGooglePlayServicesReady(appContext)) {
-                warmUpWebViewWhenIdle(appContext, scope)
                 ensureInitialized(appContext)
-            }
-        }
-    }
-
-    /**
-     * Primes the system Chromium/WebView provider once the UI thread goes idle after startup so
-     * the very first banner inflation avoids a cold WebView engine spin-up stall.
-     */
-    private fun warmUpWebViewWhenIdle(appContext: Context, scope: CoroutineScope) {
-        if (!webViewWarmUpStarted.compareAndSet(false, true)) return
-        runOnMainThread {
-            runCatching {
-                Looper.myQueue().addIdleHandler {
-                    scope.launch(Dispatchers.IO) {
-                        val startedAt = SystemClock.elapsedRealtime()
-                        runCatching { WebSettings.getDefaultUserAgent(appContext) }
-                        val elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L)
-                        runCatching {
-                            Log.d(AD_LOG_TAG, "Idle WebView warmup finished in ${elapsedMs}ms")
-                        }
-                    }
-                    false
-                }
             }
         }
     }
@@ -365,24 +370,29 @@ object ServerSupportAdInitializer {
                         completion.complete(Unit)
                     }
                 } else {
+                    val forceJavaFallback = shouldForceJavaCronetFallback()
+                    val cronetModeLabel = if (forceJavaFallback) "java_fallback" else "native_default"
+                    CrashReporter.setKey(CrashReporter.Keys.AD_CRONET_MODE, cronetModeLabel)
+                    CrashReporter.log("MobileAds#init_start(cronet=$cronetModeLabel)")
                     runCatching {
-                        val initConfig = InitializationConfig.Builder(
-                            ServerSupportAdConstants.activeAdMobAppId(),
+                        val initConfig = buildInitializationConfig(
+                            isDebugBuild = BuildConfig.DEBUG,
+                            forceJavaCronetFallback = forceJavaFallback,
                         )
-                            .disableMediationAdapterInitialization()
-                            .build()
                         MobileAds.initialize(appContext, initConfig) {
                             val elapsedMs = (SystemClock.elapsedRealtime() - initStartedAt)
                                 .coerceAtLeast(0L)
+                            CrashReporter.log("MobileAds#init_done(elapsedMs=$elapsedMs)")
                             runCatching {
                                 Log.d(
                                     AD_LOG_TAG,
-                                    "Next-Gen MobileAds.initialize completed in ${elapsedMs}ms",
+                                    "Next-Gen MobileAds.initialize ($cronetModeLabel) completed in ${elapsedMs}ms",
                                 )
                             }
                             completion.complete(Unit)
                         }
                     }.onFailure { t ->
+                        CrashReporter.recordException("ServerSupportAdInitializer.initialize", t)
                         runCatching { Log.w(AD_LOG_TAG, "Next-Gen MobileAds.initialize failed", t) }
                         completion.complete(Unit)
                     }
@@ -396,7 +406,6 @@ object ServerSupportAdInitializer {
 
     internal fun resetForTests() {
         initStarted.set(false)
-        webViewWarmUpStarted.set(false)
         testInitAction = null
         initCompleted = CompletableDeferred()
     }
