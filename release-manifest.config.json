@@ -5,15 +5,23 @@
     "https://wenku8.mewx.org"
   ],
   "current": {
-    "versionCode": 111,
-    "versionName": "2.2.1",
-    "fileName": "app-default-release.v2.2.1.111.apk",
-    "sourceGithubUrl": "https://github.com/MewX/light-novel-library_Wenku8_Android/releases/download/v2.2.1/app-default-release.v2.2.1.111.apk",
-    "sha256": "7d21b1beaf3f644012a026bc8fd98a84f55c79d61c14065ab6eb1328167299f1",
-    "sizeBytes": 12540683,
-    "releaseNotesSc": "主要是增加了捐赠者去广告的功能。 #208",
+    "versionCode": 112,
+    "versionName": "2.2.2",
+    "fileName": "app-default-release.v2.2.2.112.apk",
+    "sourceGithubUrl": "https://github.com/MewX/light-novel-library_Wenku8_Android/releases/download/v2.2.2/app-default-release.v2.2.2.112.apk",
+    "sha256": "8659e68712fbc3bdfac326781e0847901cb5dca1b66219b0aa6feb4f7b3725f2",
+    "sizeBytes": 12567147,
+    "releaseNotesSc": "更新内容：\n- 修复小米 HyperOS（Android 14/15）等设备的随机闪退问题\n- 修复 Android 7–9 保存插图异常（改用零权限系统文件保存器），并加固 Android 10+ 存图稳定性\n- 优化书籍详情与阅读器目录：高亮正在阅读的分卷与章节、弱化缓存标签、新增一键「定位进度」\n- 适配平板与大屏排版上限（字号最高 72sp），新增排版微调按钮与窄屏安全边距保护\n- 提升阅读统计准确性：防止快速翻页或息屏挂机刷高数据、自动清洗历史异常值、热力图改按时长统计，并新增「清空阅读统计」\n- 修复邮件反馈换行显示异常，优化守护者验证指引与部分界面文案",
     "releaseNotesTc": "",
     "releasePageUrl": "https://wenku8.app/"
   },
-  "retainedReleases": []
+  "retainedReleases": [
+    {
+      "versionCode": 111,
+      "fileName": "app-default-release.v2.2.1.111.apk",
+      "sourceGithubUrl": "https://github.com/MewX/light-novel-library_Wenku8_Android/releases/download/v2.2.1/app-default-release.v2.2.1.111.apk",
+      "sha256": "7d21b1beaf3f644012a026bc8fd98a84f55c79d61c14065ab6eb1328167299f1",
+      "sizeBytes": 12540683
+    }
+  ]
 }
