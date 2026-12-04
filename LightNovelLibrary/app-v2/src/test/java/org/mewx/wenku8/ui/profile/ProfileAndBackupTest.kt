@@ -1364,12 +1364,35 @@ class ProfileAndBackupTest {
             "Expected mailto:$FEEDBACK_EMAIL_ADDRESS URI, got: $emailUri",
             emailUri.startsWith("mailto:$FEEDBACK_EMAIL_ADDRESS?"),
         )
+        assertTrue(
+            "Expected RFC 6068 CRLF (%0D%0A) line breaks in mailto URI, got: $emailUri",
+            emailUri.contains("%0D%0A"),
+        )
+        assertFalse(
+            "mailto URI must not contain bare LF (%0A) without preceding %0D: $emailUri",
+            emailUri.replace("%0D%0A", "").contains("%0A", ignoreCase = true),
+        )
         val subject = emailIntent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
         val body = emailIntent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
         assertTrue("Subject must mention version name", subject.contains(BuildConfig.VERSION_NAME))
         assertTrue("Subject must mention version code", subject.contains(BuildConfig.VERSION_CODE.toString()))
         assertTrue("Body must mention version name", body.contains(BuildConfig.VERSION_NAME))
         assertTrue("Body must mention version code", body.contains(BuildConfig.VERSION_CODE.toString()))
+        assertTrue("Body should separate metadata from user message", body.contains("\n---\n"))
+        assertFalse("EXTRA_TEXT should use canonical LF without stray CR", body.contains('\r'))
+
+        // 2b. buildFeedbackEmailIntent normalizes mixed CRLF/CR/LF and strips subject newlines
+        val mixedIntent = buildFeedbackEmailIntent(
+            address = " $FEEDBACK_EMAIL_ADDRESS ",
+            subject = "Line1\r\nLine2\nLine3",
+            body = "A\r\nB\rC\nD",
+        )
+        val mixedUri = mixedIntent.dataString.orEmpty()
+        assertTrue(mixedUri.startsWith("mailto:$FEEDBACK_EMAIL_ADDRESS?"))
+        assertEquals("Line1 Line2 Line3", mixedIntent.getStringExtra(Intent.EXTRA_SUBJECT))
+        assertEquals("A\nB\nC\nD", mixedIntent.getStringExtra(Intent.EXTRA_TEXT))
+        assertTrue(mixedUri.contains("body=A%0D%0AB%0D%0AC%0D%0AD"))
+        assertFalse(mixedUri.contains("%0D%0D%0A", ignoreCase = true))
 
         // 3. Fallback copies email address to clipboard if no email app is installed
         val noMailContext = object : ContextWrapper(app) {
@@ -1386,9 +1409,12 @@ class ProfileAndBackupTest {
         val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         assertEquals(FEEDBACK_EMAIL_ADDRESS, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
 
-        // 4. Device model formatting avoids duplicating manufacturer prefix
+        // 4. Device model formatting avoids duplicating manufacturer prefix and falls back to device codename
         assertEquals("Google Pixel 8", formatDeviceModel("Google", "Pixel 8"))
         assertEquals("Pixel 8", formatDeviceModel("Pixel", "Pixel 8"))
+        assertEquals("Xiaomi (dada)", formatDeviceModel("Xiaomi", "Xiaomi", "dada"))
+        assertEquals("Xiaomi (dada)", formatDeviceModel("Xiaomi", "", "dada"))
+        assertEquals("Xiaomi", formatDeviceModel("Xiaomi", "Xiaomi", "unknown"))
         assertEquals("Unknown", formatDeviceModel("", ""))
     }
 

@@ -1626,15 +1626,33 @@ internal const val GITHUB_ISSUES_URL =
 internal const val PRIVACY_POLICY_URL = "https://wenku8.app/privacy/"
 internal const val FEEDBACK_EMAIL_ADDRESS = "wenku8@mewx.org"
 
+internal fun formatDeviceModel(): String = formatDeviceModel(
+    manufacturer = Build.MANUFACTURER.orEmpty(),
+    model = Build.MODEL.orEmpty(),
+    device = Build.DEVICE.orEmpty(),
+)
+
 internal fun formatDeviceModel(
-    manufacturer: String = Build.MANUFACTURER.orEmpty(),
-    model: String = Build.MODEL.orEmpty(),
+    manufacturer: String,
+    model: String,
+    device: String = "",
 ): String {
     val cleanManufacturer = manufacturer.trim()
     val cleanModel = model.trim()
+    val cleanDevice = device.trim().takeUnless {
+        it.isEmpty() ||
+            it.equals("unknown", ignoreCase = true) ||
+            it.equals("generic", ignoreCase = true)
+    }
     return when {
-        cleanManufacturer.isEmpty() -> cleanModel.ifEmpty { "Unknown" }
-        cleanModel.isEmpty() -> cleanManufacturer
+        cleanManufacturer.isEmpty() -> cleanModel.ifEmpty { cleanDevice ?: "Unknown" }
+        cleanModel.isEmpty() || cleanModel.equals(cleanManufacturer, ignoreCase = true) -> {
+            if (cleanDevice != null && !cleanDevice.equals(cleanManufacturer, ignoreCase = true)) {
+                "$cleanManufacturer ($cleanDevice)"
+            } else {
+                cleanManufacturer
+            }
+        }
         cleanModel.startsWith(cleanManufacturer, ignoreCase = true) -> cleanModel
         else -> "$cleanManufacturer $cleanModel"
     }
@@ -1645,12 +1663,24 @@ internal fun buildFeedbackEmailIntent(
     subject: String,
     body: String,
 ): Intent {
+    val cleanAddress = address.trim()
+    val sanitizedSubject = subject
+        .replace("\r\n", " ")
+        .replace('\r', ' ')
+        .replace('\n', ' ')
+        .trim()
+    val normalizedBodyLf = body
+        .replace("\r\n", "\n")
+        .replace('\r', '\n')
+    // RFC 6068 §2 requires CRLF (%0D%0A) line breaks in mailto: body query parameters;
+    // bare LF (%0A) is collapsed into spaces by several Android mail clients (e.g. Xiaomi/QQ Mail).
+    val mailtoBodyCrlf = normalizedBodyLf.replace("\n", "\r\n")
     val mailtoUri = Uri.parse(
-        "mailto:$address?subject=${Uri.encode(subject)}&body=${Uri.encode(body)}",
+        "mailto:$cleanAddress?subject=${Uri.encode(sanitizedSubject)}&body=${Uri.encode(mailtoBodyCrlf)}",
     )
     return Intent(Intent.ACTION_SENDTO, mailtoUri).apply {
-        putExtra(Intent.EXTRA_SUBJECT, subject)
-        putExtra(Intent.EXTRA_TEXT, body)
+        putExtra(Intent.EXTRA_SUBJECT, sanitizedSubject)
+        putExtra(Intent.EXTRA_TEXT, normalizedBodyLf)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 }
