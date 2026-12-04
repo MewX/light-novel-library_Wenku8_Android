@@ -1,0 +1,235 @@
+# ==============================================================================================
+# Automated GitHub Release -> `gh-pages` Update Manifest PR Generator
+# ==============================================================================================
+# Purpose:
+#   Whenever a non-draft, non-prerelease GitHub Release is published (or updated with a standalone
+#   APK), this workflow automatically:
+#     1. Detects the standalone APK using EITHER supported naming convention:
+#          - `app-v2-default-release.v<versionName>.<versionCode>.apk`
+#          - `app-default-release.v<versionName>.<versionCode>.apk`
+#     2. Downloads the APK anonymously over public HTTPS (proving Cloudflare Workers Builds can
+#        fetch it), enforces the 25 MiB Cloudflare Static Assets ceiling, and verifies the binary
+#        with `apksigner verify` + `aapt2 dump badging` (signed, `org.mewx.wenku8`, exact
+#        `versionCode`/`versionName` parity).
+#     3. Atomically updates `release-manifest.config.json` and `public/version` on a branch off
+#        `gh-pages` (preserving up to 2 previous releases in `retainedReleases` and guarding
+#        against accidental downgrades when old releases are edited).
+#     4. Runs the exact Cloudflare production build (`npm ci && npm run build`) inside `gh-pages`
+#        to verify Vite bundling, SHA-256 verification of `current` + `retainedReleases`, and
+#        `dist/update.json` emission.
+#     5. Opens (or updates) a Pull Request into `gh-pages` for one-click review & merge.
+#
+# One-Time GitHub Repository Setting Required:
+#   Settings -> Actions -> General -> Workflow permissions:
+#   Enable "Allow GitHub Actions to create and approve pull requests".
+# ==============================================================================================
+
+name: Sync Release to gh-pages PR
+
+on:
+  release:
+    types: [published, released, edited]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub Release tag (e.g. v2.2.3). Leave blank for latest release."
+        required: false
+        default: ""
+        type: string
+      allow_prerelease:
+        description: "Allow syncing a pre-release"
+        required: false
+        default: false
+        type: boolean
+      allow_rollback:
+        description: "Allow downgrading gh-pages to a lower versionCode"
+        required: false
+        default: false
+        type: boolean
+      notes_sc:
+        description: "Optional override for releaseNotesSc"
+        required: false
+        default: ""
+        type: string
+      notes_tc:
+        description: "Optional override for releaseNotesTc"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-gh-pages-release-pr
+  cancel-in-progress: false
+
+jobs:
+  prepare-gh-pages-pr:
+    name: Verify Release APK & Open gh-pages PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout workflow scripts
+        uses: actions/checkout@v6
+        with:
+          path: repo-main
+          fetch-depth: 1
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run release-sync script offline self-tests
+        run: node repo-main/.github/scripts/sync_gh_pages_release.mjs --self-test
+
+      - name: Checkout gh-pages branch
+        uses: actions/checkout@v6
+        with:
+          ref: gh-pages
+          path: gh-pages-repo
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Verify release APK & update gh-pages manifest
+        id: sync
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          RELEASE_ID: ${{ github.event.release.id }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_ALLOW_PRERELEASE: ${{ inputs.allow_prerelease }}
+          INPUT_ALLOW_ROLLBACK: ${{ inputs.allow_rollback }}
+          INPUT_NOTES_SC: ${{ inputs.notes_sc }}
+          INPUT_NOTES_TC: ${{ inputs.notes_tc }}
+        run: |
+          set -euo pipefail
+          node repo-main/.github/scripts/sync_gh_pages_release.mjs \
+            --gh-pages-dir gh-pages-repo \
+            --output-json "${RUNNER_TEMP}/release_sync_result.json" \
+            --github-output "$GITHUB_OUTPUT" \
+            --pr-body-file "${RUNNER_TEMP}/release_pr_body.md"
+
+      - name: Record skip summary when release does not require a gh-pages PR
+        if: ${{ steps.sync.outputs.status != 'ready' }}
+        env:
+          SKIP_REASON: ${{ steps.sync.outputs.reason }}
+        run: |
+          {
+            echo "## gh-pages Release PR Skipped"
+            echo ""
+            echo "$SKIP_REASON"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run full Cloudflare production build verification (npm ci && npm run build)
+        if: ${{ steps.sync.outputs.status == 'ready' }}
+        working-directory: gh-pages-repo
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build
+          test -s dist/update.json
+          test -s dist/version
+          test -s "dist/releases/${FILE_NAME}"
+        env:
+          FILE_NAME: ${{ steps.sync.outputs.file_name }}
+
+      - name: Append emitted dist/update.json preview to PR body
+        if: ${{ steps.sync.outputs.status == 'ready' }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### 构建验证预览（\`dist/update.json\`）"
+            echo ""
+            echo "✅ 已在 GitHub Actions 中通过完整 \`npm ci && npm run build\`（包含 \`vite build\` + \`fetch-release-apk.mjs\` 全部 SHA-256 与体积校验）。"
+            echo ""
+            echo "<details>"
+            echo "<summary>点击展开生成的 <code>dist/update.json</code></summary>"
+            echo ""
+            echo '```json'
+            cat gh-pages-repo/dist/update.json
+            echo '```'
+            echo "</details>"
+            echo ""
+          } >> "${RUNNER_TEMP}/release_pr_body.md"
+
+      - name: Safety check & create or update Pull Request into gh-pages
+        if: ${{ steps.sync.outputs.status == 'ready' }}
+        working-directory: gh-pages-repo
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          BRANCH_NAME: ${{ steps.sync.outputs.branch_name }}
+          PR_TITLE: ${{ steps.sync.outputs.pr_title }}
+          PR_BODY_FILE: ${{ runner.temp }}/release_pr_body.md
+        run: |
+          set -euo pipefail
+
+          # Confirm zero untracked or unexpected files (never commit APKs, dist/, or .apk-cache/).
+          CHANGED_FILES=$(git status --porcelain)
+          if [ -z "$CHANGED_FILES" ]; then
+            echo "[sync-gh-pages] gh-pages is already identical to this release; no PR needed."
+            {
+              echo "## gh-pages Already Up to Date"
+              echo ""
+              echo "No changes detected in \`release-manifest.config.json\` or \`public/version\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          echo "Modified files in gh-pages-repo:"
+          echo "$CHANGED_FILES"
+
+          UNEXPECTED=$(git status --porcelain | awk '{print $2}' | grep -Ev '^(release-manifest\.config\.json|public/version)$' || true)
+          if [ -n "$UNEXPECTED" ]; then
+            echo "::error::Unexpected files modified in gh-pages-repo: $UNEXPECTED"
+            exit 1
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B "$BRANCH_NAME"
+          git add release-manifest.config.json public/version
+          git commit -m "$PR_TITLE"
+          git push --force origin "HEAD:refs/heads/$BRANCH_NAME"
+
+          EXISTING_PR_NUMBER=$(gh pr list \
+            --repo "$GITHUB_REPOSITORY" \
+            --base gh-pages \
+            --head "$BRANCH_NAME" \
+            --state open \
+            --json number \
+            --jq '.[0].number // empty')
+
+          if [ -n "$EXISTING_PR_NUMBER" ]; then
+            gh pr edit "$EXISTING_PR_NUMBER" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$PR_TITLE" \
+              --body-file "$PR_BODY_FILE"
+            PR_URL=$(gh pr view "$EXISTING_PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json url --jq '.url')
+            ACTION_LABEL="Updated existing PR #${EXISTING_PR_NUMBER}"
+          else
+            PR_URL=$(gh pr create \
+              --repo "$GITHUB_REPOSITORY" \
+              --base gh-pages \
+              --head "$BRANCH_NAME" \
+              --title "$PR_TITLE" \
+              --body-file "$PR_BODY_FILE")
+            ACTION_LABEL="Created Pull Request"
+          fi
+
+          echo "[sync-gh-pages] ${ACTION_LABEL}: ${PR_URL}"
+          {
+            echo "## ${ACTION_LABEL}"
+            echo ""
+            echo "- PR: ${PR_URL}"
+            echo "- Target branch: \`gh-pages\`"
+            echo "- Head branch: \`${BRANCH_NAME}\`"
+            echo ""
+            cat "$PR_BODY_FILE"
+          } >> "$GITHUB_STEP_SUMMARY"
