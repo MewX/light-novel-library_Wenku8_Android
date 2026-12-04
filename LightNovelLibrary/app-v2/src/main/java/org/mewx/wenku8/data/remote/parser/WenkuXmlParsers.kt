@@ -4,6 +4,7 @@ import org.mewx.wenku8.data.repository.ParsedChapterToc
 import org.mewx.wenku8.data.repository.ParsedVolumeToc
 import org.mewx.wenku8.util.CrashReporter
 import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserException
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.StringReader
 
@@ -861,10 +862,48 @@ object WenkuXmlParsers {
             } else {
                 null
             }
+        } catch (e: XmlPullParserException) {
+            // Some review threads contain malformed markup (e.g. a missing </content>). Salvage
+            // the replies that can still be recognised instead of failing the whole page.
+            parseReviewReplyPageLeniently(rawXml)
         } catch (e: Exception) {
             CrashReporter.recordException("WenkuXmlParsers.parseReviewReplyPage", e)
             null
         }
+    }
+
+    private val reviewReplyItemRegex =
+        Regex("""<item\b([^>]*)>(.*?)(?=</item>|<item\b|$)""", RegexOption.DOT_MATCHES_ALL)
+    private val reviewReplyTimestampRegex = Regex("""timestamp\s*=\s*["']([^"']*)["']""")
+    private val reviewReplyUserRegex = Regex(
+        """<user\b([^>]*)>(.*?)(?=</user>|<content\b|</item>|$)""",
+        RegexOption.DOT_MATCHES_ALL,
+    )
+    private val reviewReplyUidRegex = Regex("""uid\s*=\s*["'](\d*)["']""")
+    private val reviewReplyContentRegex = Regex(
+        """<content\b[^>]*>(.*?)(?=</content>|</user>|</item>|<item\b|$)""",
+        RegexOption.DOT_MATCHES_ALL,
+    )
+    private val reviewReplyPageNumRegex = Regex("""<page\b[^>]*?num\s*=\s*["'](\d+)["']""")
+
+    private fun parseReviewReplyPageLeniently(rawXml: String): ParsedReviewReplyPage? {
+        val items = reviewReplyItemRegex.findAll(rawXml).map { match ->
+            val body = match.groupValues[2]
+            val userMatch = reviewReplyUserRegex.find(body)
+            ParsedReviewReplyItem(
+                uid = userMatch?.let { reviewReplyUidRegex.find(it.groupValues[1]) }
+                    ?.groupValues?.get(1).toSafeInt(),
+                userName = userMatch?.groupValues?.get(2)?.trim().orEmpty(),
+                replyTimeFormatted = formatCompactWenkuTimestamp(
+                    reviewReplyTimestampRegex.find(match.groupValues[1])?.groupValues?.get(1),
+                ),
+                content = reviewReplyContentRegex.find(body)?.groupValues?.get(1)?.trim().orEmpty(),
+            )
+        }.toList()
+        if (items.isEmpty()) return null
+        val totalPages = reviewReplyPageNumRegex.find(rawXml)?.groupValues?.get(1).toSafeInt()
+            .coerceAtLeast(1)
+        return ParsedReviewReplyPage(totalPages = totalPages, items = items)
     }
 
     /**

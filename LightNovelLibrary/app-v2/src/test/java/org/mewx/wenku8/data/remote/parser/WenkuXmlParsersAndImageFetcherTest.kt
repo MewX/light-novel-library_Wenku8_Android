@@ -46,6 +46,36 @@ class WenkuXmlParsersAndImageFetcherTest {
     val tempFolder = TemporaryFolder()
 
     @Test
+    fun parseReviewReplyPage_malformedReply_keepsRecoverableReplies() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <page num="3"/>
+              <item timestamp="20240518143022">
+                <user uid="12345">奇诺旅人</user>
+                <content>正常回复</content>
+              </item>
+              <item timestamp="20240518150109">
+                <user uid="67890">艾尔梅斯</user>
+                <content>缺少结束标签</user>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        assertEquals(3, page!!.totalPages)
+        assertEquals(2, page.items.size)
+        assertEquals(12345, page.items[0].uid)
+        assertEquals("正常回复", page.items[0].content)
+        assertEquals(67890, page.items[1].uid)
+        assertEquals("艾尔梅斯", page.items[1].userName)
+        assertEquals("缺少结束标签", page.items[1].content)
+        assertEquals("2024-05-18 15:01", page.items[1].replyTimeFormatted)
+    }
+
+    @Test
     fun parseNovelFullMetaAndRejectNonMetadataXml() {
         val validXml = """
             <?xml version="1.0" encoding="utf-8"?>
