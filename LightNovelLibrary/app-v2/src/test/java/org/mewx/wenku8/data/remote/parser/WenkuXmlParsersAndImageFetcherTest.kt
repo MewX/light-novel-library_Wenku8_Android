@@ -76,6 +76,34 @@ class WenkuXmlParsersAndImageFetcherTest {
     }
 
     @Test
+    fun parseReviewReplyPage_malformedReply_decodesTextAndIgnoresCdataMarkup() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <page num="2"/>
+              <item timestamp="20240518143022">
+                <user uid="1"><![CDATA[Tom & <Jerry>]]></user>
+                <content>A &amp; B &lt;c&gt; &#65;&#x42; <![CDATA[x &amp; <item> y]]></content>
+              </item>
+              <item timestamp="20240518150109">
+                <user uid="2">Bob</user>
+                <content>broken</user>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        assertEquals(2, page!!.totalPages)
+        assertEquals(2, page.items.size)
+        assertEquals("Tom & <Jerry>", page.items[0].userName)
+        assertEquals("A & B <c> AB x &amp; <item> y", page.items[0].content)
+        assertEquals("Bob", page.items[1].userName)
+        assertEquals("broken", page.items[1].content)
+    }
+
+    @Test
     fun parseNovelFullMetaAndRejectNonMetadataXml() {
         val validXml = """
             <?xml version="1.0" encoding="utf-8"?>

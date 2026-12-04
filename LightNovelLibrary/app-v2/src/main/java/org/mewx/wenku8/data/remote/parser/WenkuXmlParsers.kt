@@ -886,22 +886,71 @@ object WenkuXmlParsers {
     )
     private val reviewReplyPageNumRegex = Regex("""<page\b[^>]*?num\s*=\s*["'](\d+)["']""")
 
+    private val cdataRegex = Regex("""<!\[CDATA\[.*?]]>""", RegexOption.DOT_MATCHES_ALL)
+    private val xmlCharRefRegex = Regex("""&(?:#x([0-9A-Fa-f]+)|#(\d+)|(amp|lt|gt|quot|apos));""")
+
+    /** Decodes entities and unwraps CDATA so the result matches `XmlPullParser.nextText()`. */
+    private fun decodeXmlText(raw: String): String {
+        val out = StringBuilder()
+        var last = 0
+        fun appendEscaped(text: String) {
+            out.append(
+                xmlCharRefRegex.replace(text) { m ->
+                    val hex = m.groups[1]?.value
+                    val dec = m.groups[2]?.value
+                    when {
+                        hex != null || dec != null -> {
+                            val cp = if (hex != null) hex.toIntOrNull(16) else dec?.toIntOrNull()
+                            if (cp != null && cp in 1..0x10FFFF) {
+                                String(Character.toChars(cp))
+                            } else {
+                                m.value
+                            }
+                        }
+                        m.groupValues[3] == "amp" -> "&"
+                        m.groupValues[3] == "lt" -> "<"
+                        m.groupValues[3] == "gt" -> ">"
+                        m.groupValues[3] == "quot" -> "\""
+                        else -> "'"
+                    }
+                },
+            )
+        }
+        for (m in cdataRegex.findAll(raw)) {
+            appendEscaped(raw.substring(last, m.range.first))
+            out.append(m.value, "<![CDATA[".length, m.value.length - "]]>".length)
+            last = m.range.last + 1
+        }
+        appendEscaped(raw.substring(last))
+        return out.toString()
+    }
+
     private fun parseReviewReplyPageLeniently(rawXml: String): ParsedReviewReplyPage? {
-        val items = reviewReplyItemRegex.findAll(rawXml).map { match ->
-            val body = match.groupValues[2]
+        // Blank out CDATA bodies (same length) so literal markup inside them is never mistaken for
+        // a boundary, then slice the original text by the matched ranges.
+        val masked = cdataRegex.replace(rawXml) { "x".repeat(it.value.length) }
+        val items = reviewReplyItemRegex.findAll(masked).map { match ->
+            val bodyRange = match.groups[2]!!.range
+            val body = masked.substring(bodyRange.first, bodyRange.last + 1)
+            val rawBody = rawXml.substring(bodyRange.first, bodyRange.last + 1)
             val userMatch = reviewReplyUserRegex.find(body)
+            val contentMatch = reviewReplyContentRegex.find(body)
             ParsedReviewReplyItem(
                 uid = userMatch?.let { reviewReplyUidRegex.find(it.groupValues[1]) }
                     ?.groupValues?.get(1).toSafeInt(),
-                userName = userMatch?.groupValues?.get(2)?.trim().orEmpty(),
+                userName = userMatch?.groups?.get(2)?.range
+                    ?.let { decodeXmlText(rawBody.substring(it.first, it.last + 1)).trim() }
+                    .orEmpty(),
                 replyTimeFormatted = formatCompactWenkuTimestamp(
                     reviewReplyTimestampRegex.find(match.groupValues[1])?.groupValues?.get(1),
                 ),
-                content = reviewReplyContentRegex.find(body)?.groupValues?.get(1)?.trim().orEmpty(),
+                content = contentMatch?.groups?.get(1)?.range
+                    ?.let { decodeXmlText(rawBody.substring(it.first, it.last + 1)).trim() }
+                    .orEmpty(),
             )
         }.toList()
         if (items.isEmpty()) return null
-        val totalPages = reviewReplyPageNumRegex.find(rawXml)?.groupValues?.get(1).toSafeInt()
+        val totalPages = reviewReplyPageNumRegex.find(masked)?.groupValues?.get(1).toSafeInt()
             .coerceAtLeast(1)
         return ParsedReviewReplyPage(totalPages = totalPages, items = items)
     }
