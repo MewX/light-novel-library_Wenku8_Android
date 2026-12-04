@@ -34,6 +34,16 @@ import {
     COMMUNITY_CREDITS,
     BLOG_POSTS,
 } from './data/siteData';
+import releaseManifestConfig from '../release-manifest.config.json';
+
+const LATEST_RELEASE = releaseManifestConfig?.current ?? null;
+const DIRECT_APK_PATH = LATEST_RELEASE?.fileName
+    ? `/releases/${LATEST_RELEASE.fileName}`
+    : 'https://github.com/MewX/light-novel-library_Wenku8_Android/releases';
+const DIRECT_APK_SIZE_MB =
+    LATEST_RELEASE?.sizeBytes > 0
+        ? (LATEST_RELEASE.sizeBytes / (1024 * 1024)).toFixed(1)
+        : null;
 
 // --- Decorative Material 3 Expressive Organic Shape ---
 
@@ -355,16 +365,32 @@ const Hero = ({ onSelectScreenshot }) => {
 
                         <div className="mt-6 flex flex-wrap items-center justify-center lg:justify-start gap-3 text-xs sm:text-sm text-[var(--md-on-surface-variant)]">
                             <a
-                                href="https://github.com/MewX/light-novel-library_Wenku8_Android/releases"
-                                target="_blank"
-                                rel="noopener noreferrer"
+                                href={DIRECT_APK_PATH}
+                                download={LATEST_RELEASE?.fileName || undefined}
+                                title={
+                                    LATEST_RELEASE?.sha256
+                                        ? `直链下载 ${LATEST_RELEASE.fileName} · SHA-256: ${LATEST_RELEASE.sha256}`
+                                        : '下载直装版 APK'
+                                }
                                 className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 font-mono font-semibold hover:bg-emerald-500/20 m3-emphasized"
                             >
                                 <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                                v2.0 正式发布 · GitHub Releases
+                                <HardDriveDownload size={14} className="shrink-0" />
+                                {LATEST_RELEASE?.versionName
+                                    ? `直装 APK 下载 · v${LATEST_RELEASE.versionName}${DIRECT_APK_SIZE_MB ? ` (${DIRECT_APK_SIZE_MB} MB)` : ''}`
+                                    : 'v2.0 正式发布 · 下载 APK'}
+                            </a>
+                            <a
+                                href="https://github.com/MewX/light-novel-library_Wenku8_Android/releases"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 opacity-75 hover:opacity-100 underline underline-offset-2 transition-opacity"
+                            >
+                                历史版本
+                                <ExternalLink size={12} className="shrink-0" />
                             </a>
                             <span className="opacity-75">
-                                Android 6.0+ · 原位升级保留全部 1.x 数据
+                                Android 7.0+ · 原位升级保留全部 1.x 数据
                             </span>
                         </div>
                     </div>

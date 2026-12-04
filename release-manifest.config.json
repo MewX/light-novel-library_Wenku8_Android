@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "primaryOrigin": "https://wenku8.app",
+  "mirrorOrigins": [
+    "https://wenku8.mewx.org"
+  ],
+  "current": {
+    "versionCode": 111,
+    "versionName": "2.2.1",
+    "fileName": "app-default-release.v2.2.1.111.apk",
+    "sourceGithubUrl": "https://github.com/MewX/light-novel-library_Wenku8_Android/releases/download/v2.2.1/app-default-release.v2.2.1.111.apk",
+    "sha256": "7d21b1beaf3f644012a026bc8fd98a84f55c79d61c14065ab6eb1328167299f1",
+    "sizeBytes": 12540683,
+    "releaseNotesSc": "主要是增加了捐赠者去广告的功能。 #208",
+    "releaseNotesTc": "",
+    "releasePageUrl": "https://wenku8.app/"
+  },
+  "retainedReleases": []
+}

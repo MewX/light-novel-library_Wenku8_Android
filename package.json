@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && node scripts/fetch-release-apk.mjs",
+    "update-release": "node scripts/update-release-manifest.mjs",
     "lint": "eslint ."
   },
   "dependencies": {
