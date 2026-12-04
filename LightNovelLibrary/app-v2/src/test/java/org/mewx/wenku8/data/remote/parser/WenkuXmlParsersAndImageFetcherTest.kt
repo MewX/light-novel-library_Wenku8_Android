@@ -160,7 +160,7 @@ class WenkuXmlParsersAndImageFetcherTest {
 
     @Test
     fun parseReviewReplyPage_brokenCloserNextToOtherDamage_doesNotLeakMarkupOrShiftFloors() {
-        // The missing `</content>` in the third item keeps the strict parser failing even after the
+        // The missing `</content>` in the fourth item keeps the strict parser failing even after the
         // closers are repaired, so this exercises the lenient fallback on both production shapes.
         val xml = """
             <?xml version="1.0" encoding="utf-8"?>
@@ -370,6 +370,144 @@ class WenkuXmlParsersAndImageFetcherTest {
         assertNotNull(page)
         // Surrogates and NUL are not XML characters: they stay as written, never as lone surrogates.
         assertEquals("\uD83D\uDE00 &#xD800; &#55357; &#0; A", page!!.items[0].content)
+    }
+
+    @Test
+    fun parseReviewThreadListPage_brokenUserAndContentClosers_keepsAllThreads() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <page num='5'/>
+              <item rid='79800' posttime='20251231015321' replies='3' replytime='20260101083000'>
+                <user uid='1001'><![CDATA[用户名筣]></user>
+                <content><![CDATA[第一卷读后感]]></content>
+              </item>
+              <item rid='79826' posttime='20260127211024' replies='0' replytime=''>
+                <user uid='1002'><![CDATA[UserB]]></user>
+                <content><![CDATA[示例标题羃]></content>
+              </item>
+              <item rid='79900' posttime='20260201120000' replies='12' replytime='20260202134500'>
+                <user uid='1003'><![CDATA[UserC]]></user>
+                <content><![CDATA[正常主题]]></content>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewThreadListPage(xml)
+
+        assertNotNull(page)
+        assertEquals(5, page!!.totalPages)
+        assertEquals(listOf(79800, 79826, 79900), page.items.map { it.rid })
+        assertEquals(listOf("用户名筣", "UserB", "UserC"), page.items.map { it.userName })
+        assertEquals(listOf("第一卷读后感", "示例标题羃", "正常主题"), page.items.map { it.title })
+        assertEquals(listOf(3, 0, 12), page.items.map { it.replyCount })
+        assertEquals("2026-01-01 08:30", page.items[0].lastReplyTimeFormatted)
+        assertEquals("2026-01-27 21:10", page.items[1].lastReplyTimeFormatted)
+    }
+
+    @Test
+    fun parseReviewThreadListPage_brokenCloserNextToOtherDamage_recoversLenientlyAndSkipsInvalidRid() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <page maxnum='99' num='4'/>
+              <item rid='999' posttime='20260101000000'/>trailing
+              <item posttime='20260101000000'>
+                <user uid='1'>NoRid</user>
+                <content>ignored</content>
+              </item>
+              <item xrid='1' rid='501' posttime='20260115102000' replies='-2' replytime=''>
+                <user xuid='9' uid='1001'><![CDATA[用户名筣]></user>
+                <content><![CDATA[标题 &amp; <item> 羃]></content>
+              </item>
+              <item rid='502' posttime='20260116113000' replies='8' replytime='20260117124500'>
+                <user uid='1002'>Bob</user>
+                <content>A &amp; B</user>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewThreadListPage(xml)
+
+        assertNotNull(page)
+        assertEquals(4, page!!.totalPages)
+        assertEquals(listOf(501, 502), page.items.map { it.rid })
+        assertEquals(1001, page.items[0].uid)
+        assertEquals("用户名筣", page.items[0].userName)
+        assertEquals("标题 &amp; <item> 羃", page.items[0].title)
+        assertEquals(0, page.items[0].replyCount)
+        assertEquals("2026-01-15 10:20", page.items[0].lastReplyTimeFormatted)
+        assertEquals(1002, page.items[1].uid)
+        assertEquals("Bob", page.items[1].userName)
+        assertEquals("A & B", page.items[1].title)
+        assertEquals(8, page.items[1].replyCount)
+        assertEquals("2026-01-17 12:45", page.items[1].lastReplyTimeFormatted)
+    }
+
+    @Test
+    fun parseReviewThreadListPage_malformedNonWenkuMarkup_returnsNull() {
+        assertNull(WenkuXmlParsers.parseReviewThreadListPage("<html><body><hr><item rid='1'>foo</body></html>"))
+        assertNull(WenkuXmlParsers.parseReviewThreadListPage("<feed><entry><item rid='1'>foo</feed>"))
+        assertNull(
+            WenkuXmlParsers.parseReviewThreadListPage(
+                "<!DOCTYPE html><html><body><page><item rid='1'><user>x</body></html>",
+            ),
+        )
+    }
+
+    @Test
+    fun isLikelyHtmlDocument_detectsUpstreamHtmlErrorsWithoutRejectingHtmlInsideXmlCdata() {
+        // Common upstream error pages & captive portals (nginx/Cloudflare/Apache/BOM/comments/XHTML)
+        assertTrue(
+            WenkuXmlParsers.isLikelyHtmlDocument(
+                "<html><head><title>502 Bad Gateway</title></head><body><hr><center>nginx</center></body></html>",
+            ),
+        )
+        assertTrue(WenkuXmlParsers.isLikelyHtmlDocument("\uFEFF  \n<!DOCTYPE html>\n<html lang=\"en\"></html>"))
+        assertTrue(
+            WenkuXmlParsers.isLikelyHtmlDocument(
+                "<!-- upstream error -->\n<HTML><BODY>503</BODY></HTML>",
+            ),
+        )
+        assertTrue(
+            WenkuXmlParsers.isLikelyHtmlDocument(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html><html><body>Error</body></html>",
+            ),
+        )
+        assertTrue(WenkuXmlParsers.isLikelyHtmlDocument("<body><h1>504</h1><hr></body>"))
+
+        // Non-HTML malformed XML must still reach KXmlParser rather than being treated as HTML
+        assertFalse(WenkuXmlParsers.isLikelyHtmlDocument("<package><metadata><data></package>"))
+        assertFalse(WenkuXmlParsers.isLikelyHtmlDocument("<feed><entry><item>foo</feed>"))
+        assertFalse(WenkuXmlParsers.isLikelyHtmlDocument("<htmlcustom>value</htmlcustom>"))
+
+        // Valid Wenku8 XML that contains literal HTML tags inside CDATA must parse cleanly
+        val replyWithHtmlInCdata = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <page num="1"/>
+              <item timestamp="20240518143022">
+                <user uid="1"><![CDATA[Bob]]></user>
+                <content><![CDATA[<!DOCTYPE html><html><body>sample</body></html>]]></content>
+              </item>
+            </metadata>
+        """.trimIndent()
+        assertFalse(WenkuXmlParsers.isLikelyHtmlDocument(replyWithHtmlInCdata))
+        val parsedReply = WenkuXmlParsers.parseReviewReplyPage(replyWithHtmlInCdata)
+        assertNotNull(parsedReply)
+        assertEquals("<!DOCTYPE html><html><body>sample</body></html>", parsedReply!!.items.single().content)
+
+        val metaWithHtmlInCdata = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <data name="Title" aid="1306"><![CDATA[<html>测试标题</html>]]></data>
+              <data name="Author" value="作者"/>
+            </metadata>
+        """.trimIndent()
+        assertFalse(WenkuXmlParsers.isLikelyHtmlDocument(metaWithHtmlInCdata))
+        val parsedMeta = WenkuXmlParsers.parseNovelFullMeta(metaWithHtmlInCdata)
+        assertNotNull(parsedMeta)
+        assertEquals("<html>测试标题</html>", parsedMeta!!.title)
     }
 
     @Test
