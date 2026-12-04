@@ -417,4 +417,46 @@ class DirectApkDownloaderTest {
         assertArrayEquals(payload, (outcome as DirectApkDownloadOutcome.Success).apkFile.readBytes())
         assertEquals(2, server.requestCount)
     }
+
+    @Test
+    fun downloadTreatsCloudflareHtmlSpaFallbackAsSupersededOrMissing() = runTest(UnconfinedTestDispatcher()) {
+        val updatesDir = tempFolder.newFolder("updates_spa_html")
+        val htmlBody = "<!doctype html><html><body>Wenku8 SPA</body></html>"
+        server.enqueue(
+            MockResponse.Builder()
+                .code(200)
+                .setHeader("Content-Type", "text/html; charset=utf-8")
+                .body(htmlBody)
+                .build(),
+        )
+        server.enqueue(
+            MockResponse.Builder()
+                .code(200)
+                .setHeader("Content-Type", "text/html; charset=utf-8")
+                .body(htmlBody)
+                .build(),
+        )
+
+        val downloader = DirectApkDownloader(
+            callFactory = OkHttpClient.Builder().followRedirects(false).build(),
+            updatesDirProvider = { updatesDir },
+            allowedHosts = setOf(server.hostName.lowercase(Locale.ROOT)),
+            allowCleartextForTesting = true,
+            availableSpaceBytesProvider = { 500L * 1024L * 1024L },
+            ioDispatcher = UnconfinedTestDispatcher(),
+        )
+        val release = AppUpdateReleaseInfo(
+            versionCode = 120,
+            apkUrl = server.url("/releases/primary-120.apk").toString(),
+            apkMirrorUrls = listOf(server.url("/releases/mirror-120.apk").toString()),
+            sha256 = "a".repeat(64),
+            sizeBytes = 12_567_147L,
+        )
+
+        val outcome = downloader.downloadVerifiedApk(release) { _, _ -> }
+        assertEquals(DirectApkDownloadOutcome.ArtifactSupersededOrMissing, outcome)
+        assertEquals(2, server.requestCount)
+        assertFalse(DirectApkDownloader.apkFileForVersion(updatesDir, 120).exists())
+        assertFalse(DirectApkDownloader.partFileForVersion(updatesDir, 120).exists())
+    }
 }
