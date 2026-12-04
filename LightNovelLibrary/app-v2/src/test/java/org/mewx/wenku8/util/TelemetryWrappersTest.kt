@@ -6,6 +6,8 @@ import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -21,6 +23,7 @@ import org.mewx.wenku8.data.repository.StoredAccountCredentials
 import org.mewx.wenku8.data.repository.UserSessionRepository
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.xmlpull.v1.XmlPullParserException
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -257,6 +260,57 @@ class TelemetryWrappersTest {
         assertTrue(crashBackend.logs.contains("WenkuXmlParsers.parseNovelFullMeta"))
         assertTrue(crashBackend.logs.contains("WenkuXmlParsers.parseVolumeTocList"))
         assertEquals(2, crashBackend.exceptions.size)
+    }
+
+    @Test
+    fun reviewReplyParser_recoveredMalformedXml_doesNotRecordANonFatal() {
+        CrashReporter.setTestBackend(crashBackend)
+
+        // Repaired by restoring the `]]>` closer, then parsed strictly.
+        val repaired = WenkuXmlParsers.parseReviewReplyPage(
+            """
+            <metadata>
+              <item timestamp='20251231015321'>
+                <user uid='1001'><![CDATA[UserA]]></user>
+                <content><![CDATA[示例内容羃]></content>
+              </item>
+            </metadata>
+            """.trimIndent(),
+        )
+        // Not repairable: only the lenient fallback can read it.
+        val lenient = WenkuXmlParsers.parseReviewReplyPage(
+            """
+            <metadata>
+              <item timestamp='20251231015321'>
+                <user uid='1001'>UserA</user>
+                <content>no closing tag</user>
+              </item>
+            </metadata>
+            """.trimIndent(),
+        )
+
+        assertNotNull(repaired)
+        assertNotNull(lenient)
+        assertTrue(crashBackend.exceptions.isEmpty())
+        assertEquals(
+            listOf(
+                "WenkuXmlParsers.parseReviewReplyPage recovered malformed XML",
+                "WenkuXmlParsers.parseReviewReplyPage recovered malformed XML",
+            ),
+            crashBackend.logs,
+        )
+    }
+
+    @Test
+    fun reviewReplyParser_unrecoverableMalformedXml_stillRecordsANonFatal() {
+        CrashReporter.setTestBackend(crashBackend)
+
+        val page = WenkuXmlParsers.parseReviewReplyPage("<html><body><hr><item>foo</body></html>")
+
+        assertNull(page)
+        assertEquals(listOf("WenkuXmlParsers.parseReviewReplyPage"), crashBackend.logs)
+        assertEquals(1, crashBackend.exceptions.size)
+        assertTrue(crashBackend.exceptions[0] is XmlPullParserException)
     }
 
     @Test
