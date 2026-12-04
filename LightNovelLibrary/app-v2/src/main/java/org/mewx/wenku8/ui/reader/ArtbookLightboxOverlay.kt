@@ -1,5 +1,6 @@
 package org.mewx.wenku8.ui.reader
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
@@ -14,11 +15,15 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.LruCache
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -142,6 +147,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1070,8 +1076,10 @@ object ArtbookImageFileResolver {
  * - **1-tap `小说阅读` toggle** when auto-entered on a pure-illustration chapter so the reader can
  *   switch seamlessly between gallery browsing and Bunkobon paged/scroll novel reading.
  * - **M3e `HorizontalMultiBrowseCarousel` thumbnail filmstrip** for rapid browsing across gallery chapters.
- * - **One-tap save to `MediaStore` (`Pictures/Wenku8`)** and **read-only `FileProvider` share**
- *   (automatically stitching 2-page spreads or applying rotation when needed!).
+ * - **One-tap save to `MediaStore` (`Pictures/Wenku8`) on Android 10+ (API ≥ 29)**,
+ *   **zero-permission SAF `CreateDocument` save on Android 7–9 (API ≤ 28)**, and
+ *   **read-only `FileProvider` share** (automatically stitching 2-page spreads or applying
+ *   rotation when needed!).
  * - **Vertical drag-to-dismiss** when unzoomed (`zoomScale <= 1.02f`).
  */
 private enum class ArtbookOverlayTransitionPhase {
@@ -1148,6 +1156,49 @@ fun ArtbookLightboxOverlay(
     val isEinkMode = LocalEinkMode.current
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val saveSuccessSnackbar = stringResource(R.string.artbook_save_success_snackbar)
+    val saveSafSuccessSnackbar = stringResource(R.string.artbook_save_saf_success_snackbar)
+    val saveNoPickerSnackbar = stringResource(R.string.artbook_save_no_picker_snackbar)
+    val saveFailedSnackbar = stringResource(R.string.artbook_save_failed_snackbar)
+    var pendingSafSaveFile by remember { mutableStateOf<File?>(null) }
+    var isSavePreparing by remember { mutableStateOf(false) }
+
+    // Register the SAF CreateDocument launcher outside chrome AnimatedVisibility so toggling
+    // chrome never unregisters the launcher while DocumentsUI is active on Android 7-9 (#249).
+    val safSaveDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("image/jpeg"),
+    ) { targetUri ->
+        val pendingFile = pendingSafSaveFile
+        pendingSafSaveFile = null
+        if (pendingFile == null) return@rememberLauncherForActivityResult
+        if (targetUri == null) {
+            coroutineScope.launch(ioDispatcher) {
+                runCatching { pendingFile.delete() }
+            }
+            return@rememberLauncherForActivityResult
+        }
+        coroutineScope.launch {
+            val savedOk = copyExportedFileToDocumentUri(
+                context = context,
+                sourceFile = pendingFile,
+                targetUri = targetUri,
+                ioDispatcher = ioDispatcher,
+            )
+            snackbarHostState.showSnackbar(
+                if (savedOk) saveSafSuccessSnackbar else saveFailedSnackbar,
+            )
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            val orphanFile = pendingSafSaveFile
+            pendingSafSaveFile = null
+            if (orphanFile != null) {
+                runCatching { orphanFile.delete() }
+            }
+        }
+    }
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     val latestReturnAnchorProvider by rememberUpdatedState(returnAnchorProvider)
     val latestOnActiveHiddenImageChanged by rememberUpdatedState(onActiveHiddenImageChanged)
@@ -1980,24 +2031,99 @@ fun ArtbookLightboxOverlay(
                                 R.string.artbook_action_save
                             },
                         )
-                        val saveSuccessSnackbar = stringResource(R.string.artbook_save_success_snackbar)
-                        val saveFailedSnackbar = stringResource(R.string.artbook_save_failed_snackbar)
                         TooltipIconButton(
                             tooltipText = saveLabel,
                             onClick = {
+                                if (isSavePreparing) return@TooltipIconButton
+                                val targetEntry = currentEntry
+                                val targetRotation = rotationQuarterTurns
+                                isSavePreparing = true
                                 coroutineScope.launch {
-                                    val savedOk = saveArtbookEntryToMediaStore(
-                                        context = context,
-                                        novelTitle = novelTitle,
-                                        entry = currentEntry,
-                                        rotationQuarterTurns = rotationQuarterTurns,
-                                        imageFileResolver = effectiveFileResolver,
-                                        ioDispatcher = ioDispatcher,
-                                        fileNameSuffixOverride = saveFileNameSuffix,
-                                    )
-                                    snackbarHostState.showSnackbar(
-                                        if (savedOk) saveSuccessSnackbar else saveFailedSnackbar,
-                                    )
+                                    if (shouldUseSafDocumentSaveForArtbook()) {
+                                        var handedOffToSaf = false
+                                        var postLaunchSnackbar: String? = null
+                                        val tempExport = prepareArtbookTempSaveFile(
+                                            context = context,
+                                            prefix = "saf_save_tmp",
+                                        )
+                                        try {
+                                            withContext(ioDispatcher) {
+                                                cleanupStaleArtbookShareFiles(tempExport.parentFile)
+                                            }
+                                            val exported = exportArtbookEntryToJpegFile(
+                                                targetFile = tempExport,
+                                                entry = targetEntry,
+                                                rotationQuarterTurns = targetRotation,
+                                                imageFileResolver = effectiveFileResolver,
+                                                ioDispatcher = ioDispatcher,
+                                            )
+                                            if (!exported) {
+                                                postLaunchSnackbar = saveFailedSnackbar
+                                            } else {
+                                                val displayName = buildArtbookSaveDisplayName(
+                                                    novelTitle = novelTitle,
+                                                    entry = targetEntry,
+                                                    fileNameSuffixOverride = saveFileNameSuffix,
+                                                )
+                                                val previousPending = pendingSafSaveFile
+                                                pendingSafSaveFile = null
+                                                if (previousPending != null && previousPending != tempExport) {
+                                                    withContext(ioDispatcher) {
+                                                        runCatching { previousPending.delete() }
+                                                    }
+                                                }
+                                                pendingSafSaveFile = tempExport
+                                                when (
+                                                    launchArtbookSafCreateDocument(displayName) { suggestedName ->
+                                                        safSaveDocumentLauncher.launch(suggestedName)
+                                                    }
+                                                ) {
+                                                    ArtbookSafLaunchResult.LAUNCHED -> {
+                                                        handedOffToSaf = true
+                                                    }
+                                                    ArtbookSafLaunchResult.NO_PICKER_ACTIVITY -> {
+                                                        if (pendingSafSaveFile == tempExport) {
+                                                            pendingSafSaveFile = null
+                                                        }
+                                                        postLaunchSnackbar = saveNoPickerSnackbar
+                                                    }
+                                                    ArtbookSafLaunchResult.FAILED -> {
+                                                        if (pendingSafSaveFile == tempExport) {
+                                                            pendingSafSaveFile = null
+                                                        }
+                                                        postLaunchSnackbar = saveFailedSnackbar
+                                                    }
+                                                }
+                                            }
+                                        } finally {
+                                            isSavePreparing = false
+                                            if (!handedOffToSaf) {
+                                                withContext(NonCancellable + ioDispatcher) {
+                                                    runCatching { tempExport.delete() }
+                                                }
+                                            }
+                                        }
+                                        if (postLaunchSnackbar != null) {
+                                            snackbarHostState.showSnackbar(postLaunchSnackbar)
+                                        }
+                                    } else {
+                                        val savedOk = try {
+                                            saveArtbookEntryToMediaStore(
+                                                context = context,
+                                                novelTitle = novelTitle,
+                                                entry = targetEntry,
+                                                rotationQuarterTurns = targetRotation,
+                                                imageFileResolver = effectiveFileResolver,
+                                                ioDispatcher = ioDispatcher,
+                                                fileNameSuffixOverride = saveFileNameSuffix,
+                                            )
+                                        } finally {
+                                            isSavePreparing = false
+                                        }
+                                        snackbarHostState.showSnackbar(
+                                            if (savedOk) saveSuccessSnackbar else saveFailedSnackbar,
+                                        )
+                                    }
                                 }
                             },
                             modifier = Modifier.testTag(ArtbookTestTags.SAVE_BUTTON),
@@ -3029,6 +3155,114 @@ private fun decodeBoundedExportBitmap(file: File, maxEdgePx: Int): Bitmap? {
     )
 }
 
+internal enum class ArtbookSafLaunchResult {
+    LAUNCHED,
+    NO_PICKER_ACTIVITY,
+    FAILED,
+}
+
+/**
+ * Android 10+ (API 29+) allows scoped-storage `MediaStore` inserts into `Pictures/Wenku8`
+ * without `WRITE_EXTERNAL_STORAGE`. Pre-Android 10 (API 24–28) requires legacy storage
+ * permission for `MediaStore.Images.Media.EXTERNAL_CONTENT_URI`, so we route saves through
+ * zero-permission SAF `ACTION_CREATE_DOCUMENT` instead (#249).
+ */
+internal fun shouldUseSafDocumentSaveForArtbook(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
+    sdkInt < Build.VERSION_CODES.Q
+
+internal fun buildArtbookSaveDisplayName(
+    novelTitle: String,
+    entry: ArtbookEntry,
+    fileNameSuffixOverride: String? = null,
+    timestampMs: Long = System.currentTimeMillis(),
+): String {
+    val sanitizedTitle = novelTitle
+        .replace(Regex("[^\\p{L}\\p{N}_-]+"), "_")
+        .trim('_')
+        .take(24)
+        .trim('_')
+        .ifBlank { "wenku8" }
+    val sanitizedSuffix = fileNameSuffixOverride
+        ?.replace(Regex("[^\\p{L}\\p{N}_-]+"), "_")
+        ?.trim('_')
+        ?.take(24)
+        ?.trim('_')
+        ?.ifBlank { null }
+    val pageSuffix = sanitizedSuffix ?: when (entry) {
+        is ArtbookEntry.Single -> "p${entry.primaryImageIndex + 1}"
+        is ArtbookEntry.DoubleSpread -> "spread_${entry.primaryImageIndex + 1}_${entry.secondaryImageIndex + 1}"
+    }
+    return "${sanitizedTitle}_${pageSuffix}_${timestampMs}.jpg"
+}
+
+internal fun launchArtbookSafCreateDocument(
+    displayName: String,
+    launcher: (String) -> Unit,
+): ArtbookSafLaunchResult = try {
+    launcher(displayName)
+    ArtbookSafLaunchResult.LAUNCHED
+} catch (_: ActivityNotFoundException) {
+    ArtbookSafLaunchResult.NO_PICKER_ACTIVITY
+} catch (_: Exception) {
+    ArtbookSafLaunchResult.FAILED
+}
+
+private fun prepareArtbookTempSaveFile(context: Context, prefix: String): File {
+    val shareDir = File(context.cacheDir, "artbook_share")
+    return File(shareDir, "${prefix}_${System.currentTimeMillis()}_${System.nanoTime()}.jpg")
+}
+
+private fun cleanupStaleArtbookShareFiles(shareDir: File?) {
+    if (shareDir == null || !shareDir.isDirectory) return
+    val cutoff = System.currentTimeMillis() - 24L * 3600L * 1000L
+    shareDir.listFiles()?.forEach { file ->
+        if (file.lastModified() < cutoff) {
+            runCatching { file.delete() }
+        }
+    }
+}
+
+private fun deleteDocumentQuietly(context: Context, uri: Uri) {
+    val resolver = context.contentResolver
+    val deletedByDocumentsContract = if (DocumentsContract.isDocumentUri(context, uri)) {
+        runCatching { DocumentsContract.deleteDocument(resolver, uri) }.getOrDefault(false)
+    } else {
+        false
+    }
+    if (!deletedByDocumentsContract) {
+        runCatching { resolver.delete(uri, null, null) }
+    }
+}
+
+internal suspend fun copyExportedFileToDocumentUri(
+    context: Context,
+    sourceFile: File,
+    targetUri: Uri,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+): Boolean = withContext(ioDispatcher) {
+    try {
+        if (!sourceFile.isFile || sourceFile.length() <= 0L) {
+            deleteDocumentQuietly(context, targetUri)
+            return@withContext false
+        }
+        val copied = runCatching {
+            context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                FileInputStream(sourceFile).use { input ->
+                    input.copyTo(out)
+                }
+                out.flush()
+                true
+            } ?: false
+        }.getOrDefault(false)
+        if (!copied) {
+            deleteDocumentQuietly(context, targetUri)
+        }
+        copied
+    } finally {
+        runCatching { sourceFile.delete() }
+    }
+}
+
 internal suspend fun saveArtbookEntryToMediaStore(
     context: Context,
     novelTitle: String,
@@ -3038,8 +3272,9 @@ internal suspend fun saveArtbookEntryToMediaStore(
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     fileNameSuffixOverride: String? = null,
 ): Boolean = withContext(ioDispatcher) {
-    val tempExport = File(context.cacheDir, "artbook_share/save_tmp_${System.currentTimeMillis()}.jpg")
+    val tempExport = prepareArtbookTempSaveFile(context = context, prefix = "save_tmp")
     try {
+        cleanupStaleArtbookShareFiles(tempExport.parentFile)
         val ok = exportArtbookEntryToJpegFile(
             targetFile = tempExport,
             entry = entry,
@@ -3049,16 +3284,11 @@ internal suspend fun saveArtbookEntryToMediaStore(
         )
         if (!ok) return@withContext false
 
-        val sanitizedTitle = novelTitle.replace(Regex("[^\\p{L}\\p{N}_-]+"), "_").take(24).ifBlank { "wenku8" }
-        val sanitizedSuffix = fileNameSuffixOverride
-            ?.replace(Regex("[^\\p{L}\\p{N}_-]+"), "_")
-            ?.take(24)
-            ?.ifBlank { null }
-        val pageSuffix = sanitizedSuffix ?: when (entry) {
-            is ArtbookEntry.Single -> "p${entry.primaryImageIndex + 1}"
-            is ArtbookEntry.DoubleSpread -> "spread_${entry.primaryImageIndex + 1}_${entry.secondaryImageIndex + 1}"
-        }
-        val displayName = "${sanitizedTitle}_${pageSuffix}_${System.currentTimeMillis()}.jpg"
+        val displayName = buildArtbookSaveDisplayName(
+            novelTitle = novelTitle,
+            entry = entry,
+            fileNameSuffixOverride = fileNameSuffixOverride,
+        )
         val resolver = context.contentResolver
 
         val values = ContentValues().apply {
@@ -3070,8 +3300,9 @@ internal suspend fun saveArtbookEntryToMediaStore(
             }
         }
 
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            ?: return@withContext false
+        val uri = runCatching {
+            resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        }.getOrNull() ?: return@withContext false
 
         val copied = runCatching {
             resolver.openOutputStream(uri)?.use { out ->
@@ -3082,7 +3313,7 @@ internal suspend fun saveArtbookEntryToMediaStore(
         }.getOrDefault(false)
 
         if (!copied) {
-            resolver.delete(uri, null, null)
+            runCatching { resolver.delete(uri, null, null) }
             return@withContext false
         }
 
@@ -3090,11 +3321,17 @@ internal suspend fun saveArtbookEntryToMediaStore(
             val doneValues = ContentValues().apply {
                 put(MediaStore.Images.Media.IS_PENDING, 0)
             }
-            resolver.update(uri, doneValues, null, null)
+            val published = runCatching {
+                resolver.update(uri, doneValues, null, null)
+            }.isSuccess
+            if (!published) {
+                runCatching { resolver.delete(uri, null, null) }
+                return@withContext false
+            }
         }
         true
     } finally {
-        tempExport.delete()
+        runCatching { tempExport.delete() }
     }
 }
 
@@ -3111,10 +3348,7 @@ internal suspend fun shareArtbookEntryViaFileProvider(
     val shareDir = File(context.cacheDir, "artbook_share")
     // Opportunistically clean share files older than 24h so cache never accumulates.
     withContext(ioDispatcher) {
-        val cutoff = System.currentTimeMillis() - 24L * 3600L * 1000L
-        shareDir.listFiles()?.forEach { f ->
-            if (f.lastModified() < cutoff) f.delete()
-        }
+        cleanupStaleArtbookShareFiles(shareDir)
     }
     val safeTag = fileNameTag
         ?.replace(Regex("[^\\p{L}\\p{N}_-]+"), "_")

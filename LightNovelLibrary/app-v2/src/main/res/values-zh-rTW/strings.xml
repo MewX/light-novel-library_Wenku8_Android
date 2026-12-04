@@ -612,6 +612,8 @@
     <string name="artbook_action_share">分享插圖</string>
     <string name="artbook_action_share_image">分享圖片</string>
     <string name="artbook_save_success_snackbar">已儲存至相簿 Pictures/Wenku8</string>
+    <string name="artbook_save_saf_success_snackbar">圖片已儲存</string>
+    <string name="artbook_save_no_picker_snackbar">系統未找到檔案儲存器，請改用分享功能</string>
     <string name="artbook_save_failed_snackbar">儲存圖片失敗，請重試</string>
     <string name="artbook_share_failed_snackbar">準備分享檔案失敗，請重試</string>
     <string name="artbook_image_load_failed">圖片載入失敗，請稍後重試</string>
