@@ -1,7 +1,10 @@
 package org.mewx.wenku8.ui.detail
 
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Looper
 import android.view.View
 import androidx.test.core.app.ApplicationProvider
 import com.google.android.libraries.ads.mobile.sdk.banner.AdSize
@@ -14,7 +17,10 @@ import com.google.android.libraries.ads.mobile.sdk.common.PreloadCallback
 import com.google.android.libraries.ads.mobile.sdk.common.PreloadConfiguration
 import com.google.android.libraries.ads.mobile.sdk.common.ResponseInfo
 import com.google.android.libraries.ads.mobile.sdk.common.VideoController
+import com.google.android.libraries.ads.mobile.sdk.initialization.InitializationConfig
 import kotlinx.coroutines.runBlocking
+import org.chromium.net.impl.JavaCronetEngine
+import org.chromium.net.impl.JavaCronetProvider
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -25,9 +31,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mewx.wenku8.util.GoogleServicesHelper
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -63,6 +73,7 @@ class ServerSupportBannerPreloaderTest {
     @After
     fun tearDown() {
         testBindPreloadedAdAction = null
+        GoogleServicesHelper.resetForTests()
         ServerSupportBannerPreloader.resetForTests()
         ServerSupportAdInitializer.resetForTests()
     }
@@ -617,6 +628,150 @@ class ServerSupportBannerPreloaderTest {
         assertNull(tracker.onReaderSessionEnded(resetStart + 15L * 60_000L))
     }
 
+    @Test
+    fun buildInitializationConfig_forcesJavaCronetFallbackAndRespectsBuildTypeAppId() {
+        assertTrue(ServerSupportAdInitializer.shouldForceJavaCronetFallback())
+
+        val debugConfig = ServerSupportAdInitializer.buildInitializationConfig(isDebugBuild = true)
+        assertEquals(ServerSupportAdConstants.DEV_TEST_ADMOB_APP_ID, debugConfig.applicationId)
+        assertTrue(debugConfig.mediationAdapterInitializationDisabled)
+        assertTrue(debugConfig.extras.getBoolean(InitializationConfig.FORCE_CRONET_FALLBACK_KEY, false))
+
+        val releaseConfig = ServerSupportAdInitializer.buildInitializationConfig(isDebugBuild = false)
+        assertEquals(ServerSupportAdConstants.PRODUCTION_ADMOB_APP_ID, releaseConfig.applicationId)
+        assertTrue(releaseConfig.mediationAdapterInitializationDisabled)
+        assertTrue(releaseConfig.extras.getBoolean(InitializationConfig.FORCE_CRONET_FALLBACK_KEY, false))
+
+        val nativeOverrideConfig = ServerSupportAdInitializer.buildInitializationConfig(
+            isDebugBuild = false,
+            forceJavaCronetFallback = false,
+        )
+        assertFalse(
+            nativeOverrideConfig.extras.getBoolean(InitializationConfig.FORCE_CRONET_FALLBACK_KEY, false),
+        )
+    }
+
+    @Test
+    fun manifestCronetMetaDataHolder_disablesHttpFlagsAndJavaCronetProviderBuildsJavaEngine() {
+        @Suppress("DEPRECATION")
+        val serviceInfo = appContext.packageManager.getServiceInfo(
+            ComponentName(appContext, "android.net.http.MetaDataHolder"),
+            PackageManager.GET_META_DATA or PackageManager.MATCH_DISABLED_COMPONENTS,
+        )
+        assertFalse("MetaDataHolder must remain disabled", serviceInfo.enabled)
+        assertFalse("MetaDataHolder must not be exported", serviceInfo.exported)
+        val metaData = serviceInfo.metaData
+        assertNotNull("MetaDataHolder must carry ReadHttpFlags metadata", metaData)
+        assertTrue(metaData.containsKey("android.net.http.ReadHttpFlags"))
+        assertFalse(metaData.getBoolean("android.net.http.ReadHttpFlags", true))
+
+        val engine = JavaCronetProvider(appContext).createBuilder().build()
+        try {
+            assertTrue(
+                "Expected pure-Java JavaCronetEngine instead of ${engine.javaClass.name}",
+                engine is JavaCronetEngine,
+            )
+        } finally {
+            engine.shutdown()
+        }
+    }
+
+    @Test
+    fun consentRevocationFromBackgroundThread_marshalsBannerAndPreloaderTeardownToMainLooper() = runBlocking {
+        val placement = InlineBannerPlacement.NOVEL_DETAIL_STANDARD
+        ServerSupportBannerPreloader.ensurePreloading(
+            context = appContext,
+            placement = placement,
+            availableWidthDp = 380,
+            canRequestAds = true,
+        )
+        val recycledAd = FakeBannerAd(ServerSupportAdConstants.PRODUCTION_BANNER_AD_UNIT_ID)
+        ServerSupportBannerPreloader.recycleUnimpressedAd(placement, 380, recycledAd)
+
+        val bgDone = CountDownLatch(1)
+        val worker = Thread {
+            try {
+                ServerSupportBannerPreloader.onConsentStateChanged(canRequestAds = false)
+            } finally {
+                bgDone.countDown()
+            }
+        }
+        worker.start()
+        assertTrue(bgDone.await(5, TimeUnit.SECONDS))
+
+        // Internal state clears synchronously (fail-closed), while WebView/SDK destroy waits for Main.
+        assertFalse(ServerSupportBannerPreloader.isPlacementPreloading(placement))
+        assertEquals(0, ServerSupportBannerPreloader.readyCount(placement))
+        assertFalse(recycledAd.destroyed)
+        assertEquals(0, fakeClient.destroyAllCalls)
+
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        assertTrue(recycledAd.destroyed)
+        assertTrue(recycledAd.destroyedOnMainThread)
+        assertEquals(1, fakeClient.destroyAllCalls)
+        assertTrue(fakeClient.lastDestroyAllOnMainThread)
+    }
+
+    @Test
+    fun backgroundConsentRevocationFollowedByImmediateReenable_doesNotWipeNewPreloader() = runBlocking {
+        val placement = InlineBannerPlacement.NOVEL_DETAIL_STANDARD
+        ServerSupportBannerPreloader.ensurePreloading(
+            context = appContext,
+            placement = placement,
+            availableWidthDp = 380,
+            canRequestAds = true,
+        )
+        val staleRecycledAd = FakeBannerAd(ServerSupportAdConstants.PRODUCTION_BANNER_AD_UNIT_ID)
+        ServerSupportBannerPreloader.recycleUnimpressedAd(placement, 380, staleRecycledAd)
+
+        // Revoke consent on a background thread (posts teardown to Main, not drained yet).
+        val bgDone = CountDownLatch(1)
+        Thread {
+            try {
+                ServerSupportBannerPreloader.onConsentStateChanged(canRequestAds = false)
+            } finally {
+                bgDone.countDown()
+            }
+        }.start()
+        assertTrue(bgDone.await(5, TimeUnit.SECONDS))
+
+        // Immediately re-enable consent and restart preloading before the stale runnable drains.
+        ServerSupportBannerPreloader.onConsentStateChanged(canRequestAds = true)
+        assertTrue(
+            ServerSupportBannerPreloader.ensurePreloading(
+                context = appContext,
+                placement = placement,
+                availableWidthDp = 380,
+                canRequestAds = true,
+            ),
+        )
+
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        // Detached stale recycled ad is still freed on Main, while the new preloader is preserved.
+        assertTrue(staleRecycledAd.destroyed)
+        assertTrue(staleRecycledAd.destroyedOnMainThread)
+        assertEquals(0, fakeClient.destroyAllCalls)
+        assertTrue(ServerSupportBannerPreloader.isPlacementPreloading(placement))
+    }
+
+    @Test
+    fun warmUpInBackground_initializesSdkOnceWhenGmsAvailable() = runBlocking {
+        GoogleServicesHelper.setTestAvailabilityOverride { true }
+        val initLatch = CountDownLatch(1)
+        ServerSupportAdInitializer.testInitAction = { _, onComplete ->
+            initCalls += 1
+            onComplete()
+            initLatch.countDown()
+        }
+
+        ServerSupportAdInitializer.warmUpInBackground(appContext, this)
+        assertTrue(initLatch.await(5, TimeUnit.SECONDS))
+        assertTrue(ServerSupportAdInitializer.hasStartedInitialization)
+        assertEquals(1, initCalls)
+    }
+
     private data class RecordedStart(
         val preloadId: String,
         val config: PreloadConfiguration,
@@ -627,6 +782,7 @@ class ServerSupportBannerPreloaderTest {
         val startCalls = mutableListOf<RecordedStart>()
         val destroyedIds = mutableListOf<String>()
         var destroyAllCalls = 0
+        var lastDestroyAllOnMainThread = false
         private val queues = mutableMapOf<String, ArrayDeque<BannerAd>>()
         private val callbacks = mutableMapOf<String, PreloadCallback>()
 
@@ -664,6 +820,7 @@ class ServerSupportBannerPreloaderTest {
 
         override fun destroyAll() {
             destroyAllCalls += 1
+            lastDestroyAllOnMainThread = Looper.myLooper() == Looper.getMainLooper()
             queues.clear()
             callbacks.clear()
         }
@@ -673,6 +830,7 @@ class ServerSupportBannerPreloaderTest {
         override val adUnitId: String,
     ) : BannerAd {
         var destroyed = false
+        var destroyedOnMainThread = false
         override var placementId: Long = 0L
         override var adEventCallback: BannerAdEventCallback? = null
         override var bannerAdRefreshCallback: BannerAdRefreshCallback? = null
@@ -683,6 +841,7 @@ class ServerSupportBannerPreloaderTest {
 
         override fun destroy() {
             destroyed = true
+            destroyedOnMainThread = Looper.myLooper() == Looper.getMainLooper()
         }
 
         @Suppress("OVERRIDE_DEPRECATION")
