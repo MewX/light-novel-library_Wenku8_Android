@@ -103,6 +103,275 @@ class WenkuXmlParsersAndImageFetcherTest {
         assertEquals("broken", page.items[1].content)
     }
 
+    // Wenku8 converts GBK review text to UTF-8 inside CDATA. A value ending on a stray GBK lead
+    // byte merges with the first `]` of `]]>` (0xC3 0x5D is 羃, 0xB9 0x5D is 筣), leaving `]>`.
+
+    @Test
+    fun parseReviewReplyPage_brokenContentCloser_keepsEveryReplyAndFloorOrder() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <page num="2"/>
+              <item timestamp='20251231015321'>
+                <user uid='1001'><![CDATA[UserA]]></user>
+                <content><![CDATA[示例内容羃]></content>
+              </item>
+              <item timestamp='20260127211024'>
+                <user uid='1002'><![CDATA[UserB]]></user>
+                <content><![CDATA[下一条回复]]></content>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        assertEquals(2, page!!.totalPages)
+        assertEquals(2, page.items.size)
+        assertEquals(1001, page.items[0].uid)
+        assertEquals("UserA", page.items[0].userName)
+        assertEquals("示例内容羃", page.items[0].content)
+        assertEquals("2025-12-31 01:53", page.items[0].replyTimeFormatted)
+        assertEquals(1002, page.items[1].uid)
+        assertEquals("UserB", page.items[1].userName)
+        assertEquals("下一条回复", page.items[1].content)
+    }
+
+    @Test
+    fun parseReviewReplyPage_brokenUserCloser_keepsUserNameAndContent() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <item timestamp='20261126212957'>
+                <user uid='1003'><![CDATA[用户名筣]></user>
+                <content><![CDATA[正常回复]]></content>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        assertEquals(1, page!!.items.size)
+        assertEquals(1003, page.items[0].uid)
+        assertEquals("用户名筣", page.items[0].userName)
+        assertEquals("正常回复", page.items[0].content)
+    }
+
+    @Test
+    fun parseReviewReplyPage_brokenCloserNextToOtherDamage_doesNotLeakMarkupOrShiftFloors() {
+        // The missing `</content>` in the third item keeps the strict parser failing even after the
+        // closers are repaired, so this exercises the lenient fallback on both production shapes.
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <page num="3"/>
+              <item timestamp='20251231015321'>
+                <user uid='1001'><![CDATA[UserA]]></user>
+                <content><![CDATA[示例内容羃]></content>
+              </item>
+              <item timestamp='20260127211024'>
+                <user uid='1002'><![CDATA[UserB]]></user>
+                <content><![CDATA[下一条回复]]></content>
+              </item>
+              <item timestamp='20261126212957'>
+                <user uid='1003'><![CDATA[用户名筣]></user>
+                <content><![CDATA[正常回复]]></content>
+              </item>
+              <item timestamp='20261127000000'>
+                <user uid='1004'>UserD</user>
+                <content>no closing tag</user>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        assertEquals(3, page!!.totalPages)
+        assertEquals(listOf(1001, 1002, 1003, 1004), page.items.map { it.uid })
+        assertEquals(listOf("UserA", "UserB", "用户名筣", "UserD"), page.items.map { it.userName })
+        assertEquals(
+            listOf("示例内容羃", "下一条回复", "正常回复", "no closing tag"),
+            page.items.map { it.content },
+        )
+        page.items.forEach {
+            assertFalse(it.userName, it.userName.contains('<') || it.userName.contains("]>"))
+            assertFalse(it.content, it.content.contains('<') || it.content.contains("]>"))
+        }
+    }
+
+    @Test
+    fun parseReviewReplyPage_unclosedCdataOnFinalItem_isUnwrapped() {
+        // No later `]]>` exists, so nothing may be left of `<![CDATA[` or the broken `]>`. Entities
+        // inside the unclosed CDATA are literal text, like in a closed one.
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <item timestamp='20240518143022'>
+                <user uid='1'>Bob</user>
+                <content>broken</user>
+              </item>
+              <item timestamp='20240518150109'>
+                <user uid='2'><![CDATA[Amy]]></user>
+                <content><![CDATA[A &amp; B 羃]></content>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        assertEquals(2, page!!.items.size)
+        assertEquals("Amy", page.items[1].userName)
+        assertEquals("A &amp; B 羃", page.items[1].content)
+    }
+
+    @Test
+    fun parseReviewReplyPage_cdataWithoutAnyCloser_stopsAtTheTagBoundary() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <item timestamp='20240518143022'>
+                <user uid='1'><![CDATA[Bob</user>
+                <content><![CDATA[never closed</content>
+              </item>
+              <item timestamp='20240518150109'>
+                <user uid='2'>Amy</user>
+                <content>fine</content>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        assertEquals(2, page!!.items.size)
+        assertEquals("Bob", page.items[0].userName)
+        assertEquals("never closed", page.items[0].content)
+        assertEquals("Amy", page.items[1].userName)
+        assertEquals("fine", page.items[1].content)
+    }
+
+    @Test
+    fun parseReviewReplyPage_literalCdataCloserInsideValue_isKept() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <item timestamp='20240518143022'>
+                <user uid='1'>Bob</user>
+                <content><![CDATA[foo]]>bar]]></content>
+              </item>
+              <item timestamp='20240518150109'>
+                <user uid='2'>Amy</user>
+                <content>broken</user>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        assertEquals(2, page!!.items.size)
+        assertEquals("foo]]>bar", page.items[0].content)
+        assertEquals("broken", page.items[1].content)
+    }
+
+    @Test
+    fun parseReviewReplyPage_malformedMarkupWithoutWenkuEnvelope_returnsNull() {
+        val html = "<html><body><hr><item>foo</body></html>"
+        val feed = "<feed><entry><item>foo</feed>"
+
+        assertNull(WenkuXmlParsers.parseReviewReplyPage(html))
+        assertNull(WenkuXmlParsers.parseReviewReplyPage(feed))
+        // An HTML page that mentions a Wenku8 tag name is still not a reply page.
+        assertNull(
+            WenkuXmlParsers.parseReviewReplyPage(
+                "<!DOCTYPE html><html><body><page><item><user>x</body></html>",
+            ),
+        )
+    }
+
+    @Test
+    fun parseReviewReplyPage_malformedReply_skipsEmptyAndSelfClosingItems() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <item timestamp="20240518143022"/>trailing text
+              <item></item>
+              <item timestamp="20240518150109">
+                <user uid="2">Amy</user>
+                <content>broken</user>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        assertEquals(1, page!!.items.size)
+        assertEquals("Amy", page.items[0].userName)
+        assertEquals("broken", page.items[0].content)
+    }
+
+    @Test
+    fun parseReviewReplyPage_malformedReply_matchesWholeAttributeNames() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <page maxnum="99" num="4"/>
+              <item xtimestamp="20000101000000" timestamp="20240518150109">
+                <user xuid="9" uid="7">Amy</user>
+                <content>broken</user>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        assertEquals(4, page!!.totalPages)
+        assertEquals(7, page.items[0].uid)
+        assertEquals("2024-05-18 15:01", page.items[0].replyTimeFormatted)
+    }
+
+    @Test
+    fun parseReviewReplyPage_malformedReply_keepsLiteralUserTagInsideContent() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <item timestamp="20240518150109">
+                <user uid="7">Amy</user>
+                <content>use the </user> tag</content>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        assertEquals("use the </user> tag", page!!.items[0].content)
+    }
+
+    @Test
+    fun parseReviewReplyPage_malformedReply_decodesOnlyValidCharacterReferences() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <item timestamp="20240518150109">
+                <user uid="7">Amy</user>
+                <content>&#x1F600; &#xD800; &#55357; &#0; &#65;</user>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        // Surrogates and NUL are not XML characters: they stay as written, never as lone surrogates.
+        assertEquals("\uD83D\uDE00 &#xD800; &#55357; &#0; A", page!!.items[0].content)
+    }
+
     @Test
     fun parseNovelFullMetaAndRejectNonMetadataXml() {
         val validXml = """
