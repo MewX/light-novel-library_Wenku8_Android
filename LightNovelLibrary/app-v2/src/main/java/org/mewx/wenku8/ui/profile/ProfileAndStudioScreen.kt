@@ -117,6 +117,11 @@ object ProfileStudioTestTags {
     const val PARA_DIST_SLIDER = "profile_para_dist_slider"
     const val EDGE_DIST_SLIDER = "profile_edge_dist_slider"
     const val RESET_TYPOGRAPHY_BUTTON = "profile_reset_typography_button"
+    const val CAPTION_LAYOUT_EXPAND_BUTTON = "profile_caption_layout_expand_button"
+    const val CAPTION_AUTO_AVOID_SWITCH = "profile_caption_auto_avoid_switch"
+    const val CAPTION_HORIZONTAL_SLIDER = "profile_caption_horizontal_slider"
+    const val CAPTION_VERTICAL_SLIDER = "profile_caption_vertical_slider"
+    const val CAPTION_RESET_BUTTON = "profile_caption_reset_button"
     const val VOLUME_PAGING_SWITCH = "profile_volume_paging_switch"
     const val FAST_CLEAN_BUTTON = "profile_fast_clean_button"
     const val DEEP_CLEAN_BUTTON = "profile_deep_clean_button"
@@ -203,6 +208,11 @@ fun ProfileAndStudioScreen(
         paragraphDistanceDp: Int,
         pageEdgeDistanceDp: Int,
     ) -> Unit = { _, _, _, _ -> },
+    onReaderCaptionLayoutChanged: (
+        autoAvoidCorners: Boolean,
+        horizontalInsetDp: Int,
+        verticalInsetDp: Int,
+    ) -> Unit = { _, _, _ -> },
     onReaderCustomFontPathChanged: (String) -> Unit = {},
     onReaderCustomBackgroundPathChanged: (String) -> Unit = {},
     onVolumeKeyPagingChanged: (Boolean) -> Unit = {},
@@ -258,6 +268,7 @@ fun ProfileAndStudioScreen(
             onAppLanguageSelected = onAppLanguageSelected,
             onEinkModeChanged = onEinkModeChanged,
             onReaderTypographyChanged = onReaderTypographyChanged,
+            onReaderCaptionLayoutChanged = onReaderCaptionLayoutChanged,
             onReaderCustomFontPathChanged = onReaderCustomFontPathChanged,
             onReaderCustomBackgroundPathChanged = onReaderCustomBackgroundPathChanged,
             onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,

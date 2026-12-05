@@ -22,6 +22,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,6 +82,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingToolbarDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -288,6 +290,13 @@ object ReaderTestTags {
     const val SWITCH_VOLUME_KEYS = "reader_switch_volume_keys"
     const val SWITCH_KEEP_SCREEN_ON = "reader_switch_keep_screen_on"
     const val SWITCH_EDGE_BRIGHTNESS = "reader_switch_edge_brightness"
+    const val OPEN_CAPTION_CALIBRATION_BUTTON = "reader_open_caption_calibration_button"
+    const val CAPTION_CALIBRATION_CARD = "reader_caption_calibration_card"
+    const val CAPTION_AUTO_AVOID_CORNERS_SWITCH = "reader_caption_auto_avoid_corners_switch"
+    const val SLIDER_CAPTION_HORIZONTAL_INSET = "reader_slider_caption_horizontal_inset"
+    const val SLIDER_CAPTION_VERTICAL_INSET = "reader_slider_caption_vertical_inset"
+    const val CAPTION_CALIBRATION_RESET_BUTTON = "reader_caption_calibration_reset_button"
+    const val CAPTION_CALIBRATION_DONE_BUTTON = "reader_caption_calibration_done_button"
     const val HUD_SEARCH_BUTTON = "reader_hud_search_button"
     const val ACTION_TTS = "reader_action_tts"
     const val SEARCH_SHEET = "reader_search_sheet"
@@ -863,6 +872,11 @@ fun UnifiedReaderScreen(
         paragraphDistanceDp: Int,
         pageEdgeDistanceDp: Int,
     ) -> Unit,
+    onReaderCaptionLayoutChanged: (
+        autoAvoidCorners: Boolean,
+        horizontalInsetDp: Int,
+        verticalInsetDp: Int,
+    ) -> Unit = { _, _, _ -> },
     onReaderCustomFontPathChanged: (String) -> Unit = {},
     onReaderCustomBackgroundPathChanged: (String) -> Unit = {},
     onReaderPageTurnModeChanged: (ReaderPageTurnMode) -> Unit = {},
@@ -945,6 +959,7 @@ fun UnifiedReaderScreen(
     // HUD & overlay panel states.
     var isHudVisible by rememberSaveable { mutableStateOf(false) }
     var isTypographyPanelOpen by rememberSaveable { mutableStateOf(false) }
+    var isCaptionCalibrationOpen by rememberSaveable { mutableStateOf(false) }
     var activeDraggingSlider by remember { mutableStateOf<ReaderTypographySliderField?>(null) }
     var dragLockedAnchor by remember { mutableStateOf<ReadingAnchor?>(null) }
 
@@ -1388,6 +1403,9 @@ fun UnifiedReaderScreen(
 
     BackHandler(enabled = activeArtbookState == null) {
         when {
+            isCaptionCalibrationOpen -> {
+                isCaptionCalibrationOpen = false
+            }
             isTypographyPanelOpen -> {
                 activeDraggingSlider = null
                 dragLockedAnchor = null
@@ -1407,7 +1425,7 @@ fun UnifiedReaderScreen(
     // Bypass volume-key page turning while any modal/artbook is open OR while TTS is actively
     // speaking so hardware volume keys naturally adjust speech audio volume!
     val latestIsModalOrStudioOpen by rememberUpdatedState(
-        isAnyModalOpen || isTypographyPanelOpen || ttsUiState.isSpeaking,
+        isAnyModalOpen || isTypographyPanelOpen || isCaptionCalibrationOpen || ttsUiState.isSpeaking,
     )
     val latestSnapshotForKey by rememberUpdatedState(snapshot)
     val latestPageTurnMode by rememberUpdatedState(preferences.readerPageTurnMode)
@@ -2575,6 +2593,7 @@ fun UnifiedReaderScreen(
             parchmentAssets = parchmentAssets,
             contentSafeInsets = readerSafeInsets,
             captionGeometry = captionGeometry,
+            showCaptionCalibrationGuides = isCaptionCalibrationOpen,
             isDualColumnSpread = spreadGeometry.isDualColumn,
             dualColumnSpineCenterXPx = if (spreadGeometry.isDualColumn) {
                 spreadGeometry.spineCenterXPx + safeLeftPx
@@ -2584,7 +2603,9 @@ fun UnifiedReaderScreen(
             novelTitle = launchRequest.novelTitle,
             onTapZoneAction = { action ->
                 sessionTracker.onUserActivity(latestMonotonicClock())
-                if (isTypographyPanelOpen) {
+                if (isCaptionCalibrationOpen) {
+                    isCaptionCalibrationOpen = false
+                } else if (isTypographyPanelOpen) {
                     interruptedStepRef[0] = null
                     activeDraggingSlider = null
                     dragLockedAnchor = null
@@ -3179,7 +3200,7 @@ fun UnifiedReaderScreen(
                 modifier = Modifier.padding(bottom = 8.dp),
             )
 
-            if (ttsUiState.isSessionOpen && activeDraggingSlider == null && !isTypographyPanelOpen) {
+            if (ttsUiState.isSessionOpen && activeDraggingSlider == null && !isTypographyPanelOpen && !isCaptionCalibrationOpen) {
                 ReaderTtsFloatingBar(
                     state = ttsUiState,
                     onTogglePlayPause = { ttsController.togglePlayPause(latestAppLang) },
@@ -3344,6 +3365,9 @@ fun UnifiedReaderScreen(
                     volumeKeyPagingEnabled = preferences.volumeKeyPagingEnabled,
                     keepScreenOnEnabled = preferences.readerKeepScreenOn,
                     edgeBrightnessDragEnabled = preferences.readerEdgeBrightnessDragEnabled,
+                    captionAutoAvoidCorners = liveCaptionAutoAvoidCorners,
+                    captionHorizontalInsetDp = liveCaptionHorizontalInsetDp,
+                    captionVerticalInsetDp = liveCaptionVerticalInsetDp,
                     canImportCustomAssets = storageAndCacheRepository != null,
                     onSliderDragValueChanged = { field, newValue ->
                         if (activeDraggingSlider != field) {
@@ -3389,6 +3413,13 @@ fun UnifiedReaderScreen(
                     onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
                     onKeepScreenOnChanged = onReaderKeepScreenOnChanged,
                     onEdgeBrightnessDragChanged = onReaderEdgeBrightnessDragChanged,
+                    onOpenCaptionCalibration = {
+                        activeDraggingSlider = null
+                        dragLockedAnchor = null
+                        isTypographyPanelOpen = false
+                        isHudVisible = false
+                        isCaptionCalibrationOpen = true
+                    },
                 )
             } else if (isHudVisible) {
                 // Chapter Scrubber Card + M3e HorizontalFloatingToolbar
@@ -3837,6 +3868,71 @@ fun UnifiedReaderScreen(
                         )
                     }
                 }
+            }
+        }
+
+        // Centered Live Caption Calibration Card: leaves all four physical display corners,
+        // running header, and running footer 100% unobstructed while adjusting (#257).
+        if (isCaptionCalibrationOpen) {
+            val captionReserveTotalDp = with(density) {
+                (captionGeometry.headerEdgeReservePx + captionGeometry.footerEdgeReservePx).toDp()
+            }
+            val calibrationMaxHeightDp = (paneMaxHeightDp - captionReserveTotalDp - 32.dp)
+                .coerceAtLeast(180.dp)
+                .coerceAtMost(420.dp)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 20.dp),
+            ) {
+                ReaderCaptionCalibrationCard(
+                    autoAvoidCorners = liveCaptionAutoAvoidCorners,
+                    horizontalInsetDp = liveCaptionHorizontalInsetDp,
+                    verticalInsetDp = liveCaptionVerticalInsetDp,
+                    hasDetectedRoundedCorners = displayCornerRadiiPx.hasAnyRoundedCorner,
+                    isCornerApiSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
+                    maxHeightDp = calibrationMaxHeightDp,
+                    onAutoAvoidCornersChanged = { enabled ->
+                        liveCaptionAutoAvoidCorners = enabled
+                        onReaderCaptionLayoutChanged(
+                            enabled,
+                            liveCaptionHorizontalInsetDp,
+                            liveCaptionVerticalInsetDp,
+                        )
+                    },
+                    onHorizontalInsetChanged = { newValue ->
+                        liveCaptionHorizontalInsetDp = newValue
+                    },
+                    onVerticalInsetChanged = { newValue ->
+                        liveCaptionVerticalInsetDp = newValue
+                    },
+                    onCommitChanges = {
+                        onReaderCaptionLayoutChanged(
+                            liveCaptionAutoAvoidCorners,
+                            liveCaptionHorizontalInsetDp,
+                            liveCaptionVerticalInsetDp,
+                        )
+                    },
+                    onResetDefaults = {
+                        liveCaptionAutoAvoidCorners = Wenku8UserPreferences.DEFAULT_READER_CAPTION_AUTO_AVOID_CORNERS
+                        liveCaptionHorizontalInsetDp = Wenku8UserPreferences.DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP
+                        liveCaptionVerticalInsetDp = Wenku8UserPreferences.DEFAULT_READER_CAPTION_VERTICAL_INSET_DP
+                        onReaderCaptionLayoutChanged(
+                            liveCaptionAutoAvoidCorners,
+                            liveCaptionHorizontalInsetDp,
+                            liveCaptionVerticalInsetDp,
+                        )
+                    },
+                    onDone = {
+                        onReaderCaptionLayoutChanged(
+                            liveCaptionAutoAvoidCorners,
+                            liveCaptionHorizontalInsetDp,
+                            liveCaptionVerticalInsetDp,
+                        )
+                        isCaptionCalibrationOpen = false
+                    },
+                )
             }
         }
 
@@ -4465,6 +4561,9 @@ private fun ReaderTypographyReflowOverlay(
     volumeKeyPagingEnabled: Boolean,
     keepScreenOnEnabled: Boolean,
     edgeBrightnessDragEnabled: Boolean,
+    captionAutoAvoidCorners: Boolean,
+    captionHorizontalInsetDp: Int,
+    captionVerticalInsetDp: Int,
     canImportCustomAssets: Boolean,
     onSliderDragValueChanged: (ReaderTypographySliderField, Int) -> Unit,
     onSliderDragFinished: () -> Unit,
@@ -4479,6 +4578,7 @@ private fun ReaderTypographyReflowOverlay(
     onVolumeKeyPagingChanged: (Boolean) -> Unit,
     onKeepScreenOnChanged: (Boolean) -> Unit,
     onEdgeBrightnessDragChanged: (Boolean) -> Unit,
+    onOpenCaptionCalibration: () -> Unit,
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -4810,6 +4910,51 @@ private fun ReaderTypographyReflowOverlay(
                     )
                 }
 
+                HorizontalDivider()
+
+                // Quiet progressive-disclosure entry for running header/footer & corner calibration (#257)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenCaptionCalibration)
+                        .padding(vertical = 4.dp),
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.reader_caption_layout_title),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = resolveReaderCaptionLayoutSummaryText(
+                                autoAvoidCorners = captionAutoAvoidCorners,
+                                horizontalInsetDp = captionHorizontalInsetDp,
+                                verticalInsetDp = captionVerticalInsetDp,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenCaptionCalibration,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag(ReaderTestTags.OPEN_CAPTION_CALIBRATION_BUTTON),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.reader_caption_layout_adjust_action),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+
+                HorizontalDivider()
+
                 ReaderToggleSettingRow(
                     title = "音量键翻页",
                     subtitle = "单步不连跳，自动拦截系统音量弹窗",
@@ -4831,6 +4976,138 @@ private fun ReaderTypographyReflowOverlay(
                     switchTag = ReaderTestTags.SWITCH_EDGE_BRIGHTNESS,
                     onCheckedChange = onEdgeBrightnessDragChanged,
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Compact centered floating calibration card for running header/footer corner avoidance and manual
+ * insets (`Issue #257`). Positioned at screen center with HUD bars hidden so all four physical
+ * display corners stay 100% visible while dragging sliders or stepping offsets.
+ */
+@Composable
+private fun ReaderCaptionCalibrationCard(
+    autoAvoidCorners: Boolean,
+    horizontalInsetDp: Int,
+    verticalInsetDp: Int,
+    hasDetectedRoundedCorners: Boolean,
+    isCornerApiSupported: Boolean,
+    maxHeightDp: Dp,
+    onAutoAvoidCornersChanged: (Boolean) -> Unit,
+    onHorizontalInsetChanged: (Int) -> Unit,
+    onVerticalInsetChanged: (Int) -> Unit,
+    onCommitChanges: () -> Unit,
+    onResetDefaults: () -> Unit,
+    onDone: () -> Unit,
+) {
+    val isEinkMode = LocalEinkMode.current
+    val cardShape = MaterialTheme.shapes.extraLarge
+    val containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(
+        alpha = if (isEinkMode) 1f else 0.94f,
+    )
+    val isCustomized = autoAvoidCorners != Wenku8UserPreferences.DEFAULT_READER_CAPTION_AUTO_AVOID_CORNERS ||
+        horizontalInsetDp != Wenku8UserPreferences.DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP ||
+        verticalInsetDp != Wenku8UserPreferences.DEFAULT_READER_CAPTION_VERTICAL_INSET_DP
+    val autoAvoidSubtitle = when {
+        !isCornerApiSupported -> stringResource(R.string.reader_caption_auto_avoid_desc_unsupported)
+        hasDetectedRoundedCorners -> stringResource(R.string.reader_caption_auto_avoid_desc_detected)
+        else -> stringResource(R.string.reader_caption_auto_avoid_desc_none)
+    }
+
+    Surface(
+        shape = cardShape,
+        color = containerColor,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = if (isEinkMode) 0.dp else 4.dp,
+        shadowElevation = if (isEinkMode) 0.dp else 6.dp,
+        modifier = Modifier
+            .widthIn(max = 360.dp)
+            .fillMaxWidth()
+            .heightIn(max = maxHeightDp)
+            .einkHairlineBorder(cardShape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {}
+            .testTag(ReaderTestTags.CAPTION_CALIBRATION_CARD),
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = stringResource(R.string.reader_caption_calibration_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = stringResource(R.string.reader_caption_calibration_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            ReaderToggleSettingRow(
+                title = stringResource(R.string.reader_caption_auto_avoid_title),
+                subtitle = autoAvoidSubtitle,
+                checked = autoAvoidCorners,
+                switchTag = ReaderTestTags.CAPTION_AUTO_AVOID_CORNERS_SWITCH,
+                onCheckedChange = onAutoAvoidCornersChanged,
+            )
+
+            TypographySliderRow(
+                label = stringResource(R.string.reader_caption_horizontal_inset_format, horizontalInsetDp),
+                value = horizontalInsetDp,
+                baseRange = Wenku8UserPreferences.MIN_READER_CAPTION_HORIZONTAL_INSET_DP..Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
+                absoluteMax = Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
+                sliderTag = ReaderTestTags.SLIDER_CAPTION_HORIZONTAL_INSET,
+                isCapsuleMode = false,
+                onValueChange = onHorizontalInsetChanged,
+                onValueChangeFinished = onCommitChanges,
+            )
+
+            TypographySliderRow(
+                label = stringResource(R.string.reader_caption_vertical_inset_format, verticalInsetDp),
+                value = verticalInsetDp,
+                baseRange = Wenku8UserPreferences.MIN_READER_CAPTION_VERTICAL_INSET_DP..Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
+                absoluteMax = Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
+                sliderTag = ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET,
+                isCapsuleMode = false,
+                onValueChange = onVerticalInsetChanged,
+                onValueChangeFinished = onCommitChanges,
+            )
+
+            Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                TextButton(
+                    enabled = isCustomized,
+                    onClick = onResetDefaults,
+                    modifier = Modifier.testTag(ReaderTestTags.CAPTION_CALIBRATION_RESET_BUTTON),
+                ) {
+                    Text(
+                        text = stringResource(R.string.reader_caption_calibration_reset),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                FilledTonalButton(
+                    onClick = onDone,
+                    modifier = Modifier.testTag(ReaderTestTags.CAPTION_CALIBRATION_DONE_BUTTON),
+                ) {
+                    Text(
+                        text = stringResource(R.string.reader_caption_calibration_done),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
         }
     }

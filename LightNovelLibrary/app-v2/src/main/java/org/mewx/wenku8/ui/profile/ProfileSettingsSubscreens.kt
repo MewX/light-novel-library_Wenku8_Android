@@ -128,6 +128,7 @@ import org.mewx.wenku8.data.repository.StorageAndCacheRepository
 import org.mewx.wenku8.reader.model.ReaderColumnMode
 import org.mewx.wenku8.ui.components.TooltipIconButton
 import org.mewx.wenku8.ui.navigation.DefaultHomeDestination
+import org.mewx.wenku8.ui.reader.resolveReaderCaptionLayoutSummaryText
 import org.mewx.wenku8.ui.reader.resolveReaderFlowBodyTextStyle
 import org.mewx.wenku8.ui.theme.AppScreenOrientationMode
 import org.mewx.wenku8.ui.theme.LocalEinkMode
@@ -463,6 +464,11 @@ fun ProfileSettingsSubscreen(
         paragraphDistanceDp: Int,
         pageEdgeDistanceDp: Int,
     ) -> Unit,
+    onReaderCaptionLayoutChanged: (
+        autoAvoidCorners: Boolean,
+        horizontalInsetDp: Int,
+        verticalInsetDp: Int,
+    ) -> Unit = { _, _, _ -> },
     onReaderCustomFontPathChanged: (String) -> Unit,
     onReaderCustomBackgroundPathChanged: (String) -> Unit,
     onVolumeKeyPagingChanged: (Boolean) -> Unit,
@@ -558,6 +564,7 @@ fun ProfileSettingsSubscreen(
                         pinPreviewAtTop = maxHeight >= 540.dp,
                         storageAndCacheRepository = storageAndCacheRepository,
                         onTypographyChanged = onReaderTypographyChanged,
+                        onCaptionLayoutChanged = onReaderCaptionLayoutChanged,
                         onCustomFontPathChanged = onReaderCustomFontPathChanged,
                         onCustomBackgroundPathChanged = onReaderCustomBackgroundPathChanged,
                         onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
@@ -806,6 +813,11 @@ private fun ReaderTypographySettingsBody(
         paragraphDistanceDp: Int,
         pageEdgeDistanceDp: Int,
     ) -> Unit,
+    onCaptionLayoutChanged: (
+        autoAvoidCorners: Boolean,
+        horizontalInsetDp: Int,
+        verticalInsetDp: Int,
+    ) -> Unit = { _, _, _ -> },
     onCustomFontPathChanged: (String) -> Unit,
     onCustomBackgroundPathChanged: (String) -> Unit,
     onVolumeKeyPagingChanged: (Boolean) -> Unit,
@@ -821,6 +833,7 @@ private fun ReaderTypographySettingsBody(
     )
     val coroutineScope = rememberCoroutineScope()
     var assetErrorText by rememberSaveable { mutableStateOf<String?>(null) }
+    var isCaptionLayoutExpanded by rememberSaveable { mutableStateOf(false) }
     val fontInvalidMessage = stringResource(R.string.profile_reader_font_invalid)
 
     val customReaderFontLauncher = rememberLauncherForActivityResult(
@@ -1116,6 +1129,177 @@ private fun ReaderTypographySettingsBody(
                                     onClick = { onReaderColumnModeChanged(mode) },
                                     label = { Text(stringResource(labelRes)) },
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "reader_caption_layout") {
+                val isCaptionCustomized =
+                    preferences.readerCaptionAutoAvoidCorners != Wenku8UserPreferences.DEFAULT_READER_CAPTION_AUTO_AVOID_CORNERS ||
+                        preferences.readerCaptionHorizontalInsetDp != Wenku8UserPreferences.DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP ||
+                        preferences.readerCaptionVerticalInsetDp != Wenku8UserPreferences.DEFAULT_READER_CAPTION_VERTICAL_INSET_DP
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    ),
+                    shape = MaterialTheme.shapes.large,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .einkHairlineBorder(MaterialTheme.shapes.large),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { isCaptionLayoutExpanded = !isCaptionLayoutExpanded },
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.reader_caption_layout_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    text = resolveReaderCaptionLayoutSummaryText(
+                                        autoAvoidCorners = preferences.readerCaptionAutoAvoidCorners,
+                                        horizontalInsetDp = preferences.readerCaptionHorizontalInsetDp,
+                                        verticalInsetDp = preferences.readerCaptionVerticalInsetDp,
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            TextButton(
+                                onClick = { isCaptionLayoutExpanded = !isCaptionLayoutExpanded },
+                                modifier = Modifier.testTag(ProfileStudioTestTags.CAPTION_LAYOUT_EXPAND_BUTTON),
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        if (isCaptionLayoutExpanded) {
+                                            R.string.profile_reader_caption_collapse
+                                        } else {
+                                            R.string.profile_reader_caption_expand
+                                        },
+                                    ),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+
+                        if (isCaptionLayoutExpanded) {
+                            HorizontalDivider()
+                            Text(
+                                text = stringResource(R.string.profile_reader_caption_live_tip),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.reader_caption_auto_avoid_title),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = stringResource(
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                                R.string.reader_caption_auto_avoid_desc_detected
+                                            } else {
+                                                R.string.reader_caption_auto_avoid_desc_unsupported
+                                            },
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = preferences.readerCaptionAutoAvoidCorners,
+                                    onCheckedChange = { enabled ->
+                                        onCaptionLayoutChanged(
+                                            enabled,
+                                            preferences.readerCaptionHorizontalInsetDp,
+                                            preferences.readerCaptionVerticalInsetDp,
+                                        )
+                                    },
+                                    modifier = Modifier.testTag(ProfileStudioTestTags.CAPTION_AUTO_AVOID_SWITCH),
+                                )
+                            }
+
+                            LabeledIntSliderRow(
+                                label = stringResource(
+                                    R.string.reader_caption_horizontal_inset_format,
+                                    preferences.readerCaptionHorizontalInsetDp,
+                                ),
+                                value = preferences.readerCaptionHorizontalInsetDp,
+                                valueRange = Wenku8UserPreferences.MIN_READER_CAPTION_HORIZONTAL_INSET_DP..Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
+                                absoluteMax = Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
+                                sliderTestTag = ProfileStudioTestTags.CAPTION_HORIZONTAL_SLIDER,
+                                onValueSelected = { newHorizontal ->
+                                    onCaptionLayoutChanged(
+                                        preferences.readerCaptionAutoAvoidCorners,
+                                        newHorizontal,
+                                        preferences.readerCaptionVerticalInsetDp,
+                                    )
+                                },
+                            )
+
+                            LabeledIntSliderRow(
+                                label = stringResource(
+                                    R.string.reader_caption_vertical_inset_format,
+                                    preferences.readerCaptionVerticalInsetDp,
+                                ),
+                                value = preferences.readerCaptionVerticalInsetDp,
+                                valueRange = Wenku8UserPreferences.MIN_READER_CAPTION_VERTICAL_INSET_DP..Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
+                                absoluteMax = Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
+                                sliderTestTag = ProfileStudioTestTags.CAPTION_VERTICAL_SLIDER,
+                                onValueSelected = { newVertical ->
+                                    onCaptionLayoutChanged(
+                                        preferences.readerCaptionAutoAvoidCorners,
+                                        preferences.readerCaptionHorizontalInsetDp,
+                                        newVertical,
+                                    )
+                                },
+                            )
+
+                            Row(
+                                horizontalArrangement = Arrangement.End,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                TextButton(
+                                    enabled = isCaptionCustomized,
+                                    onClick = {
+                                        onCaptionLayoutChanged(
+                                            Wenku8UserPreferences.DEFAULT_READER_CAPTION_AUTO_AVOID_CORNERS,
+                                            Wenku8UserPreferences.DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP,
+                                            Wenku8UserPreferences.DEFAULT_READER_CAPTION_VERTICAL_INSET_DP,
+                                        )
+                                    },
+                                    modifier = Modifier.testTag(ProfileStudioTestTags.CAPTION_RESET_BUTTON),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.reader_caption_calibration_reset),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             }
                         }
                     }

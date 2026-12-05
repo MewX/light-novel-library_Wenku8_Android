@@ -14,10 +14,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import org.mewx.wenku8.R
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.reader.engine.ReaderLayoutConfig
 import kotlin.math.sqrt
@@ -389,3 +391,26 @@ private fun clampHorizontalPairToViewport(
 
 private fun sanitizeNonNegativePx(value: Float): Float =
     if (value.isFinite() && value > 0f) value else 0f
+
+/**
+ * Concise localized summary describing the current reader caption corner-avoidance & offset state,
+ * shared between the in-reader Typography panel entry and Profile Reader Settings (`Issue #257`).
+ */
+@Composable
+internal fun resolveReaderCaptionLayoutSummaryText(
+    autoAvoidCorners: Boolean,
+    horizontalInsetDp: Int,
+    verticalInsetDp: Int,
+): String {
+    val hasCustomOffsets = horizontalInsetDp > 0 || verticalInsetDp > 0
+    return when {
+        autoAvoidCorners && !hasCustomOffsets ->
+            stringResource(R.string.reader_caption_layout_summary_auto)
+        autoAvoidCorners ->
+            stringResource(R.string.reader_caption_layout_summary_auto_custom, horizontalInsetDp, verticalInsetDp)
+        !hasCustomOffsets ->
+            stringResource(R.string.reader_caption_layout_summary_manual_default)
+        else ->
+            stringResource(R.string.reader_caption_layout_summary_manual_custom, horizontalInsetDp, verticalInsetDp)
+    }
+}
