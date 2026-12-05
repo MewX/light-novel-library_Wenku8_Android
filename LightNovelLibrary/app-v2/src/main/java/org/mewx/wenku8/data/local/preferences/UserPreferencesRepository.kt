@@ -60,6 +60,9 @@ data class Wenku8UserPreferences(
     val readerLineDistanceDp: Int = DEFAULT_READER_LINE_DISTANCE_DP,
     val readerParagraphDistanceDp: Int = DEFAULT_READER_PARAGRAPH_DISTANCE_DP,
     val readerPageEdgeDistanceDp: Int = DEFAULT_READER_PAGE_EDGE_DISTANCE_DP,
+    val readerCaptionAutoAvoidCorners: Boolean = DEFAULT_READER_CAPTION_AUTO_AVOID_CORNERS,
+    val readerCaptionHorizontalInsetDp: Int = DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP,
+    val readerCaptionVerticalInsetDp: Int = DEFAULT_READER_CAPTION_VERTICAL_INSET_DP,
     val readerCustomFontPath: String = "",
     val readerCustomBackgroundPath: String = "",
     val readerPageTurnMode: ReaderPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
@@ -112,6 +115,14 @@ data class Wenku8UserPreferences(
         const val MIN_READER_PAGE_EDGE_DISTANCE_DP = 0
         const val MAX_READER_PAGE_EDGE_DISTANCE_DP = 96
         const val DEFAULT_READER_PAGE_EDGE_DISTANCE_DP = 8
+
+        const val DEFAULT_READER_CAPTION_AUTO_AVOID_CORNERS = true
+        const val MIN_READER_CAPTION_HORIZONTAL_INSET_DP = 0
+        const val MAX_READER_CAPTION_HORIZONTAL_INSET_DP = 48
+        const val DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP = 0
+        const val MIN_READER_CAPTION_VERTICAL_INSET_DP = 0
+        const val MAX_READER_CAPTION_VERTICAL_INSET_DP = 24
+        const val DEFAULT_READER_CAPTION_VERTICAL_INSET_DP = 0
 
         const val MIN_TTS_SPEECH_RATE = 0.5f
         const val MAX_TTS_SPEECH_RATE = 2.5f
@@ -286,6 +297,24 @@ class UserPreferencesRepository(
             prefs[Keys.READER_PAGE_EDGE_DISTANCE_DP] = pageEdgeDistanceDp.coerceIn(
                 Wenku8UserPreferences.MIN_READER_PAGE_EDGE_DISTANCE_DP,
                 Wenku8UserPreferences.MAX_READER_PAGE_EDGE_DISTANCE_DP,
+            )
+        }
+    }
+
+    suspend fun setReaderCaptionLayout(
+        autoAvoidCorners: Boolean,
+        horizontalInsetDp: Int,
+        verticalInsetDp: Int,
+    ) {
+        dataStore.edit { prefs ->
+            prefs[Keys.READER_CAPTION_AUTO_AVOID_CORNERS] = autoAvoidCorners
+            prefs[Keys.READER_CAPTION_HORIZONTAL_INSET_DP] = horizontalInsetDp.coerceIn(
+                Wenku8UserPreferences.MIN_READER_CAPTION_HORIZONTAL_INSET_DP,
+                Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
+            )
+            prefs[Keys.READER_CAPTION_VERTICAL_INSET_DP] = verticalInsetDp.coerceIn(
+                Wenku8UserPreferences.MIN_READER_CAPTION_VERTICAL_INSET_DP,
+                Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
             )
         }
     }
@@ -571,6 +600,15 @@ class UserPreferencesRepository(
                 Wenku8UserPreferences.MIN_READER_PAGE_EDGE_DISTANCE_DP,
                 Wenku8UserPreferences.MAX_READER_PAGE_EDGE_DISTANCE_DP,
             )
+            prefs[Keys.READER_CAPTION_AUTO_AVOID_CORNERS] = imported.readerCaptionAutoAvoidCorners
+            prefs[Keys.READER_CAPTION_HORIZONTAL_INSET_DP] = imported.readerCaptionHorizontalInsetDp.coerceIn(
+                Wenku8UserPreferences.MIN_READER_CAPTION_HORIZONTAL_INSET_DP,
+                Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
+            )
+            prefs[Keys.READER_CAPTION_VERTICAL_INSET_DP] = imported.readerCaptionVerticalInsetDp.coerceIn(
+                Wenku8UserPreferences.MIN_READER_CAPTION_VERTICAL_INSET_DP,
+                Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
+            )
             prefs[Keys.READER_CUSTOM_FONT_PATH] = imported.readerCustomFontPath
             prefs[Keys.READER_CUSTOM_BG_PATH] = imported.readerCustomBackgroundPath
             prefs[Keys.READER_PAGE_TURN_MODE] = imported.readerPageTurnMode.name
@@ -673,6 +711,18 @@ class UserPreferencesRepository(
                 Wenku8UserPreferences.MIN_READER_PAGE_EDGE_DISTANCE_DP,
                 Wenku8UserPreferences.MAX_READER_PAGE_EDGE_DISTANCE_DP,
             ),
+            readerCaptionAutoAvoidCorners = prefs[Keys.READER_CAPTION_AUTO_AVOID_CORNERS]
+                ?: Wenku8UserPreferences.DEFAULT_READER_CAPTION_AUTO_AVOID_CORNERS,
+            readerCaptionHorizontalInsetDp = (prefs[Keys.READER_CAPTION_HORIZONTAL_INSET_DP]
+                ?: Wenku8UserPreferences.DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP).coerceIn(
+                Wenku8UserPreferences.MIN_READER_CAPTION_HORIZONTAL_INSET_DP,
+                Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
+            ),
+            readerCaptionVerticalInsetDp = (prefs[Keys.READER_CAPTION_VERTICAL_INSET_DP]
+                ?: Wenku8UserPreferences.DEFAULT_READER_CAPTION_VERTICAL_INSET_DP).coerceIn(
+                Wenku8UserPreferences.MIN_READER_CAPTION_VERTICAL_INSET_DP,
+                Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
+            ),
             readerCustomFontPath = prefs[Keys.READER_CUSTOM_FONT_PATH] ?: "",
             readerCustomBackgroundPath = prefs[Keys.READER_CUSTOM_BG_PATH] ?: "",
             readerPageTurnMode = pageTurnMode,
@@ -740,6 +790,9 @@ class UserPreferencesRepository(
         val READER_LINE_DISTANCE_DP = intPreferencesKey("reader_line_distance_dp")
         val READER_PARAGRAPH_DISTANCE_DP = intPreferencesKey("reader_paragraph_distance_dp")
         val READER_PAGE_EDGE_DISTANCE_DP = intPreferencesKey("reader_page_edge_distance_dp")
+        val READER_CAPTION_AUTO_AVOID_CORNERS = booleanPreferencesKey("reader_caption_auto_avoid_corners")
+        val READER_CAPTION_HORIZONTAL_INSET_DP = intPreferencesKey("reader_caption_horizontal_inset_dp")
+        val READER_CAPTION_VERTICAL_INSET_DP = intPreferencesKey("reader_caption_vertical_inset_dp")
         val READER_CUSTOM_FONT_PATH = stringPreferencesKey("reader_custom_font_path")
         val READER_CUSTOM_BG_PATH = stringPreferencesKey("reader_custom_bg_path")
         val READER_PAGE_TURN_MODE = stringPreferencesKey("reader_page_turn_mode")

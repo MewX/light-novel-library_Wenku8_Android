@@ -714,6 +714,9 @@ class BackupArchiveRepository(
             put("readerLineDistanceDp", prefs.readerLineDistanceDp)
             put("readerParagraphDistanceDp", prefs.readerParagraphDistanceDp)
             put("readerPageEdgeDistanceDp", prefs.readerPageEdgeDistanceDp)
+            put("readerCaptionAutoAvoidCorners", prefs.readerCaptionAutoAvoidCorners)
+            put("readerCaptionHorizontalInsetDp", prefs.readerCaptionHorizontalInsetDp)
+            put("readerCaptionVerticalInsetDp", prefs.readerCaptionVerticalInsetDp)
             put("readerCustomFontToken", portableCustomToken(prefs.readerCustomFontPath, CustomAssetSlot.READER_FONT))
             put("readerCustomBgToken", portableCustomToken(prefs.readerCustomBackgroundPath, CustomAssetSlot.READER_BACKGROUND))
             put("readerPageTurnMode", prefs.readerPageTurnMode.name)
@@ -787,6 +790,18 @@ class BackupArchiveRepository(
             readerLineDistanceDp = obj.optInt("readerLineDistanceDp", fallbackPrefs.readerLineDistanceDp),
             readerParagraphDistanceDp = obj.optInt("readerParagraphDistanceDp", fallbackPrefs.readerParagraphDistanceDp),
             readerPageEdgeDistanceDp = obj.optInt("readerPageEdgeDistanceDp", fallbackPrefs.readerPageEdgeDistanceDp),
+            readerCaptionAutoAvoidCorners = obj.optBoolean(
+                "readerCaptionAutoAvoidCorners",
+                fallbackPrefs.readerCaptionAutoAvoidCorners,
+            ),
+            readerCaptionHorizontalInsetDp = obj.optInt(
+                "readerCaptionHorizontalInsetDp",
+                fallbackPrefs.readerCaptionHorizontalInsetDp,
+            ),
+            readerCaptionVerticalInsetDp = obj.optInt(
+                "readerCaptionVerticalInsetDp",
+                fallbackPrefs.readerCaptionVerticalInsetDp,
+            ),
             readerCustomFontPath = resolveCustomToken(obj.optString("readerCustomFontToken", ""), CustomAssetSlot.READER_FONT),
             readerCustomBackgroundPath = resolveCustomToken(obj.optString("readerCustomBgToken", ""), CustomAssetSlot.READER_BACKGROUND),
             readerPageTurnMode = pageTurnMode,

@@ -652,12 +652,17 @@ class ProfileAndBackupTest {
                     PreferenceDataStoreFactory.create(scope = backgroundScope) { destPrefsFile },
                 )
 
-                // Tablet-sized typography persisted on source device
+                // Tablet-sized typography + custom caption layout persisted on source device
                 sourcePrefsRepo.setReaderTypography(
                     fontSizeSp = 64,
                     lineDistanceDp = 52,
                     paragraphDistanceDp = 84,
                     pageEdgeDistanceDp = 76,
+                )
+                sourcePrefsRepo.setReaderCaptionLayout(
+                    autoAvoidCorners = false,
+                    horizontalInsetDp = 22,
+                    verticalInsetDp = 10,
                 )
 
                 val sourceBackupRepo = BackupArchiveRepository(
@@ -698,8 +703,11 @@ class ProfileAndBackupTest {
                 assertEquals(52, exportedJson.getInt("readerLineDistanceDp"))
                 assertEquals(84, exportedJson.getInt("readerParagraphDistanceDp"))
                 assertEquals(76, exportedJson.getInt("readerPageEdgeDistanceDp"))
+                assertFalse(exportedJson.getBoolean("readerCaptionAutoAvoidCorners"))
+                assertEquals(22, exportedJson.getInt("readerCaptionHorizontalInsetDp"))
+                assertEquals(10, exportedJson.getInt("readerCaptionVerticalInsetDp"))
 
-                // Restoring onto destination device (e.g. a phone) preserves all 4 values losslessly
+                // Restoring onto destination device (e.g. a phone) preserves all values losslessly
                 val importRes = destBackupRepo.importBackupArchiveSmartMerge(ByteArrayInputStream(tabletZipBytes))
                 assertTrue("Tablet backup import must succeed: ${importRes.exceptionOrNull()}", importRes.isSuccess)
                 val restored = destPrefsRepo.preferencesFlow.first()
@@ -707,25 +715,40 @@ class ProfileAndBackupTest {
                 assertEquals(52, restored.readerLineDistanceDp)
                 assertEquals(84, restored.readerParagraphDistanceDp)
                 assertEquals(76, restored.readerPageEdgeDistanceDp)
+                assertFalse(restored.readerCaptionAutoAvoidCorners)
+                assertEquals(22, restored.readerCaptionHorizontalInsetDp)
+                assertEquals(10, restored.readerCaptionVerticalInsetDp)
 
-                // Importing a legacy v2.0 archive with phone-sized settings also succeeds cleanly
-                sourcePrefsRepo.setReaderTypography(
-                    fontSizeSp = 20,
-                    lineDistanceDp = 12,
-                    paragraphDistanceDp = 16,
-                    pageEdgeDistanceDp = 8,
+                // Importing an older archive whose settings.json predates caption fields preserves defaults cleanly
+                val legacyJson = org.json.JSONObject(settingsJsonText).apply {
+                    remove("readerCaptionAutoAvoidCorners")
+                    remove("readerCaptionHorizontalInsetDp")
+                    remove("readerCaptionVerticalInsetDp")
+                    put("readerFontSizeSp", 20)
+                    put("readerLineDistanceDp", 12)
+                    put("readerParagraphDistanceDp", 16)
+                    put("readerPageEdgeDistanceDp", 8)
+                }
+                val legacyZipWithoutCaptionKeys = replaceZipEntries(
+                    baseZip = tabletZipBytes,
+                    replacements = mapOf("settings.json" to legacyJson.toString(2).toByteArray(Charsets.UTF_8)),
                 )
-                val legacySizedZipBytes = ByteArrayOutputStream().also { out ->
-                    assertTrue(sourceBackupRepo.exportBackupArchive(BackupArchiveMode.LIGHT_SAVE, out).isSuccess)
-                }.toByteArray()
+                destPrefsRepo.setReaderCaptionLayout(
+                    autoAvoidCorners = true,
+                    horizontalInsetDp = 0,
+                    verticalInsetDp = 0,
+                )
                 assertTrue(
-                    destBackupRepo.importBackupArchiveSmartMerge(ByteArrayInputStream(legacySizedZipBytes)).isSuccess,
+                    destBackupRepo.importBackupArchiveSmartMerge(ByteArrayInputStream(legacyZipWithoutCaptionKeys)).isSuccess,
                 )
                 val restoredLegacy = destPrefsRepo.preferencesFlow.first()
                 assertEquals(20, restoredLegacy.readerFontSizeSp)
                 assertEquals(12, restoredLegacy.readerLineDistanceDp)
                 assertEquals(16, restoredLegacy.readerParagraphDistanceDp)
                 assertEquals(8, restoredLegacy.readerPageEdgeDistanceDp)
+                assertTrue(restoredLegacy.readerCaptionAutoAvoidCorners)
+                assertEquals(0, restoredLegacy.readerCaptionHorizontalInsetDp)
+                assertEquals(0, restoredLegacy.readerCaptionVerticalInsetDp)
             } finally {
                 sourceDb.close()
                 destDb.close()
@@ -2617,6 +2640,29 @@ class ProfileAndBackupTest {
                 }
             }
             for ((name, bytes) in extraEntries) {
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(bytes)
+                zos.closeEntry()
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private fun replaceZipEntries(baseZip: ByteArray, replacements: Map<String, ByteArray>): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zos ->
+            ZipInputStream(ByteArrayInputStream(baseZip)).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    if (entry.name !in replacements) {
+                        zos.putNextEntry(ZipEntry(entry.name))
+                        zis.copyTo(zos)
+                        zos.closeEntry()
+                    }
+                    zis.closeEntry()
+                }
+            }
+            for ((name, bytes) in replacements) {
                 zos.putNextEntry(ZipEntry(name))
                 zos.write(bytes)
                 zos.closeEntry()

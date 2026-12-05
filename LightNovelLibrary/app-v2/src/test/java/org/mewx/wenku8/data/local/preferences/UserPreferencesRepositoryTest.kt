@@ -50,6 +50,9 @@ class UserPreferencesRepositoryTest {
         assertEquals(16, defaults.readerLineDistanceDp)
         assertEquals(20, defaults.readerParagraphDistanceDp)
         assertEquals(8, defaults.readerPageEdgeDistanceDp)
+        assertTrue(defaults.readerCaptionAutoAvoidCorners)
+        assertEquals(0, defaults.readerCaptionHorizontalInsetDp)
+        assertEquals(0, defaults.readerCaptionVerticalInsetDp)
         assertTrue(defaults.volumeKeyPagingEnabled)
         assertFalse(defaults.autoOptimizeConnectionEnabled)
         assertEquals(org.mewx.wenku8.reader.model.ReaderColumnMode.AUTO, defaults.readerColumnMode)
@@ -262,5 +265,48 @@ class UserPreferencesRepositoryTest {
         val clamped = repository.preferencesFlow.first()
         assertEquals(0L, clamped.lastAutoUpdateCheckEpochMs)
         assertEquals(0, clamped.dismissedUpdateVersionCode)
+    }
+
+    @Test
+    fun readerCaptionLayoutPreferencesPersistClampAndImportPortably() = runTest(UnconfinedTestDispatcher()) {
+        val repository = createRepository(this)
+        val defaults = repository.preferencesFlow.first()
+        assertTrue(defaults.readerCaptionAutoAvoidCorners)
+        assertEquals(0, defaults.readerCaptionHorizontalInsetDp)
+        assertEquals(0, defaults.readerCaptionVerticalInsetDp)
+
+        repository.setReaderCaptionLayout(
+            autoAvoidCorners = false,
+            horizontalInsetDp = 18,
+            verticalInsetDp = 10,
+        )
+        val updated = repository.preferencesFlow.first()
+        assertFalse(updated.readerCaptionAutoAvoidCorners)
+        assertEquals(18, updated.readerCaptionHorizontalInsetDp)
+        assertEquals(10, updated.readerCaptionVerticalInsetDp)
+
+        // Out-of-range writes clamp safely into supported bounds.
+        repository.setReaderCaptionLayout(
+            autoAvoidCorners = true,
+            horizontalInsetDp = 999,
+            verticalInsetDp = -12,
+        )
+        val clamped = repository.preferencesFlow.first()
+        assertTrue(clamped.readerCaptionAutoAvoidCorners)
+        assertEquals(Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP, clamped.readerCaptionHorizontalInsetDp)
+        assertEquals(Wenku8UserPreferences.MIN_READER_CAPTION_VERTICAL_INSET_DP, clamped.readerCaptionVerticalInsetDp)
+
+        // Portable import also clamps and restores all three fields atomically.
+        repository.applyImportedPortablePreferences(
+            Wenku8UserPreferences(
+                readerCaptionAutoAvoidCorners = false,
+                readerCaptionHorizontalInsetDp = 26,
+                readerCaptionVerticalInsetDp = 99,
+            ),
+        )
+        val imported = repository.preferencesFlow.first()
+        assertFalse(imported.readerCaptionAutoAvoidCorners)
+        assertEquals(26, imported.readerCaptionHorizontalInsetDp)
+        assertEquals(Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP, imported.readerCaptionVerticalInsetDp)
     }
 }
