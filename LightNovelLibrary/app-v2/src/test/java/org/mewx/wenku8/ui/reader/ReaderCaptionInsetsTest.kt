@@ -35,9 +35,7 @@ class ReaderCaptionInsetsTest {
             outerSafeInsetsPx = ReaderOuterSafeInsetsPx(topPx = 83f),
             viewportWidthPx = 1080,
             viewportHeightPx = 2316 - 83,
-            autoAvoidCorners = true,
-            manualHorizontalInsetDp = 0,
-            manualVerticalInsetDp = 0,
+            captionLayout = ReaderCaptionLayoutConfig.Default,
         )
 
         val expectedBaseReservePx = resolveReaderCaptionEdgeReservePx(density3x)
@@ -96,9 +94,7 @@ class ReaderCaptionInsetsTest {
             outerSafeInsetsPx = ReaderOuterSafeInsetsPx(topPx = topCutoutPx),
             viewportWidthPx = 1260,
             viewportHeightPx = 2800 - topCutoutPx.toInt(),
-            autoAvoidCorners = true,
-            manualHorizontalInsetDp = 0,
-            manualVerticalInsetDp = 0,
+            captionLayout = ReaderCaptionLayoutConfig.Default,
         )
 
         // Option A invariant: zero vertical height lost!
@@ -214,18 +210,18 @@ class ReaderCaptionInsetsTest {
             cornerRadiiPx = ReaderDisplayCornerRadiiPx(bottomLeftPx = rPx, bottomRightPx = rPx),
             viewportWidthPx = 1200,
             viewportHeightPx = 2400,
-            autoAvoidCorners = true,
-            manualHorizontalInsetDp = 0,
-            manualVerticalInsetDp = 10,
+            captionLayout = ReaderCaptionLayoutConfig(
+                autoAvoidCorners = true,
+                headerVerticalInsetDp = 10,
+                footerVerticalInsetDp = 10,
+            ),
         )
         val autoAtZeroVertical = resolveReaderCaptionGeometry(
             density = density3x,
             cornerRadiiPx = ReaderDisplayCornerRadiiPx(bottomLeftPx = rPx, bottomRightPx = rPx),
             viewportWidthPx = 1200,
             viewportHeightPx = 2400,
-            autoAvoidCorners = true,
-            manualHorizontalInsetDp = 0,
-            manualVerticalInsetDp = 0,
+            captionLayout = ReaderCaptionLayoutConfig.Default,
         )
         assertTrue(
             "Lifting footer by +10dp along the arc should relax auto horizontal indent " +
@@ -245,9 +241,11 @@ class ReaderCaptionInsetsTest {
             cornerRadiiPx = ReaderDisplayCornerRadiiPx(bottomLeftPx = rPx, bottomRightPx = rPx),
             viewportWidthPx = 1200,
             viewportHeightPx = 2400,
-            autoAvoidCorners = false,
-            manualHorizontalInsetDp = 12,
-            manualVerticalInsetDp = 6,
+            captionLayout = ReaderCaptionLayoutConfig(
+                autoAvoidCorners = false,
+                footerHorizontalInsetDp = 12,
+                footerVerticalInsetDp = 6,
+            ),
         )
         assertEquals(28f, manualOnly.footerStartPaddingDp.value, 0.01f)
         assertEquals(28f, manualOnly.footerEndPaddingDp.value, 0.01f)
@@ -269,9 +267,13 @@ class ReaderCaptionInsetsTest {
             ),
             viewportWidthPx = narrowWidthPx,
             viewportHeightPx = shortHeightPx,
-            autoAvoidCorners = true,
-            manualHorizontalInsetDp = 48,
-            manualVerticalInsetDp = 24,
+            captionLayout = ReaderCaptionLayoutConfig(
+                autoAvoidCorners = true,
+                headerHorizontalInsetDp = 48,
+                headerVerticalInsetDp = 24,
+                footerHorizontalInsetDp = 48,
+                footerVerticalInsetDp = 24,
+            ),
         )
 
         // At least 50% of 180dp = 90dp remains for caption text horizontally.
@@ -357,8 +359,10 @@ class ReaderCaptionInsetsTest {
                 rightPx = Float.NEGATIVE_INFINITY,
                 bottomPx = Float.NaN,
             ),
-            manualHorizontalInsetDp = -10,
-            manualVerticalInsetDp = -5,
+            headerManualHorizontalInsetDp = -10,
+            headerManualVerticalInsetDp = -5,
+            footerManualHorizontalInsetDp = -10,
+            footerManualVerticalInsetDp = -5,
         )
 
         assertEquals(16f, resolved.headerStartPaddingDp.value, 0.01f)

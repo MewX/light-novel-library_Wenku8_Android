@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -37,10 +38,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,28 +66,37 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.compose.AsyncImage
 import org.mewx.wenku8.R
+import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.reader.model.ReaderPaperPreset
 import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
 
+/** Which running caption edge is currently targeted by the two sliders inside [ReaderCaptionCalibrationCard]. */
+enum class ReaderCaptionCalibrationTarget {
+    FOOTER,
+    HEADER,
+}
+
 /**
- * Compact centered floating calibration card for running header/footer corner avoidance and manual
- * insets (`Issue #257`). Positioned at screen center with HUD bars hidden so all four physical
- * display corners stay 100% visible while dragging sliders or stepping offsets.
+ * Compact centered floating calibration card for running header/footer corner avoidance and
+ * independent header/footer manual insets (`Issue #257`). Positioned at screen center with HUD
+ * bars hidden so all four physical display corners stay 100% visible while dragging sliders.
+ *
+ * Defaults to [ReaderCaptionCalibrationTarget.FOOTER] because punch-hole phones already clear top
+ * rounded corners via `displayCutout.top`, keeping the card compact at 2 sliders while allowing
+ * full independent control over both top header and bottom footer via the 2-tab switcher.
  */
 @Composable
 internal fun ReaderCaptionCalibrationCard(
-    autoAvoidCorners: Boolean,
-    horizontalInsetDp: Int,
-    verticalInsetDp: Int,
+    config: ReaderCaptionLayoutConfig,
+    activeTarget: ReaderCaptionCalibrationTarget,
+    onSelectTarget: (ReaderCaptionCalibrationTarget) -> Unit,
     hasDetectedRoundedCorners: Boolean,
     isCornerApiSupported: Boolean,
     maxHeightDp: Dp,
-    onAutoAvoidCornersChanged: (Boolean) -> Unit,
-    onHorizontalInsetChanged: (Int) -> Unit,
-    onVerticalInsetChanged: (Int) -> Unit,
+    onConfigChanged: (ReaderCaptionLayoutConfig) -> Unit,
     onCommitChanges: () -> Unit,
     onResetDefaults: () -> Unit,
     onDone: () -> Unit,
@@ -96,13 +106,24 @@ internal fun ReaderCaptionCalibrationCard(
     val containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(
         alpha = if (isEinkMode) 1f else 0.94f,
     )
-    val isCustomized = autoAvoidCorners != Wenku8UserPreferences.DEFAULT_READER_CAPTION_AUTO_AVOID_CORNERS ||
-        horizontalInsetDp != Wenku8UserPreferences.DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP ||
-        verticalInsetDp != Wenku8UserPreferences.DEFAULT_READER_CAPTION_VERTICAL_INSET_DP
     val autoAvoidSubtitle = when {
         !isCornerApiSupported -> stringResource(R.string.reader_caption_auto_avoid_desc_unsupported)
         hasDetectedRoundedCorners -> stringResource(R.string.reader_caption_auto_avoid_desc_detected)
         else -> stringResource(R.string.reader_caption_auto_avoid_desc_none)
+    }
+    val activeHorizontalDp = when (activeTarget) {
+        ReaderCaptionCalibrationTarget.FOOTER -> config.footerHorizontalInsetDp
+        ReaderCaptionCalibrationTarget.HEADER -> config.headerHorizontalInsetDp
+    }
+    val activeVerticalDp = when (activeTarget) {
+        ReaderCaptionCalibrationTarget.FOOTER -> config.footerVerticalInsetDp
+        ReaderCaptionCalibrationTarget.HEADER -> config.headerVerticalInsetDp
+    }
+    val verticalSliderLabel = when (activeTarget) {
+        ReaderCaptionCalibrationTarget.FOOTER ->
+            stringResource(R.string.reader_caption_footer_vertical_inset_format, activeVerticalDp)
+        ReaderCaptionCalibrationTarget.HEADER ->
+            stringResource(R.string.reader_caption_header_vertical_inset_format, activeVerticalDp)
     }
 
     Surface(
@@ -145,30 +166,81 @@ internal fun ReaderCaptionCalibrationCard(
             ReaderToggleSettingRow(
                 title = stringResource(R.string.reader_caption_auto_avoid_title),
                 subtitle = autoAvoidSubtitle,
-                checked = autoAvoidCorners,
+                checked = config.autoAvoidCorners,
                 switchTag = ReaderTestTags.CAPTION_AUTO_AVOID_CORNERS_SWITCH,
-                onCheckedChange = onAutoAvoidCornersChanged,
+                onCheckedChange = { enabled ->
+                    onConfigChanged(config.copy(autoAvoidCorners = enabled))
+                    onCommitChanges()
+                },
             )
 
+            // 2-way target selector (`底部页脚` default | `顶部页眉`) so punch-hole phones can adjust
+            // bottom corners independently without pushing down/indenting the top chapter title.
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                FilterChip(
+                    selected = activeTarget == ReaderCaptionCalibrationTarget.FOOTER,
+                    onClick = { onSelectTarget(ReaderCaptionCalibrationTarget.FOOTER) },
+                    label = {
+                        Text(
+                            text = stringResource(R.string.reader_caption_target_footer),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag(ReaderTestTags.CAPTION_TARGET_FOOTER_CHIP),
+                )
+                FilterChip(
+                    selected = activeTarget == ReaderCaptionCalibrationTarget.HEADER,
+                    onClick = { onSelectTarget(ReaderCaptionCalibrationTarget.HEADER) },
+                    label = {
+                        Text(
+                            text = stringResource(R.string.reader_caption_target_header),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag(ReaderTestTags.CAPTION_TARGET_HEADER_CHIP),
+                )
+            }
+
             TypographySliderRow(
-                label = stringResource(R.string.reader_caption_horizontal_inset_format, horizontalInsetDp),
-                value = horizontalInsetDp,
+                label = stringResource(R.string.reader_caption_horizontal_inset_format, activeHorizontalDp),
+                value = activeHorizontalDp,
                 baseRange = Wenku8UserPreferences.MIN_READER_CAPTION_HORIZONTAL_INSET_DP..Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
                 absoluteMax = Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
                 sliderTag = ReaderTestTags.SLIDER_CAPTION_HORIZONTAL_INSET,
                 isCapsuleMode = false,
-                onValueChange = onHorizontalInsetChanged,
+                onValueChange = { newValue ->
+                    val updated = when (activeTarget) {
+                        ReaderCaptionCalibrationTarget.FOOTER -> config.copy(footerHorizontalInsetDp = newValue)
+                        ReaderCaptionCalibrationTarget.HEADER -> config.copy(headerHorizontalInsetDp = newValue)
+                    }
+                    onConfigChanged(updated)
+                },
                 onValueChangeFinished = onCommitChanges,
             )
 
             TypographySliderRow(
-                label = stringResource(R.string.reader_caption_vertical_inset_format, verticalInsetDp),
-                value = verticalInsetDp,
+                label = verticalSliderLabel,
+                value = activeVerticalDp,
                 baseRange = Wenku8UserPreferences.MIN_READER_CAPTION_VERTICAL_INSET_DP..Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
                 absoluteMax = Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
                 sliderTag = ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET,
                 isCapsuleMode = false,
-                onValueChange = onVerticalInsetChanged,
+                onValueChange = { newValue ->
+                    val updated = when (activeTarget) {
+                        ReaderCaptionCalibrationTarget.FOOTER -> config.copy(footerVerticalInsetDp = newValue)
+                        ReaderCaptionCalibrationTarget.HEADER -> config.copy(headerVerticalInsetDp = newValue)
+                    }
+                    onConfigChanged(updated)
+                },
                 onValueChangeFinished = onCommitChanges,
             )
 
@@ -178,7 +250,7 @@ internal fun ReaderCaptionCalibrationCard(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 TextButton(
-                    enabled = isCustomized,
+                    enabled = config.isCustomized,
                     onClick = onResetDefaults,
                     modifier = Modifier.testTag(ReaderTestTags.CAPTION_CALIBRATION_RESET_BUTTON),
                 ) {
@@ -211,11 +283,7 @@ internal fun ReaderCaptionCalibrationCard(
 @Composable
 internal fun ReaderCaptionFullscreenCalibrationOverlay(
     preferences: Wenku8UserPreferences,
-    onCaptionLayoutChanged: (
-        autoAvoidCorners: Boolean,
-        horizontalInsetDp: Int,
-        verticalInsetDp: Int,
-    ) -> Unit,
+    onCaptionLayoutChanged: (ReaderCaptionLayoutConfig) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -227,22 +295,16 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
     val isEinkMode = LocalEinkMode.current
     val currentOrientation = LocalConfiguration.current.orientation
 
-    var liveAutoAvoidCorners by remember(preferences.readerCaptionAutoAvoidCorners) {
-        mutableStateOf(preferences.readerCaptionAutoAvoidCorners)
+    var liveConfig by remember(preferences.readerCaptionLayoutConfig) {
+        mutableStateOf(preferences.readerCaptionLayoutConfig)
     }
-    var liveHorizontalInsetDp by remember(preferences.readerCaptionHorizontalInsetDp) {
-        mutableIntStateOf(preferences.readerCaptionHorizontalInsetDp)
-    }
-    var liveVerticalInsetDp by remember(preferences.readerCaptionVerticalInsetDp) {
-        mutableIntStateOf(preferences.readerCaptionVerticalInsetDp)
-    }
+    var activeTarget by rememberSaveable { mutableStateOf(ReaderCaptionCalibrationTarget.FOOTER) }
 
+    val commitCurrent: () -> Unit = {
+        onCaptionLayoutChanged(liveConfig)
+    }
     val commitAndDismiss: () -> Unit = {
-        onCaptionLayoutChanged(
-            liveAutoAvoidCorners,
-            liveHorizontalInsetDp,
-            liveVerticalInsetDp,
-        )
+        onCaptionLayoutChanged(liveConfig)
         onDismiss()
     }
     val latestCommitAndDismiss by rememberUpdatedState(commitAndDismiss)
@@ -396,9 +458,7 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
             safeBottomPx,
             viewportWidthPx,
             viewportHeightPx,
-            liveAutoAvoidCorners,
-            liveHorizontalInsetDp,
-            liveVerticalInsetDp,
+            liveConfig,
             layoutDirection,
         ) {
             resolveReaderCaptionGeometry(
@@ -412,16 +472,23 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
                 ),
                 viewportWidthPx = viewportWidthPx,
                 viewportHeightPx = viewportHeightPx,
-                autoAvoidCorners = liveAutoAvoidCorners,
-                manualHorizontalInsetDp = liveHorizontalInsetDp,
-                manualVerticalInsetDp = liveVerticalInsetDp,
+                captionLayout = liveConfig,
                 layoutDirection = layoutDirection,
             )
         }
 
         val captionStyle = resolveReaderCaptionTextStyle(LocalTextStyle.current)
-        val guideModifier = buildCaptionCalibrationGuideModifier(
+        val accentColor = MaterialTheme.colorScheme.primary
+        val headerGuideModifier = buildCaptionCalibrationGuideModifier(
             enabled = true,
+            isPrimaryTarget = activeTarget == ReaderCaptionCalibrationTarget.HEADER,
+            accentColor = accentColor,
+            palette = palette,
+        )
+        val footerGuideModifier = buildCaptionCalibrationGuideModifier(
+            enabled = true,
+            isPrimaryTarget = activeTarget == ReaderCaptionCalibrationTarget.FOOTER,
+            accentColor = accentColor,
             palette = palette,
         )
         val bodyStyle = resolveReaderFlowBodyTextStyle(
@@ -482,7 +549,7 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(guideModifier)
+                        .then(headerGuideModifier)
                         .testTag(ReaderTestTags.READER_HEADER_TITLE_LABEL),
                 )
             }
@@ -503,7 +570,7 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(guideModifier),
+                        .then(footerGuideModifier),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -529,7 +596,7 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
         }
         val calibrationMaxHeightDp = (paneMaxHeightDp - captionReserveTotalDp - 32.dp)
             .coerceAtLeast(180.dp)
-            .coerceAtMost(420.dp)
+            .coerceAtMost(450.dp)
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -537,42 +604,17 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
                 .padding(horizontal = 20.dp),
         ) {
             ReaderCaptionCalibrationCard(
-                autoAvoidCorners = liveAutoAvoidCorners,
-                horizontalInsetDp = liveHorizontalInsetDp,
-                verticalInsetDp = liveVerticalInsetDp,
+                config = liveConfig,
+                activeTarget = activeTarget,
+                onSelectTarget = { activeTarget = it },
                 hasDetectedRoundedCorners = displayCornerRadiiPx.hasAnyRoundedCorner,
                 isCornerApiSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
                 maxHeightDp = calibrationMaxHeightDp,
-                onAutoAvoidCornersChanged = { enabled ->
-                    liveAutoAvoidCorners = enabled
-                    onCaptionLayoutChanged(
-                        enabled,
-                        liveHorizontalInsetDp,
-                        liveVerticalInsetDp,
-                    )
-                },
-                onHorizontalInsetChanged = { newValue ->
-                    liveHorizontalInsetDp = newValue
-                },
-                onVerticalInsetChanged = { newValue ->
-                    liveVerticalInsetDp = newValue
-                },
-                onCommitChanges = {
-                    onCaptionLayoutChanged(
-                        liveAutoAvoidCorners,
-                        liveHorizontalInsetDp,
-                        liveVerticalInsetDp,
-                    )
-                },
+                onConfigChanged = { liveConfig = it },
+                onCommitChanges = commitCurrent,
                 onResetDefaults = {
-                    liveAutoAvoidCorners = Wenku8UserPreferences.DEFAULT_READER_CAPTION_AUTO_AVOID_CORNERS
-                    liveHorizontalInsetDp = Wenku8UserPreferences.DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP
-                    liveVerticalInsetDp = Wenku8UserPreferences.DEFAULT_READER_CAPTION_VERTICAL_INSET_DP
-                    onCaptionLayoutChanged(
-                        liveAutoAvoidCorners,
-                        liveHorizontalInsetDp,
-                        liveVerticalInsetDp,
-                    )
+                    liveConfig = ReaderCaptionLayoutConfig.Default
+                    onCaptionLayoutChanged(ReaderCaptionLayoutConfig.Default)
                 },
                 onDone = commitAndDismiss,
             )

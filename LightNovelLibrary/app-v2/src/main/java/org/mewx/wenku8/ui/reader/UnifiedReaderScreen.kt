@@ -185,6 +185,7 @@ import org.mewx.wenku8.data.local.db.entity.NovelEntity
 import org.mewx.wenku8.data.local.db.entity.ReadingProgressEntity
 import org.mewx.wenku8.data.local.db.entity.ReadingSessionEntity
 import org.mewx.wenku8.widget.ContinueReadingWidgetUpdater
+import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.data.local.preferences.resolveEffectiveTypographySliderRange
 import org.mewx.wenku8.data.local.preferences.resolveReaderTypographyBounds
@@ -291,6 +292,8 @@ object ReaderTestTags {
     const val OPEN_CAPTION_CALIBRATION_BUTTON = "reader_open_caption_calibration_button"
     const val CAPTION_FULLSCREEN_PREVIEW = "reader_caption_fullscreen_preview"
     const val CAPTION_CALIBRATION_CARD = "reader_caption_calibration_card"
+    const val CAPTION_TARGET_FOOTER_CHIP = "reader_caption_target_footer_chip"
+    const val CAPTION_TARGET_HEADER_CHIP = "reader_caption_target_header_chip"
     const val CAPTION_AUTO_AVOID_CORNERS_SWITCH = "reader_caption_auto_avoid_corners_switch"
     const val SLIDER_CAPTION_HORIZONTAL_INSET = "reader_slider_caption_horizontal_inset"
     const val SLIDER_CAPTION_VERTICAL_INSET = "reader_slider_caption_vertical_inset"
@@ -871,11 +874,7 @@ fun UnifiedReaderScreen(
         paragraphDistanceDp: Int,
         pageEdgeDistanceDp: Int,
     ) -> Unit,
-    onReaderCaptionLayoutChanged: (
-        autoAvoidCorners: Boolean,
-        horizontalInsetDp: Int,
-        verticalInsetDp: Int,
-    ) -> Unit = { _, _, _ -> },
+    onReaderCaptionLayoutChanged: (ReaderCaptionLayoutConfig) -> Unit = {},
     onReaderCustomFontPathChanged: (String) -> Unit = {},
     onReaderCustomBackgroundPathChanged: (String) -> Unit = {},
     onReaderPageTurnModeChanged: (ReaderPageTurnMode) -> Unit = {},
@@ -945,20 +944,17 @@ fun UnifiedReaderScreen(
     var livePageEdgeDistanceDp by remember(preferences.readerPageEdgeDistanceDp) {
         mutableIntStateOf(preferences.readerPageEdgeDistanceDp)
     }
-    var liveCaptionAutoAvoidCorners by remember(preferences.readerCaptionAutoAvoidCorners) {
-        mutableStateOf(preferences.readerCaptionAutoAvoidCorners)
-    }
-    var liveCaptionHorizontalInsetDp by remember(preferences.readerCaptionHorizontalInsetDp) {
-        mutableIntStateOf(preferences.readerCaptionHorizontalInsetDp)
-    }
-    var liveCaptionVerticalInsetDp by remember(preferences.readerCaptionVerticalInsetDp) {
-        mutableIntStateOf(preferences.readerCaptionVerticalInsetDp)
+    var liveCaptionLayoutConfig by remember(preferences.readerCaptionLayoutConfig) {
+        mutableStateOf(preferences.readerCaptionLayoutConfig)
     }
 
     // HUD & overlay panel states.
     var isHudVisible by rememberSaveable { mutableStateOf(false) }
     var isTypographyPanelOpen by rememberSaveable { mutableStateOf(false) }
     var isCaptionCalibrationOpen by rememberSaveable { mutableStateOf(false) }
+    var activeCaptionCalibrationTarget by rememberSaveable {
+        mutableStateOf(ReaderCaptionCalibrationTarget.FOOTER)
+    }
     var activeDraggingSlider by remember { mutableStateOf<ReaderTypographySliderField?>(null) }
     var dragLockedAnchor by remember { mutableStateOf<ReadingAnchor?>(null) }
 
@@ -1657,9 +1653,7 @@ fun UnifiedReaderScreen(
             safeBottomPx,
             viewportWidthPx,
             viewportHeightPx,
-            liveCaptionAutoAvoidCorners,
-            liveCaptionHorizontalInsetDp,
-            liveCaptionVerticalInsetDp,
+            liveCaptionLayoutConfig,
             layoutDirection,
         ) {
             resolveReaderCaptionGeometry(
@@ -1673,9 +1667,7 @@ fun UnifiedReaderScreen(
                 ),
                 viewportWidthPx = viewportWidthPx,
                 viewportHeightPx = viewportHeightPx,
-                autoAvoidCorners = liveCaptionAutoAvoidCorners,
-                manualHorizontalInsetDp = liveCaptionHorizontalInsetDp,
-                manualVerticalInsetDp = liveCaptionVerticalInsetDp,
+                captionLayout = liveCaptionLayoutConfig,
                 layoutDirection = layoutDirection,
             )
         }
@@ -2592,7 +2584,7 @@ fun UnifiedReaderScreen(
             parchmentAssets = parchmentAssets,
             contentSafeInsets = readerSafeInsets,
             captionGeometry = captionGeometry,
-            showCaptionCalibrationGuides = isCaptionCalibrationOpen,
+            activeCaptionCalibrationTarget = if (isCaptionCalibrationOpen) activeCaptionCalibrationTarget else null,
             isDualColumnSpread = spreadGeometry.isDualColumn,
             dualColumnSpineCenterXPx = if (spreadGeometry.isDualColumn) {
                 spreadGeometry.spineCenterXPx + safeLeftPx
@@ -3364,9 +3356,7 @@ fun UnifiedReaderScreen(
                     volumeKeyPagingEnabled = preferences.volumeKeyPagingEnabled,
                     keepScreenOnEnabled = preferences.readerKeepScreenOn,
                     edgeBrightnessDragEnabled = preferences.readerEdgeBrightnessDragEnabled,
-                    captionAutoAvoidCorners = liveCaptionAutoAvoidCorners,
-                    captionHorizontalInsetDp = liveCaptionHorizontalInsetDp,
-                    captionVerticalInsetDp = liveCaptionVerticalInsetDp,
+                    captionLayoutConfig = liveCaptionLayoutConfig,
                     canImportCustomAssets = storageAndCacheRepository != null,
                     onSliderDragValueChanged = { field, newValue ->
                         if (activeDraggingSlider != field) {
@@ -3417,6 +3407,7 @@ fun UnifiedReaderScreen(
                         dragLockedAnchor = null
                         isTypographyPanelOpen = false
                         isHudVisible = false
+                        activeCaptionCalibrationTarget = ReaderCaptionCalibrationTarget.FOOTER
                         isCaptionCalibrationOpen = true
                     },
                 )
@@ -3878,7 +3869,7 @@ fun UnifiedReaderScreen(
             }
             val calibrationMaxHeightDp = (paneMaxHeightDp - captionReserveTotalDp - 32.dp)
                 .coerceAtLeast(180.dp)
-                .coerceAtMost(420.dp)
+                .coerceAtMost(450.dp)
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -3886,49 +3877,22 @@ fun UnifiedReaderScreen(
                     .padding(horizontal = 20.dp),
             ) {
                 ReaderCaptionCalibrationCard(
-                    autoAvoidCorners = liveCaptionAutoAvoidCorners,
-                    horizontalInsetDp = liveCaptionHorizontalInsetDp,
-                    verticalInsetDp = liveCaptionVerticalInsetDp,
+                    config = liveCaptionLayoutConfig,
+                    activeTarget = activeCaptionCalibrationTarget,
+                    onSelectTarget = { activeCaptionCalibrationTarget = it },
                     hasDetectedRoundedCorners = displayCornerRadiiPx.hasAnyRoundedCorner,
                     isCornerApiSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
                     maxHeightDp = calibrationMaxHeightDp,
-                    onAutoAvoidCornersChanged = { enabled ->
-                        liveCaptionAutoAvoidCorners = enabled
-                        onReaderCaptionLayoutChanged(
-                            enabled,
-                            liveCaptionHorizontalInsetDp,
-                            liveCaptionVerticalInsetDp,
-                        )
-                    },
-                    onHorizontalInsetChanged = { newValue ->
-                        liveCaptionHorizontalInsetDp = newValue
-                    },
-                    onVerticalInsetChanged = { newValue ->
-                        liveCaptionVerticalInsetDp = newValue
-                    },
+                    onConfigChanged = { liveCaptionLayoutConfig = it },
                     onCommitChanges = {
-                        onReaderCaptionLayoutChanged(
-                            liveCaptionAutoAvoidCorners,
-                            liveCaptionHorizontalInsetDp,
-                            liveCaptionVerticalInsetDp,
-                        )
+                        onReaderCaptionLayoutChanged(liveCaptionLayoutConfig)
                     },
                     onResetDefaults = {
-                        liveCaptionAutoAvoidCorners = Wenku8UserPreferences.DEFAULT_READER_CAPTION_AUTO_AVOID_CORNERS
-                        liveCaptionHorizontalInsetDp = Wenku8UserPreferences.DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP
-                        liveCaptionVerticalInsetDp = Wenku8UserPreferences.DEFAULT_READER_CAPTION_VERTICAL_INSET_DP
-                        onReaderCaptionLayoutChanged(
-                            liveCaptionAutoAvoidCorners,
-                            liveCaptionHorizontalInsetDp,
-                            liveCaptionVerticalInsetDp,
-                        )
+                        liveCaptionLayoutConfig = ReaderCaptionLayoutConfig.Default
+                        onReaderCaptionLayoutChanged(ReaderCaptionLayoutConfig.Default)
                     },
                     onDone = {
-                        onReaderCaptionLayoutChanged(
-                            liveCaptionAutoAvoidCorners,
-                            liveCaptionHorizontalInsetDp,
-                            liveCaptionVerticalInsetDp,
-                        )
+                        onReaderCaptionLayoutChanged(liveCaptionLayoutConfig)
                         isCaptionCalibrationOpen = false
                     },
                 )
@@ -4560,9 +4524,7 @@ private fun ReaderTypographyReflowOverlay(
     volumeKeyPagingEnabled: Boolean,
     keepScreenOnEnabled: Boolean,
     edgeBrightnessDragEnabled: Boolean,
-    captionAutoAvoidCorners: Boolean,
-    captionHorizontalInsetDp: Int,
-    captionVerticalInsetDp: Int,
+    captionLayoutConfig: ReaderCaptionLayoutConfig,
     canImportCustomAssets: Boolean,
     onSliderDragValueChanged: (ReaderTypographySliderField, Int) -> Unit,
     onSliderDragFinished: () -> Unit,
@@ -4930,11 +4892,7 @@ private fun ReaderTypographyReflowOverlay(
                             fontWeight = FontWeight.Medium,
                         )
                         Text(
-                            text = resolveReaderCaptionLayoutSummaryText(
-                                autoAvoidCorners = captionAutoAvoidCorners,
-                                horizontalInsetDp = captionHorizontalInsetDp,
-                                verticalInsetDp = captionVerticalInsetDp,
-                            ),
+                            text = resolveReaderCaptionLayoutSummaryText(captionLayoutConfig),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

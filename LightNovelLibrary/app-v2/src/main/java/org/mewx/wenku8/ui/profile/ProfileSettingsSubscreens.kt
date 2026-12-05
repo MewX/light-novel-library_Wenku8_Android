@@ -112,6 +112,7 @@ import org.mewx.wenku8.BuildConfig
 import org.mewx.wenku8.R
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.data.donor.DonorEntryMode
+import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.data.local.preferences.resolveEffectiveTypographySliderRange
 import org.mewx.wenku8.data.local.preferences.resolveReaderTypographyBounds
@@ -466,11 +467,7 @@ fun ProfileSettingsSubscreen(
         paragraphDistanceDp: Int,
         pageEdgeDistanceDp: Int,
     ) -> Unit,
-    onReaderCaptionLayoutChanged: (
-        autoAvoidCorners: Boolean,
-        horizontalInsetDp: Int,
-        verticalInsetDp: Int,
-    ) -> Unit = { _, _, _ -> },
+    onReaderCaptionLayoutChanged: (ReaderCaptionLayoutConfig) -> Unit = {},
     onReaderCustomFontPathChanged: (String) -> Unit,
     onReaderCustomBackgroundPathChanged: (String) -> Unit,
     onVolumeKeyPagingChanged: (Boolean) -> Unit,
@@ -1177,11 +1174,7 @@ private fun ReaderTypographySettingsBody(
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             Text(
-                                text = resolveReaderCaptionLayoutSummaryText(
-                                    autoAvoidCorners = preferences.readerCaptionAutoAvoidCorners,
-                                    horizontalInsetDp = preferences.readerCaptionHorizontalInsetDp,
-                                    verticalInsetDp = preferences.readerCaptionVerticalInsetDp,
-                                ),
+                                text = resolveReaderCaptionLayoutSummaryText(preferences.readerCaptionLayoutConfig),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

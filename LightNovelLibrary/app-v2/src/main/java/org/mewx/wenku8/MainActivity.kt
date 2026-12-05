@@ -311,13 +311,9 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
                                         )
                                     }
                                 },
-                                onReaderCaptionLayoutChanged = { autoAvoidCorners, horizontalInsetDp, verticalInsetDp ->
+                                onReaderCaptionLayoutChanged = { captionLayout ->
                                     coroutineScope.launch {
-                                        preferencesRepository.setReaderCaptionLayout(
-                                            autoAvoidCorners = autoAvoidCorners,
-                                            horizontalInsetDp = horizontalInsetDp,
-                                            verticalInsetDp = verticalInsetDp,
-                                        )
+                                        preferencesRepository.setReaderCaptionLayout(captionLayout)
                                     }
                                 },
                                 onReaderCustomFontPathChanged = { path ->

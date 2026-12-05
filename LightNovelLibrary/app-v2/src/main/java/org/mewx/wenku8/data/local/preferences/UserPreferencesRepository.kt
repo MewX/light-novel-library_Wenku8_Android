@@ -156,14 +156,6 @@ data class Wenku8UserPreferences(
             footerVerticalInsetDp = readerCaptionFooterVerticalInsetDp,
         )
 
-    /** Temporary alias while UI call sites migrate to [readerCaptionLayoutConfig]. */
-    val readerCaptionHorizontalInsetDp: Int
-        get() = readerCaptionFooterHorizontalInsetDp
-
-    /** Temporary alias while UI call sites migrate to [readerCaptionLayoutConfig]. */
-    val readerCaptionVerticalInsetDp: Int
-        get() = readerCaptionFooterVerticalInsetDp
-
     companion object {
         const val BUILTIN_SERIF_FONT_TOKEN = "builtin:serif"
 
@@ -377,22 +369,6 @@ class UserPreferencesRepository(
             prefs[Keys.READER_CAPTION_FOOTER_HORIZONTAL_INSET_DP] = clamped.footerHorizontalInsetDp
             prefs[Keys.READER_CAPTION_FOOTER_VERTICAL_INSET_DP] = clamped.footerVerticalInsetDp
         }
-    }
-
-    suspend fun setReaderCaptionLayout(
-        autoAvoidCorners: Boolean,
-        horizontalInsetDp: Int,
-        verticalInsetDp: Int,
-    ) {
-        setReaderCaptionLayout(
-            ReaderCaptionLayoutConfig(
-                autoAvoidCorners = autoAvoidCorners,
-                headerHorizontalInsetDp = horizontalInsetDp,
-                headerVerticalInsetDp = verticalInsetDp,
-                footerHorizontalInsetDp = horizontalInsetDp,
-                footerVerticalInsetDp = verticalInsetDp,
-            ),
-        )
     }
 
     suspend fun setReaderCustomFontPath(path: String) {

@@ -1023,7 +1023,7 @@ fun ReaderViewportHost(
     parchmentAssets: ReaderParchmentBackgroundAssets? = null,
     contentSafeInsets: WindowInsets = WindowInsets.displayCutout,
     captionGeometry: ResolvedReaderCaptionGeometry = ResolvedReaderCaptionGeometry.defaultForDensity(LocalDensity.current),
-    showCaptionCalibrationGuides: Boolean = false,
+    activeCaptionCalibrationTarget: ReaderCaptionCalibrationTarget? = null,
     isDualColumnSpread: Boolean = false,
     dualColumnSpineCenterXPx: Float? = null,
     novelTitle: String = "",
@@ -1241,7 +1241,7 @@ fun ReaderViewportHost(
                     jumpCommand = continuousScrollJumpCommand,
                     contentSafeInsets = contentSafeInsets,
                     captionGeometry = captionGeometry,
-                    showCaptionCalibrationGuides = showCaptionCalibrationGuides,
+                    activeCaptionCalibrationTarget = activeCaptionCalibrationTarget,
                     fontSizeSp = fontSizeSp,
                     lineDistanceDp = lineDistanceDp,
                     paragraphDistanceDp = paragraphDistanceDp,
@@ -1329,7 +1329,7 @@ fun ReaderViewportHost(
                                     contentHighlight = contentHighlight,
                                     isActiveViewportPage = isActiveViewportPage,
                                     captionGeometry = captionGeometry,
-                                    showCaptionCalibrationGuides = showCaptionCalibrationGuides,
+                                    activeCaptionCalibrationTarget = activeCaptionCalibrationTarget,
                                     novelTitle = novelTitle,
                                     isRtlBunkobon = isRtlBunkobon,
                                     onIllustrationClicked = onIllustrationClicked,
@@ -1969,7 +1969,7 @@ private fun ReaderResolvedPageSurface(
     contentHighlight: ReaderContentHighlight,
     isActiveViewportPage: Boolean,
     captionGeometry: ResolvedReaderCaptionGeometry = ResolvedReaderCaptionGeometry.defaultForDensity(LocalDensity.current),
-    showCaptionCalibrationGuides: Boolean = false,
+    activeCaptionCalibrationTarget: ReaderCaptionCalibrationTarget? = null,
     novelTitle: String = "",
     isRtlBunkobon: Boolean = false,
     onIllustrationClicked: (imageUrl: String, imageIndexInChapter: Int) -> Unit,
@@ -1994,7 +1994,7 @@ private fun ReaderResolvedPageSurface(
                     contentHighlight = contentHighlight,
                     isActiveViewportPage = isActiveViewportPage,
                     captionGeometry = captionGeometry,
-                    showCaptionCalibrationGuides = showCaptionCalibrationGuides,
+                    activeCaptionCalibrationTarget = activeCaptionCalibrationTarget,
                     tagSuffix = "${resolution.role.name}_${resolution.pageIndexInSlot}",
                     onIllustrationClicked = onIllustrationClicked,
                     onIllustrationClickedWithAnchor = onIllustrationClickedWithAnchor,
@@ -2121,7 +2121,7 @@ private fun ReaderCanvasPage(
     contentHighlight: ReaderContentHighlight,
     isActiveViewportPage: Boolean,
     captionGeometry: ResolvedReaderCaptionGeometry = ResolvedReaderCaptionGeometry.defaultForDensity(LocalDensity.current),
-    showCaptionCalibrationGuides: Boolean = false,
+    activeCaptionCalibrationTarget: ReaderCaptionCalibrationTarget? = null,
     tagSuffix: String,
     onIllustrationClicked: (imageUrl: String, imageIndexInChapter: Int) -> Unit,
     onIllustrationClickedWithAnchor: ((imageUrl: String, imageIndexInChapter: Int, anchor: ArtbookSourceAnchor?) -> Unit)? = null,
@@ -2260,8 +2260,17 @@ private fun ReaderCanvasPage(
             } else {
                 Modifier
             }
-            val captionGuideModifier = buildCaptionCalibrationGuideModifier(
-                enabled = showCaptionCalibrationGuides && isActiveViewportPage,
+            val accentColor = MaterialTheme.colorScheme.primary
+            val headerGuideModifier = buildCaptionCalibrationGuideModifier(
+                enabled = activeCaptionCalibrationTarget != null && isActiveViewportPage,
+                isPrimaryTarget = activeCaptionCalibrationTarget == ReaderCaptionCalibrationTarget.HEADER,
+                accentColor = accentColor,
+                palette = palette,
+            )
+            val footerGuideModifier = buildCaptionCalibrationGuideModifier(
+                enabled = activeCaptionCalibrationTarget != null && isActiveViewportPage,
+                isPrimaryTarget = activeCaptionCalibrationTarget == ReaderCaptionCalibrationTarget.FOOTER,
+                accentColor = accentColor,
                 palette = palette,
             )
             if (page.isDualColumnSpread) {
@@ -2290,7 +2299,7 @@ private fun ReaderCanvasPage(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .then(captionGuideModifier),
+                            .then(headerGuideModifier),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -2353,7 +2362,7 @@ private fun ReaderCanvasPage(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .then(captionGuideModifier),
+                            .then(footerGuideModifier),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -2406,7 +2415,7 @@ private fun ReaderCanvasPage(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .then(captionGuideModifier)
+                            .then(headerGuideModifier)
                             .then(headerTitleTagModifier),
                     )
                 }
@@ -2425,7 +2434,7 @@ private fun ReaderCanvasPage(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .then(captionGuideModifier),
+                            .then(footerGuideModifier),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -2799,7 +2808,7 @@ private fun ContinuousScrollReaderDelegate(
     jumpCommand: ContinuousScrollJumpCommand?,
     contentSafeInsets: WindowInsets,
     captionGeometry: ResolvedReaderCaptionGeometry = ResolvedReaderCaptionGeometry.defaultForDensity(LocalDensity.current),
-    showCaptionCalibrationGuides: Boolean = false,
+    activeCaptionCalibrationTarget: ReaderCaptionCalibrationTarget? = null,
     fontSizeSp: Int,
     lineDistanceDp: Int,
     paragraphDistanceDp: Int,
@@ -2832,7 +2841,7 @@ private fun ContinuousScrollReaderDelegate(
                     contentHighlight = contentHighlight,
                     isActiveViewportPage = true,
                     captionGeometry = captionGeometry,
-                    showCaptionCalibrationGuides = showCaptionCalibrationGuides,
+                    activeCaptionCalibrationTarget = activeCaptionCalibrationTarget,
                     onIllustrationClicked = onIllustrationClicked,
                     onIllustrationClickedWithAnchor = onIllustrationClickedWithAnchor,
                     hiddenIllustrationKey = hiddenIllustrationKey,
@@ -3141,8 +3150,17 @@ private fun ContinuousScrollReaderDelegate(
 
         // Running header & footer captions matching paged Bunkobon modes.
         val scrollCaptionStyle = resolveReaderCaptionTextStyle(LocalTextStyle.current)
-        val scrollCaptionGuideModifier = buildCaptionCalibrationGuideModifier(
-            enabled = showCaptionCalibrationGuides,
+        val scrollAccentColor = MaterialTheme.colorScheme.primary
+        val scrollHeaderGuideModifier = buildCaptionCalibrationGuideModifier(
+            enabled = activeCaptionCalibrationTarget != null,
+            isPrimaryTarget = activeCaptionCalibrationTarget == ReaderCaptionCalibrationTarget.HEADER,
+            accentColor = scrollAccentColor,
+            palette = palette,
+        )
+        val scrollFooterGuideModifier = buildCaptionCalibrationGuideModifier(
+            enabled = activeCaptionCalibrationTarget != null,
+            isPrimaryTarget = activeCaptionCalibrationTarget == ReaderCaptionCalibrationTarget.FOOTER,
+            accentColor = scrollAccentColor,
             palette = palette,
         )
         Box(
@@ -3172,7 +3190,7 @@ private fun ContinuousScrollReaderDelegate(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(scrollCaptionGuideModifier)
+                        .then(scrollHeaderGuideModifier)
                         .testTag(ReaderTestTags.READER_HEADER_TITLE_LABEL),
                 )
             }
@@ -3199,7 +3217,7 @@ private fun ContinuousScrollReaderDelegate(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(scrollCaptionGuideModifier),
+                        .then(scrollFooterGuideModifier),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -3223,16 +3241,29 @@ private fun ContinuousScrollReaderDelegate(
 
 internal fun buildCaptionCalibrationGuideModifier(
     enabled: Boolean,
+    isPrimaryTarget: Boolean,
+    accentColor: Color,
     palette: ReaderVisualPalette,
 ): Modifier {
     if (!enabled) return Modifier
     val guideShape = RoundedCornerShape(4.dp)
+    val fillColor = when {
+        palette.isEinkMonochrome -> palette.secondaryInkColor.copy(alpha = if (isPrimaryTarget) 0.14f else 0.04f)
+        isPrimaryTarget -> accentColor.copy(alpha = 0.18f)
+        else -> palette.secondaryInkColor.copy(alpha = 0.08f)
+    }
+    val borderColor = when {
+        palette.isEinkMonochrome -> palette.secondaryInkColor.copy(alpha = if (isPrimaryTarget) 0.9f else 0.35f)
+        isPrimaryTarget -> accentColor.copy(alpha = 0.85f)
+        else -> palette.secondaryInkColor.copy(alpha = 0.28f)
+    }
+    val borderWidth = if (isPrimaryTarget) 1.5.dp else 1.dp
     return Modifier
         .clip(guideShape)
-        .background(palette.secondaryInkColor.copy(alpha = if (palette.isEinkMonochrome) 0.08f else 0.14f))
+        .background(fillColor)
         .border(
-            width = 1.dp,
-            color = palette.secondaryInkColor.copy(alpha = if (palette.isEinkMonochrome) 0.7f else 0.45f),
+            width = borderWidth,
+            color = borderColor,
             shape = guideShape,
         )
 }

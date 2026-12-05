@@ -418,31 +418,6 @@ internal fun resolveReaderCaptionGeometry(
     )
 }
 
-/** Temporary bridge while UI call sites migrate to [ReaderCaptionLayoutConfig]. */
-internal fun resolveReaderCaptionGeometry(
-    density: Density,
-    cornerRadiiPx: ReaderDisplayCornerRadiiPx = ReaderDisplayCornerRadiiPx.Zero,
-    outerSafeInsetsPx: ReaderOuterSafeInsetsPx = ReaderOuterSafeInsetsPx.Zero,
-    viewportWidthPx: Int = 0,
-    viewportHeightPx: Int = 0,
-    autoAvoidCorners: Boolean = Wenku8UserPreferences.DEFAULT_READER_CAPTION_AUTO_AVOID_CORNERS,
-    manualHorizontalInsetDp: Int,
-    manualVerticalInsetDp: Int,
-    layoutDirection: LayoutDirection = LayoutDirection.Ltr,
-): ResolvedReaderCaptionGeometry = resolveReaderCaptionGeometry(
-    density = density,
-    cornerRadiiPx = cornerRadiiPx,
-    outerSafeInsetsPx = outerSafeInsetsPx,
-    viewportWidthPx = viewportWidthPx,
-    viewportHeightPx = viewportHeightPx,
-    autoAvoidCorners = autoAvoidCorners,
-    headerManualHorizontalInsetDp = manualHorizontalInsetDp,
-    headerManualVerticalInsetDp = manualVerticalInsetDp,
-    footerManualHorizontalInsetDp = manualHorizontalInsetDp,
-    footerManualVerticalInsetDp = manualVerticalInsetDp,
-    layoutDirection = layoutDirection,
-)
-
 private fun clampHorizontalPairToViewport(
     leftPx: Float,
     rightPx: Float,
@@ -465,24 +440,47 @@ private fun sanitizeNonNegativePx(value: Float): Float =
     if (value.isFinite() && value > 0f) value else 0f
 
 /**
- * Concise localized summary describing the current reader caption corner-avoidance & offset state,
- * shared between the in-reader Typography panel entry and Profile Reader Settings (`Issue #257`).
+ * Concise localized summary describing the current reader caption corner-avoidance & per-edge
+ * offset state, shared between the in-reader Typography panel and Profile Settings (`Issue #257`).
  */
 @Composable
 internal fun resolveReaderCaptionLayoutSummaryText(
-    autoAvoidCorners: Boolean,
-    horizontalInsetDp: Int,
-    verticalInsetDp: Int,
+    config: ReaderCaptionLayoutConfig,
 ): String {
-    val hasCustomOffsets = horizontalInsetDp > 0 || verticalInsetDp > 0
+    val hasHeader = config.hasHeaderOffsets
+    val hasFooter = config.hasFooterOffsets
     return when {
-        autoAvoidCorners && !hasCustomOffsets ->
+        config.autoAvoidCorners && !hasHeader && !hasFooter ->
             stringResource(R.string.reader_caption_layout_summary_auto)
-        autoAvoidCorners ->
-            stringResource(R.string.reader_caption_layout_summary_auto_custom, horizontalInsetDp, verticalInsetDp)
-        !hasCustomOffsets ->
+        config.autoAvoidCorners && hasFooter && !hasHeader ->
+            stringResource(
+                R.string.reader_caption_layout_summary_auto_footer,
+                config.footerHorizontalInsetDp,
+                config.footerVerticalInsetDp,
+            )
+        config.autoAvoidCorners && hasHeader && !hasFooter ->
+            stringResource(
+                R.string.reader_caption_layout_summary_auto_header,
+                config.headerHorizontalInsetDp,
+                config.headerVerticalInsetDp,
+            )
+        config.autoAvoidCorners ->
+            stringResource(R.string.reader_caption_layout_summary_auto_both)
+        !hasHeader && !hasFooter ->
             stringResource(R.string.reader_caption_layout_summary_manual_default)
+        hasFooter && !hasHeader ->
+            stringResource(
+                R.string.reader_caption_layout_summary_manual_footer,
+                config.footerHorizontalInsetDp,
+                config.footerVerticalInsetDp,
+            )
+        hasHeader && !hasFooter ->
+            stringResource(
+                R.string.reader_caption_layout_summary_manual_header,
+                config.headerHorizontalInsetDp,
+                config.headerVerticalInsetDp,
+            )
         else ->
-            stringResource(R.string.reader_caption_layout_summary_manual_custom, horizontalInsetDp, verticalInsetDp)
+            stringResource(R.string.reader_caption_layout_summary_manual_both)
     }
 }

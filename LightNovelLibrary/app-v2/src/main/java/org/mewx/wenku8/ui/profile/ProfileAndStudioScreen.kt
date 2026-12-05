@@ -71,6 +71,7 @@ import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.data.donor.DonorEntitlementRepository
 import org.mewx.wenku8.data.donor.DonorEntitlementState
 import org.mewx.wenku8.data.donor.DonorEntryMode
+import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.data.migration.LegacyMigrationCoordinator
 import org.mewx.wenku8.data.migration.LegacyV1StorageMigrator
@@ -204,11 +205,7 @@ fun ProfileAndStudioScreen(
         paragraphDistanceDp: Int,
         pageEdgeDistanceDp: Int,
     ) -> Unit = { _, _, _, _ -> },
-    onReaderCaptionLayoutChanged: (
-        autoAvoidCorners: Boolean,
-        horizontalInsetDp: Int,
-        verticalInsetDp: Int,
-    ) -> Unit = { _, _, _ -> },
+    onReaderCaptionLayoutChanged: (ReaderCaptionLayoutConfig) -> Unit = {},
     onReaderCustomFontPathChanged: (String) -> Unit = {},
     onReaderCustomBackgroundPathChanged: (String) -> Unit = {},
     onVolumeKeyPagingChanged: (Boolean) -> Unit = {},

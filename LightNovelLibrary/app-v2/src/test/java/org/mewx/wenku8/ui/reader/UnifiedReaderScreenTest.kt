@@ -83,6 +83,7 @@ import org.mewx.wenku8.data.local.db.Wenku8Database
 import org.mewx.wenku8.data.local.db.dao.OrderedChapterWithVolume
 import org.mewx.wenku8.data.local.db.entity.ChapterContentEntity
 import org.mewx.wenku8.data.local.db.entity.NovelEntity
+import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.data.remote.api.OnlineSearchField
 import org.mewx.wenku8.data.remote.api.WenkuApiResult
@@ -4417,7 +4418,7 @@ class UnifiedReaderScreenTest {
                 readerPageEdgeDistanceDp = 0,
             ),
         )
-        val emittedCaptionLayouts = mutableListOf<Triple<Boolean, Int, Int>>()
+        val emittedCaptionLayouts = mutableListOf<ReaderCaptionLayoutConfig>()
 
         composeTestRule.setContent {
             val density = LocalDensity.current
@@ -4445,14 +4446,14 @@ class UnifiedReaderScreenTest {
                         novelTocSyncRepository = tocSyncRepository,
                         preferences = prefs,
                         onReaderTypographyChanged = { _, _, _, _ -> },
-                        onReaderCaptionLayoutChanged = { autoAvoid, hDp, vDp ->
-                            emittedCaptionLayouts += Triple(autoAvoid, hDp, vDp)
+                        onReaderCaptionLayoutChanged = { updated ->
+                            emittedCaptionLayouts += updated
                             prefs = prefs.copy(
-                                readerCaptionAutoAvoidCorners = autoAvoid,
-                                readerCaptionHeaderHorizontalInsetDp = hDp,
-                                readerCaptionHeaderVerticalInsetDp = vDp,
-                                readerCaptionFooterHorizontalInsetDp = hDp,
-                                readerCaptionFooterVerticalInsetDp = vDp,
+                                readerCaptionAutoAvoidCorners = updated.autoAvoidCorners,
+                                readerCaptionHeaderHorizontalInsetDp = updated.headerHorizontalInsetDp,
+                                readerCaptionHeaderVerticalInsetDp = updated.headerVerticalInsetDp,
+                                readerCaptionFooterHorizontalInsetDp = updated.footerHorizontalInsetDp,
+                                readerCaptionFooterVerticalInsetDp = updated.footerVerticalInsetDp,
                             )
                         },
                         onNavigateBack = {},
@@ -4482,6 +4483,7 @@ class UnifiedReaderScreenTest {
         composeTestRule.onAllNodesWithTag(ReaderTestTags.TYPOGRAPHY_PANEL).assertCountEquals(0)
         composeTestRule.onAllNodesWithTag(ReaderTestTags.HUD_TOP_BAR).assertCountEquals(0)
         composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_CARD).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_FOOTER_CHIP).assertIsSelected()
 
         val viewport = composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).getUnclippedBoundsInRoot()
         val headerBounds = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION).getUnclippedBoundsInRoot()
@@ -4504,17 +4506,21 @@ class UnifiedReaderScreenTest {
             .left.value
         assertTrue("Initial auto corner indent must exceed 30dp; got $initialProgressLeft", initialProgressLeft > 30f)
 
-        // Toggle auto-avoid OFF -> footer immediately snaps back to base 16dp
+        // Toggle auto-avoid OFF -> both header and footer snap back to base 16dp
         composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_AUTO_AVOID_CORNERS_SWITCH).performClick()
         composeTestRule.waitForIdle()
-        assertEquals(Triple(false, 0, 0), emittedCaptionLayouts.last())
-        val manualZeroLeft = composeTestRule
+        assertEquals(ReaderCaptionLayoutConfig(autoAvoidCorners = false), emittedCaptionLayouts.last())
+        val manualZeroFooterLeft = composeTestRule
             .onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
             .getUnclippedBoundsInRoot()
             .left.value
-        assertEquals(16f, manualZeroLeft - viewport.left.value, 1.5f)
+        val manualZeroHeaderTitle = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL)
+            .getUnclippedBoundsInRoot()
+        assertEquals(16f, manualZeroFooterLeft - viewport.left.value, 1.5f)
+        assertEquals(16f, manualZeroHeaderTitle.left.value - viewport.left.value, 1.5f)
 
-        // Step horizontal +5dp and vertical +6dp via +/- steppers -> live caption bounds move immediately
+        // Step FOOTER horizontal +5dp and vertical +6dp -> ONLY footer moves; top header stays pinned at 16dp!
         repeat(5) {
             composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_HORIZONTAL_INSET}_inc").performClick()
         }
@@ -4522,24 +4528,87 @@ class UnifiedReaderScreenTest {
             composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_inc").performClick()
         }
         composeTestRule.waitForIdle()
-        assertEquals(Triple(false, 5, 6), emittedCaptionLayouts.last())
-
-        val steppedProgress = composeTestRule
-            .onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
-            .getUnclippedBoundsInRoot()
-        val steppedClock = composeTestRule
-            .onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL)
-            .getUnclippedBoundsInRoot()
-        assertEquals(21f, steppedProgress.left.value - viewport.left.value, 1.5f)
-        assertTrue(
-            "Vertical +6dp lift must raise clock bottom >= 9.5dp above viewport bottom; got ${(viewport.bottom - steppedClock.bottom).value}dp",
-            (viewport.bottom - steppedClock.bottom).value >= 9.5f,
+        assertEquals(
+            ReaderCaptionLayoutConfig(
+                autoAvoidCorners = false,
+                headerHorizontalInsetDp = 0,
+                headerVerticalInsetDp = 0,
+                footerHorizontalInsetDp = 5,
+                footerVerticalInsetDp = 6,
+            ),
+            emittedCaptionLayouts.last(),
         )
 
-        // Reset restores (true, 0, 0) and auto corner indent resumes
+        val footerSteppedProgress = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
+            .getUnclippedBoundsInRoot()
+        val footerSteppedClock = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL)
+            .getUnclippedBoundsInRoot()
+        val headerAfterFooterStep = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL)
+            .getUnclippedBoundsInRoot()
+        assertEquals(21f, footerSteppedProgress.left.value - viewport.left.value, 1.5f)
+        assertTrue(
+            "Footer vertical +6dp lift must raise clock bottom >= 9.5dp; got ${(viewport.bottom - footerSteppedClock.bottom).value}dp",
+            (viewport.bottom - footerSteppedClock.bottom).value >= 9.5f,
+        )
+        assertEquals(
+            "Adjusting footer must NOT indent the top header",
+            16f,
+            headerAfterFooterStep.left.value - viewport.left.value,
+            1.5f,
+        )
+        assertEquals(
+            "Adjusting footer must NOT push down the top header",
+            manualZeroHeaderTitle.top.value,
+            headerAfterFooterStep.top.value,
+            1f,
+        )
+
+        // Switch to HEADER tab -> step horizontal +7dp and vertical +4dp -> ONLY header moves; footer stays pinned!
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_HEADER_CHIP).performClick()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_HEADER_CHIP).assertIsSelected()
+        repeat(7) {
+            composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_HORIZONTAL_INSET}_inc").performClick()
+        }
+        repeat(4) {
+            composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_inc").performClick()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(
+            ReaderCaptionLayoutConfig(
+                autoAvoidCorners = false,
+                headerHorizontalInsetDp = 7,
+                headerVerticalInsetDp = 4,
+                footerHorizontalInsetDp = 5,
+                footerVerticalInsetDp = 6,
+            ),
+            emittedCaptionLayouts.last(),
+        )
+
+        val headerSteppedTitle = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL)
+            .getUnclippedBoundsInRoot()
+        val footerAfterHeaderStep = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
+            .getUnclippedBoundsInRoot()
+        assertEquals(23f, headerSteppedTitle.left.value - viewport.left.value, 1.5f)
+        assertTrue(
+            "Header vertical +4dp must move header title down by ~4dp",
+            headerSteppedTitle.top.value - manualZeroHeaderTitle.top.value >= 3f,
+        )
+        assertEquals(
+            "Adjusting header must NOT disturb footer horizontal position",
+            21f,
+            footerAfterHeaderStep.left.value - viewport.left.value,
+            1.5f,
+        )
+
+        // Reset restores ReaderCaptionLayoutConfig.Default and auto corner indent resumes
         composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_RESET_BUTTON).performClick()
         composeTestRule.waitForIdle()
-        assertEquals(Triple(true, 0, 0), emittedCaptionLayouts.last())
+        assertEquals(ReaderCaptionLayoutConfig.Default, emittedCaptionLayouts.last())
         val resetProgressLeft = composeTestRule
             .onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
             .getUnclippedBoundsInRoot()

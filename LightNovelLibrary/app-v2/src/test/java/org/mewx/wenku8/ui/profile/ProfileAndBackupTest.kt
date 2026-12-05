@@ -2455,7 +2455,7 @@ class ProfileAndBackupTest {
     @Config(sdk = [34], qualifiers = "w412dp-h915dp")
     fun readerTypographySubscreen_launchesFullscreenLiveCaptionCalibration_verifiesCornerAvoidanceAndResets() {
         var prefs by mutableStateOf(Wenku8UserPreferences())
-        val emitted = mutableListOf<Triple<Boolean, Int, Int>>()
+        val emitted = mutableListOf<ReaderCaptionLayoutConfig>()
 
         composeTestRule.setContent {
             val density = LocalDensity.current
@@ -2478,14 +2478,14 @@ class ProfileAndBackupTest {
                         onAppLanguageSelected = {},
                         onEinkModeChanged = {},
                         onReaderTypographyChanged = { _, _, _, _ -> },
-                        onReaderCaptionLayoutChanged = { autoAvoid, hDp, vDp ->
-                            emitted += Triple(autoAvoid, hDp, vDp)
+                        onReaderCaptionLayoutChanged = { updated ->
+                            emitted += updated
                             prefs = prefs.copy(
-                                readerCaptionAutoAvoidCorners = autoAvoid,
-                                readerCaptionHeaderHorizontalInsetDp = hDp,
-                                readerCaptionHeaderVerticalInsetDp = vDp,
-                                readerCaptionFooterHorizontalInsetDp = hDp,
-                                readerCaptionFooterVerticalInsetDp = vDp,
+                                readerCaptionAutoAvoidCorners = updated.autoAvoidCorners,
+                                readerCaptionHeaderHorizontalInsetDp = updated.headerHorizontalInsetDp,
+                                readerCaptionHeaderVerticalInsetDp = updated.headerVerticalInsetDp,
+                                readerCaptionFooterHorizontalInsetDp = updated.footerHorizontalInsetDp,
+                                readerCaptionFooterVerticalInsetDp = updated.footerVerticalInsetDp,
                             )
                         },
                         onReaderCustomFontPathChanged = {},
@@ -2506,6 +2506,7 @@ class ProfileAndBackupTest {
         // Fullscreen simulated reader + centered calibration card appear with unobstructed header & footer.
         composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_FULLSCREEN_PREVIEW).assertIsDisplayed()
         composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_CARD).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_FOOTER_CHIP).assertIsSelected()
         composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_RESET_BUTTON).assertIsNotEnabled()
 
         val previewBounds = composeTestRule
@@ -2546,7 +2547,7 @@ class ProfileAndBackupTest {
             (previewBounds.right - autoClockBounds.right).value > 30f,
         )
 
-        // Disable auto-avoid and step horizontal +4dp, vertical +5dp -> live preview updates immediately
+        // Disable auto-avoid and step FOOTER +4dp/+5dp -> ONLY footer shifts; header stays at base 16dp!
         composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_AUTO_AVOID_CORNERS_SWITCH).performClick()
         repeat(4) {
             composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_HORIZONTAL_INSET}_inc").performClick()
@@ -2555,7 +2556,14 @@ class ProfileAndBackupTest {
             composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_inc").performClick()
         }
         composeTestRule.waitForIdle()
-        assertEquals(Triple(false, 4, 5), emitted.last())
+        assertEquals(
+            ReaderCaptionLayoutConfig(
+                autoAvoidCorners = false,
+                footerHorizontalInsetDp = 4,
+                footerVerticalInsetDp = 5,
+            ),
+            emitted.last(),
+        )
 
         val steppedProgressBounds = composeTestRule
             .onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
@@ -2563,15 +2571,40 @@ class ProfileAndBackupTest {
         val steppedClockBounds = composeTestRule
             .onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL)
             .getUnclippedBoundsInRoot()
+        val headerAfterFooterStep = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL)
+            .getUnclippedBoundsInRoot()
         assertEquals(20f, (steppedProgressBounds.left - previewBounds.left).value, 1.5f)
         assertTrue(
             "Vertical +5dp must lift fullscreen preview clock bottom >= 8.5dp; got ${(previewBounds.bottom - steppedClockBounds.bottom).value}dp",
             (previewBounds.bottom - steppedClockBounds.bottom).value >= 8.5f,
         )
+        assertEquals(16f, (headerAfterFooterStep.left - previewBounds.left).value, 1.5f)
+
+        // Switch to HEADER tab -> step +6dp horizontal -> ONLY header moves!
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_HEADER_CHIP).performClick()
+        repeat(6) {
+            composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_HORIZONTAL_INSET}_inc").performClick()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(
+            ReaderCaptionLayoutConfig(
+                autoAvoidCorners = false,
+                headerHorizontalInsetDp = 6,
+                headerVerticalInsetDp = 0,
+                footerHorizontalInsetDp = 4,
+                footerVerticalInsetDp = 5,
+            ),
+            emitted.last(),
+        )
+        val headerAfterHeaderStep = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL)
+            .getUnclippedBoundsInRoot()
+        assertEquals(22f, (headerAfterHeaderStep.left - previewBounds.left).value, 1.5f)
 
         // Reset restores defaults; Done closes fullscreen calibration back to Settings
         composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_RESET_BUTTON).assertIsEnabled().performClick()
-        assertEquals(Triple(true, 0, 0), emitted.last())
+        assertEquals(ReaderCaptionLayoutConfig.Default, emitted.last())
 
         composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_DONE_BUTTON).performClick()
         composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_FULLSCREEN_PREVIEW).assertCountEquals(0)
