@@ -4180,6 +4180,454 @@ class UnifiedReaderScreenTest {
     }
 
     @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h915dp")
+    fun largeRoundedCorners_portraitSingleColumnAndContinuousScroll_indentCaptionsHorizontallyWithoutVerticalLoss() {
+        seedTwoChapterNovel()
+        var pageTurnMode by mutableStateOf(ReaderPageTurnMode.COVER_SLIDE)
+        composeTestRule.setContent {
+            val density = LocalDensity.current
+            val largeCornerPx = with(density) { 44.dp.toPx() }
+            CompositionLocalProvider(
+                LocalReaderDisplayCornerRadiiOverride provides ReaderDisplayCornerRadiiPx(
+                    topLeftPx = largeCornerPx,
+                    topRightPx = largeCornerPx,
+                    bottomLeftPx = largeCornerPx,
+                    bottomRightPx = largeCornerPx,
+                ),
+            ) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    UnifiedReaderScreen(
+                        launchRequest = ReaderLaunchRequest(
+                            aid = 1587,
+                            vid = 701,
+                            cid = 7011,
+                            novelTitle = "大R角竖屏避让测试",
+                            volumeTitle = "第一卷",
+                            chapterTitle = "第一章 序幕",
+                        ),
+                        database = database,
+                        catalogGateway = fakeGateway,
+                        novelTocSyncRepository = tocSyncRepository,
+                        preferences = Wenku8UserPreferences(
+                            readerPageTurnMode = pageTurnMode,
+                            readerColumnMode = ReaderColumnMode.SINGLE,
+                            readerPageEdgeDistanceDp = 0,
+                        ),
+                        onReaderTypographyChanged = { _, _, _, _ -> },
+                        onNavigateBack = {},
+                        lineBreaker = DeterministicCellLineBreaker,
+                        ioDispatcher = Dispatchers.Main.immediate,
+                        computeDispatcher = Dispatchers.Main.immediate,
+                    )
+                }
+            }
+        }
+
+        // 1. Single-column paged mode
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        val viewport = composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).getUnclippedBoundsInRoot()
+        val headerTitle = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL).getUnclippedBoundsInRoot()
+        val footerProgress = composeTestRule.onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL).getUnclippedBoundsInRoot()
+        val clock = composeTestRule.onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL).getUnclippedBoundsInRoot()
+
+        val progressStartInsetDp = (footerProgress.left - viewport.left).value
+        val clockEndInsetDp = (viewport.right - clock.right).value
+        val headerStartInsetDp = (headerTitle.left - viewport.left).value
+        val bottomGapBelowClockDp = (viewport.bottom - clock.bottom).value
+
+        assertTrue(
+            "Large-R portrait footer progress must indent past 44dp corner arc (> 30dp); got ${progressStartInsetDp}dp",
+            progressStartInsetDp > 30f,
+        )
+        assertTrue(
+            "Large-R portrait footer clock must indent past 44dp corner arc (> 30dp); got ${clockEndInsetDp}dp",
+            clockEndInsetDp > 30f,
+        )
+        assertTrue(
+            "Without a top cutout, header title must also clear the 44dp top-left corner (> 30dp); got ${headerStartInsetDp}dp",
+            headerStartInsetDp > 30f,
+        )
+        assertTrue(
+            "Option A must keep compact #233 bottom gap (<= 6.5dp) without vertical loss; got ${bottomGapBelowClockDp}dp",
+            bottomGapBelowClockDp <= 6.5f,
+        )
+
+        // 2. Continuous-scroll mode
+        composeTestRule.runOnIdle { pageTurnMode = ReaderPageTurnMode.CONTINUOUS_SCROLL }
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        val scrollHeaderTitle = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL).getUnclippedBoundsInRoot()
+        val scrollFooterProgress = composeTestRule.onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL).getUnclippedBoundsInRoot()
+        val scrollClock = composeTestRule.onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL).getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "Continuous-scroll header title must clear 44dp top-left corner (> 30dp); got ${(scrollHeaderTitle.left - viewport.left).value}dp",
+            (scrollHeaderTitle.left - viewport.left).value > 30f,
+        )
+        assertTrue(
+            "Continuous-scroll footer progress must clear 44dp bottom-left corner (> 30dp); got ${(scrollFooterProgress.left - viewport.left).value}dp",
+            (scrollFooterProgress.left - viewport.left).value > 30f,
+        )
+        assertTrue(
+            "Continuous-scroll clock must clear 44dp bottom-right corner (> 30dp); got ${(viewport.right - scrollClock.right).value}dp",
+            (viewport.right - scrollClock.right).value > 30f,
+        )
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w840dp-h390dp")
+    fun largeRoundedCorners_dualColumnWithLandscapeCutout_indentsUnprotectedEdgeWithoutDoublePaddingCutoutSide() {
+        val chapter = OrderedChapterWithVolume(
+            aid = 1587,
+            vid = 701,
+            cid = 7011,
+            volumeOrder = 0,
+            chapterOrder = 0,
+            volumeTitle = "第一卷",
+            chapterTitle = "第一章 横屏双栏避让",
+            isIllustrationChapter = false,
+        )
+        val rawBody = buildString {
+            appendLine("第一卷 第一章 横屏双栏避让")
+            repeat(30) { idx ->
+                appendLine("　　这是横屏双栏圆角避让测试的第${idx + 1}段正文内容，用来确保双栏两页都能完整排版。")
+            }
+        }
+        val ast = WenkuChapterParser.parse(
+            rawChapterText = rawBody,
+            aid = chapter.aid,
+            vid = chapter.vid,
+            cid = chapter.cid,
+            volumeTitle = chapter.volumeTitle,
+            chapterTitle = chapter.chapterTitle,
+        )
+        val config = ReaderLayoutConfig(
+            viewportWidthPx = 800,
+            viewportHeightPx = 390,
+            fontSizePx = 18f,
+            lineDistancePx = 8f,
+            paragraphDistancePx = 10f,
+            pageEdgeDistancePx = 12f,
+            headerReservePx = 26f,
+            footerReservePx = 26f,
+            columnCount = 2,
+            columnGapPx = 32f,
+        )
+        val layout = StaticLayoutPaginator(DeterministicCellLineBreaker).paginate(ast, config)
+        val snapshot = ReaderWindowSnapshot(
+            aid = chapter.aid,
+            orderedToc = listOf(chapter),
+            currentTocIndex = 0,
+            currentSlot = ChapterWindowSlot.Loaded(chapter = chapter, layout = layout),
+            layoutConfig = config,
+            activeVirtualPageIndex = 0,
+        )
+        val palette = resolveReaderVisualPalette(
+            paperPreset = ReaderPaperPreset.PARCHMENT,
+            isEinkMode = false,
+            customBackgroundPath = "",
+            customFontPath = "",
+        )
+        val leftLandscapeCutout = 40.dp
+
+        composeTestRule.setContent {
+            val density = LocalDensity.current
+            val cornerPx = with(density) { 44.dp.toPx() }
+            val leftCutoutPx = with(density) { leftLandscapeCutout.toPx() }
+            val captionGeometry = resolveReaderCaptionGeometry(
+                density = density,
+                cornerRadiiPx = ReaderDisplayCornerRadiiPx(
+                    topLeftPx = cornerPx,
+                    topRightPx = cornerPx,
+                    bottomLeftPx = cornerPx,
+                    bottomRightPx = cornerPx,
+                ),
+                outerSafeInsetsPx = ReaderOuterSafeInsetsPx(leftPx = leftCutoutPx),
+                viewportWidthPx = with(density) { (840.dp - leftLandscapeCutout).toPx().toInt() },
+                viewportHeightPx = with(density) { 390.dp.toPx().toInt() },
+            )
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                val pagerState = rememberPagerState(initialPage = 0) { snapshot.totalVirtualPages.coerceAtLeast(1) }
+                ReaderViewportHost(
+                    pageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
+                    snapshot = snapshot,
+                    pagerState = pagerState,
+                    palette = palette,
+                    fontSizeSp = 18,
+                    lineDistanceDp = 8,
+                    paragraphDistanceDp = 10,
+                    pageEdgeDistanceDp = 12,
+                    leftEdgeBrightnessDragEnabled = false,
+                    contentSafeInsets = WindowInsets(left = leftLandscapeCutout),
+                    captionGeometry = captionGeometry,
+                    isDualColumnSpread = true,
+                    novelTitle = "双栏大R角测试",
+                    onTapZoneAction = {},
+                    onBrightnessDragDelta = {},
+                    onIllustrationClicked = { _, _ -> },
+                    onContinuousScrollAnchorChanged = { _, _ -> },
+                    onRequestNextChapterInContinuousMode = {},
+                    onRequestPrevChapterInContinuousMode = {},
+                    onRetryFailedSlot = {},
+                    onOpenNetworkDiagnostics = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        val viewport = composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).getUnclippedBoundsInRoot()
+        val pageCanvas = composeTestRule.onNodeWithTag("${ReaderTestTags.PAGE_CANVAS_PREFIX}CURRENT_0").getUnclippedBoundsInRoot()
+        val leftHeader = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL).getUnclippedBoundsInRoot()
+        val rightHeader = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_END_LABEL).getUnclippedBoundsInRoot()
+        val leftFooter = composeTestRule.onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL).getUnclippedBoundsInRoot()
+        val rightClock = composeTestRule.onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL).getUnclippedBoundsInRoot()
+
+        // Left side is already shifted 40dp by landscape camera cutout -> inside the canvas, padding stays at base 16dp (no double padding!).
+        assertEquals(16f, (leftHeader.left - pageCanvas.left).value, 1.5f)
+        assertEquals(16f, (leftFooter.left - pageCanvas.left).value, 1.5f)
+
+        // Right side has 0 cutout -> BOTH top-right header AND bottom-right clock indent past the 44dp rounded corner (> 30dp)!
+        assertTrue(
+            "Dual-column top-right header must indent past 44dp corner (> 30dp); got ${(viewport.right - rightHeader.right).value}dp",
+            (viewport.right - rightHeader.right).value > 30f,
+        )
+        assertTrue(
+            "Dual-column bottom-right clock must indent past 44dp corner (> 30dp); got ${(viewport.right - rightClock.right).value}dp",
+            (viewport.right - rightClock.right).value > 30f,
+        )
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h915dp")
+    fun captionCalibrationCard_opensCenteredWithoutCoveringHeaderOrFooter_updatesLiveBoundsAndResets() {
+        seedTwoChapterNovel()
+        var prefs by mutableStateOf(
+            Wenku8UserPreferences(
+                readerPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
+                readerColumnMode = ReaderColumnMode.SINGLE,
+                readerPageEdgeDistanceDp = 0,
+            ),
+        )
+        val emittedCaptionLayouts = mutableListOf<Triple<Boolean, Int, Int>>()
+
+        composeTestRule.setContent {
+            val density = LocalDensity.current
+            val largeCornerPx = with(density) { 44.dp.toPx() }
+            CompositionLocalProvider(
+                LocalReaderDisplayCornerRadiiOverride provides ReaderDisplayCornerRadiiPx(
+                    topLeftPx = largeCornerPx,
+                    topRightPx = largeCornerPx,
+                    bottomLeftPx = largeCornerPx,
+                    bottomRightPx = largeCornerPx,
+                ),
+            ) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    UnifiedReaderScreen(
+                        launchRequest = ReaderLaunchRequest(
+                            aid = 1587,
+                            vid = 701,
+                            cid = 7011,
+                            novelTitle = "信息栏实时校准测试",
+                            volumeTitle = "第一卷",
+                            chapterTitle = "第一章 序幕",
+                        ),
+                        database = database,
+                        catalogGateway = fakeGateway,
+                        novelTocSyncRepository = tocSyncRepository,
+                        preferences = prefs,
+                        onReaderTypographyChanged = { _, _, _, _ -> },
+                        onReaderCaptionLayoutChanged = { autoAvoid, hDp, vDp ->
+                            emittedCaptionLayouts += Triple(autoAvoid, hDp, vDp)
+                            prefs = prefs.copy(
+                                readerCaptionAutoAvoidCorners = autoAvoid,
+                                readerCaptionHorizontalInsetDp = hDp,
+                                readerCaptionVerticalInsetDp = vDp,
+                            )
+                        },
+                        onNavigateBack = {},
+                        lineBreaker = DeterministicCellLineBreaker,
+                        ioDispatcher = Dispatchers.Main.immediate,
+                        computeDispatcher = Dispatchers.Main.immediate,
+                    )
+                }
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+
+        // Open HUD -> Typography Studio -> tap quiet "调整" entry to launch Centered Calibration Card
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput {
+            click(Offset(width * 0.5f, height * 0.5f))
+        }
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).performClick()
+        composeTestRule.onNodeWithTag(ReaderTestTags.OPEN_CAPTION_CALIBRATION_BUTTON).performScrollTo().performClick()
+
+        // HUD & bottom typography panel must close; centered calibration card must NOT overlap header or footer!
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.TYPOGRAPHY_PANEL).assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.HUD_TOP_BAR).assertCountEquals(0)
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_CARD).assertIsDisplayed()
+
+        val viewport = composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).getUnclippedBoundsInRoot()
+        val headerBounds = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION).getUnclippedBoundsInRoot()
+        val footerBounds = composeTestRule.onNodeWithTag(ReaderTestTags.READER_FOOTER_CAPTION).getUnclippedBoundsInRoot()
+        val cardBounds = composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_CARD).getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "Centered calibration card top (${cardBounds.top}) must stay strictly below header bottom (${headerBounds.bottom})",
+            cardBounds.top > headerBounds.bottom,
+        )
+        assertTrue(
+            "Centered calibration card bottom (${cardBounds.bottom}) must stay strictly above footer top (${footerBounds.top})",
+            cardBounds.bottom < footerBounds.top,
+        )
+
+        // Baseline auto-avoidance keeps footer indented > 30dp on 44dp corners
+        val initialProgressLeft = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
+            .getUnclippedBoundsInRoot()
+            .left.value
+        assertTrue("Initial auto corner indent must exceed 30dp; got $initialProgressLeft", initialProgressLeft > 30f)
+
+        // Toggle auto-avoid OFF -> footer immediately snaps back to base 16dp
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_AUTO_AVOID_CORNERS_SWITCH).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(Triple(false, 0, 0), emittedCaptionLayouts.last())
+        val manualZeroLeft = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
+            .getUnclippedBoundsInRoot()
+            .left.value
+        assertEquals(16f, manualZeroLeft - viewport.left.value, 1.5f)
+
+        // Step horizontal +5dp and vertical +6dp via +/- steppers -> live caption bounds move immediately
+        repeat(5) {
+            composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_HORIZONTAL_INSET}_inc").performClick()
+        }
+        repeat(6) {
+            composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_inc").performClick()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(Triple(false, 5, 6), emittedCaptionLayouts.last())
+
+        val steppedProgress = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
+            .getUnclippedBoundsInRoot()
+        val steppedClock = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL)
+            .getUnclippedBoundsInRoot()
+        assertEquals(21f, steppedProgress.left.value - viewport.left.value, 1.5f)
+        assertTrue(
+            "Vertical +6dp lift must raise clock bottom >= 9.5dp above viewport bottom; got ${(viewport.bottom - steppedClock.bottom).value}dp",
+            (viewport.bottom - steppedClock.bottom).value >= 9.5f,
+        )
+
+        // Reset restores (true, 0, 0) and auto corner indent resumes
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_RESET_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(Triple(true, 0, 0), emittedCaptionLayouts.last())
+        val resetProgressLeft = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
+            .getUnclippedBoundsInRoot()
+            .left.value
+        assertTrue("After reset, auto corner indent must resume (> 30dp); got $resetProgressLeft", resetProgressLeft > 30f)
+
+        // Done closes the centered card cleanly
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_DONE_BUTTON).performClick()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_CALIBRATION_CARD).assertCountEquals(0)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w840dp-h390dp")
+    fun captionCalibrationCard_onShortLandscapePhone_neverCoversHeaderOrFooter_andDismissesOnOutsideTap() {
+        seedTwoChapterNovel()
+        composeTestRule.setContent {
+            val density = LocalDensity.current
+            val largeCornerPx = with(density) { 44.dp.toPx() }
+            CompositionLocalProvider(
+                LocalReaderDisplayCornerRadiiOverride provides ReaderDisplayCornerRadiiPx(
+                    topLeftPx = largeCornerPx,
+                    topRightPx = largeCornerPx,
+                    bottomLeftPx = largeCornerPx,
+                    bottomRightPx = largeCornerPx,
+                ),
+            ) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    UnifiedReaderScreen(
+                        launchRequest = ReaderLaunchRequest(
+                            aid = 1587,
+                            vid = 701,
+                            cid = 7011,
+                            novelTitle = "横屏校准防遮挡测试",
+                            volumeTitle = "第一卷",
+                            chapterTitle = "第一章 序幕",
+                        ),
+                        database = database,
+                        catalogGateway = fakeGateway,
+                        novelTocSyncRepository = tocSyncRepository,
+                        preferences = Wenku8UserPreferences(
+                            readerPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
+                            readerColumnMode = ReaderColumnMode.SINGLE,
+                            readerPageEdgeDistanceDp = 0,
+                        ),
+                        onReaderTypographyChanged = { _, _, _, _ -> },
+                        onNavigateBack = {},
+                        lineBreaker = DeterministicCellLineBreaker,
+                        ioDispatcher = Dispatchers.Main.immediate,
+                        computeDispatcher = Dispatchers.Main.immediate,
+                    )
+                }
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.READER_FOOTER_CAPTION)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+
+        // Open HUD -> Typography Studio -> Calibration Card on a short 390dp landscape phone
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput {
+            click(Offset(width * 0.5f, height * 0.5f))
+        }
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).performClick()
+        composeTestRule.onNodeWithTag(ReaderTestTags.OPEN_CAPTION_CALIBRATION_BUTTON).performScrollTo().performClick()
+
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_CARD).assertIsDisplayed()
+        val headerBounds = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION).getUnclippedBoundsInRoot()
+        val footerBounds = composeTestRule.onNodeWithTag(ReaderTestTags.READER_FOOTER_CAPTION).getUnclippedBoundsInRoot()
+        val cardBounds = composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_CARD).getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "Landscape calibration card top (${cardBounds.top}) must remain below header bottom (${headerBounds.bottom})",
+            cardBounds.top >= headerBounds.bottom,
+        )
+        assertTrue(
+            "Landscape calibration card bottom (${cardBounds.bottom}) must remain above footer top (${footerBounds.top})",
+            cardBounds.bottom <= footerBounds.top,
+        )
+
+        // Tapping outside the centered card dismisses calibration without triggering a page turn
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput {
+            click(Offset(width * 0.05f, height * 0.5f))
+        }
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_CALIBRATION_CARD).assertCountEquals(0)
+    }
+
+    @Test
     fun readerFlowBodyStyleAndContinuousScrollPadding_matchPagedSemanticsDownToZero() {
         val density1x = Density(density = 3f, fontScale = 1.0f)
         val zeroLineHeight = resolveReaderFlowLineHeightSp(

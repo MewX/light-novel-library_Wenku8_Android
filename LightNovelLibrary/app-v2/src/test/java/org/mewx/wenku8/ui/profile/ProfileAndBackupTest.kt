@@ -2440,6 +2440,76 @@ class ProfileAndBackupTest {
     }
 
     @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h915dp")
+    fun readerTypographySubscreen_captionLayoutCardStartsCollapsed_expandsAdjustsAndResets() {
+        var prefs by mutableStateOf(Wenku8UserPreferences())
+        val emitted = mutableListOf<Triple<Boolean, Int, Int>>()
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme {
+                ProfileSettingsSubscreen(
+                    section = ProfileSettingsSection.READER_TYPOGRAPHY,
+                    preferences = prefs,
+                    onNavigateBack = {},
+                    onThemeModeSelected = {},
+                    onDefaultHomeSelected = {},
+                    onAppLanguageSelected = {},
+                    onEinkModeChanged = {},
+                    onReaderTypographyChanged = { _, _, _, _ -> },
+                    onReaderCaptionLayoutChanged = { autoAvoid, hDp, vDp ->
+                        emitted += Triple(autoAvoid, hDp, vDp)
+                        prefs = prefs.copy(
+                            readerCaptionAutoAvoidCorners = autoAvoid,
+                            readerCaptionHorizontalInsetDp = hDp,
+                            readerCaptionVerticalInsetDp = vDp,
+                        )
+                    },
+                    onReaderCustomFontPathChanged = {},
+                    onReaderCustomBackgroundPathChanged = {},
+                    onVolumeKeyPagingChanged = {},
+                )
+            }
+        }
+
+        // Progressive disclosure: collapsed by default so controls do not overwhelm Settings.
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(ProfileStudioTestTags.CAPTION_LAYOUT_EXPAND_BUTTON))
+        assertEquals(
+            0,
+            composeTestRule.onAllNodesWithTag(ProfileStudioTestTags.CAPTION_AUTO_AVOID_SWITCH)
+                .fetchSemanticsNodes().size,
+        )
+
+        // Expand card -> toggle auto-avoid, step horizontal & vertical insets, then reset
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.CAPTION_LAYOUT_EXPAND_BUTTON).performClick()
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(ProfileStudioTestTags.CAPTION_RESET_BUTTON))
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.CAPTION_RESET_BUTTON).assertIsNotEnabled()
+
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(ProfileStudioTestTags.CAPTION_AUTO_AVOID_SWITCH))
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.CAPTION_AUTO_AVOID_SWITCH).performClick()
+        assertEquals(Triple(false, 0, 0), emitted.last())
+
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag("${ProfileStudioTestTags.CAPTION_HORIZONTAL_SLIDER}_inc"))
+        repeat(3) {
+            composeTestRule.onNodeWithTag("${ProfileStudioTestTags.CAPTION_HORIZONTAL_SLIDER}_inc").performClick()
+        }
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag("${ProfileStudioTestTags.CAPTION_VERTICAL_SLIDER}_inc"))
+        repeat(2) {
+            composeTestRule.onNodeWithTag("${ProfileStudioTestTags.CAPTION_VERTICAL_SLIDER}_inc").performClick()
+        }
+        assertEquals(Triple(false, 3, 2), emitted.last())
+
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(ProfileStudioTestTags.CAPTION_RESET_BUTTON))
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.CAPTION_RESET_BUTTON).assertIsEnabled().performClick()
+        assertEquals(Triple(true, 0, 0), emitted.last())
+    }
+
+    @Test
     @Config(sdk = [34], qualifiers = "w1280dp-h900dp")
     fun readerTypographySubscreen_onExpandedTablet_expandsAllFourSliderCapsToGlobalMax() {
         composeTestRule.setContent {
