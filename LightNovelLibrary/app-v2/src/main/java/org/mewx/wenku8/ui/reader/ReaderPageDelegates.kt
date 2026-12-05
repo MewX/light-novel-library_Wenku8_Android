@@ -19,6 +19,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -54,6 +55,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material3.Button
@@ -289,6 +291,7 @@ internal fun resolveContinuousScrollContentPadding(
     captionEdgeReserveDp: Dp,
     fontSizeSp: Int = 18,
     maxContainerWidthDp: Dp = Dp.Unspecified,
+    footerCaptionEdgeReserveDp: Dp = captionEdgeReserveDp,
 ): PaddingValues {
     val requestedEdgeDp = pageEdgeDistanceDp.coerceAtLeast(0).dp
     val horizontalEdgeDp = if (maxContainerWidthDp != Dp.Unspecified) {
@@ -298,12 +301,13 @@ internal fun resolveContinuousScrollContentPadding(
     } else {
         requestedEdgeDp
     }
-    val verticalEdgeDp = captionEdgeReserveDp + requestedEdgeDp
+    val topVerticalEdgeDp = captionEdgeReserveDp + requestedEdgeDp
+    val bottomVerticalEdgeDp = footerCaptionEdgeReserveDp + requestedEdgeDp
     return PaddingValues(
         start = horizontalEdgeDp,
         end = horizontalEdgeDp,
-        top = verticalEdgeDp,
-        bottom = verticalEdgeDp,
+        top = topVerticalEdgeDp,
+        bottom = bottomVerticalEdgeDp,
     )
 }
 
@@ -1018,6 +1022,8 @@ fun ReaderViewportHost(
     continuousScrollJumpCommand: ContinuousScrollJumpCommand? = null,
     parchmentAssets: ReaderParchmentBackgroundAssets? = null,
     contentSafeInsets: WindowInsets = WindowInsets.displayCutout,
+    captionGeometry: ResolvedReaderCaptionGeometry = ResolvedReaderCaptionGeometry.defaultForDensity(LocalDensity.current),
+    showCaptionCalibrationGuides: Boolean = false,
     isDualColumnSpread: Boolean = false,
     dualColumnSpineCenterXPx: Float? = null,
     novelTitle: String = "",
@@ -1234,6 +1240,8 @@ fun ReaderViewportHost(
                     contentHighlight = contentHighlight,
                     jumpCommand = continuousScrollJumpCommand,
                     contentSafeInsets = contentSafeInsets,
+                    captionGeometry = captionGeometry,
+                    showCaptionCalibrationGuides = showCaptionCalibrationGuides,
                     fontSizeSp = fontSizeSp,
                     lineDistanceDp = lineDistanceDp,
                     paragraphDistanceDp = paragraphDistanceDp,
@@ -1320,6 +1328,8 @@ fun ReaderViewportHost(
                                     clockLabel = clockLabel,
                                     contentHighlight = contentHighlight,
                                     isActiveViewportPage = isActiveViewportPage,
+                                    captionGeometry = captionGeometry,
+                                    showCaptionCalibrationGuides = showCaptionCalibrationGuides,
                                     novelTitle = novelTitle,
                                     isRtlBunkobon = isRtlBunkobon,
                                     onIllustrationClicked = onIllustrationClicked,
@@ -1958,6 +1968,8 @@ private fun ReaderResolvedPageSurface(
     clockLabel: String,
     contentHighlight: ReaderContentHighlight,
     isActiveViewportPage: Boolean,
+    captionGeometry: ResolvedReaderCaptionGeometry = ResolvedReaderCaptionGeometry.defaultForDensity(LocalDensity.current),
+    showCaptionCalibrationGuides: Boolean = false,
     novelTitle: String = "",
     isRtlBunkobon: Boolean = false,
     onIllustrationClicked: (imageUrl: String, imageIndexInChapter: Int) -> Unit,
@@ -1981,6 +1993,8 @@ private fun ReaderResolvedPageSurface(
                     clockLabel = clockLabel,
                     contentHighlight = contentHighlight,
                     isActiveViewportPage = isActiveViewportPage,
+                    captionGeometry = captionGeometry,
+                    showCaptionCalibrationGuides = showCaptionCalibrationGuides,
                     tagSuffix = "${resolution.role.name}_${resolution.pageIndexInSlot}",
                     onIllustrationClicked = onIllustrationClicked,
                     onIllustrationClickedWithAnchor = onIllustrationClickedWithAnchor,
@@ -2106,6 +2120,8 @@ private fun ReaderCanvasPage(
     clockLabel: String,
     contentHighlight: ReaderContentHighlight,
     isActiveViewportPage: Boolean,
+    captionGeometry: ResolvedReaderCaptionGeometry = ResolvedReaderCaptionGeometry.defaultForDensity(LocalDensity.current),
+    showCaptionCalibrationGuides: Boolean = false,
     tagSuffix: String,
     onIllustrationClicked: (imageUrl: String, imageIndexInChapter: Int) -> Unit,
     onIllustrationClickedWithAnchor: ((imageUrl: String, imageIndexInChapter: Int, anchor: ArtbookSourceAnchor?) -> Unit)? = null,
@@ -2229,6 +2245,25 @@ private fun ReaderCanvasPage(
             } else {
                 Modifier
             }
+            val headerTitleTagModifier = if (isActiveViewportPage) {
+                Modifier.testTag(ReaderTestTags.READER_HEADER_TITLE_LABEL)
+            } else {
+                Modifier
+            }
+            val headerEndTagModifier = if (isActiveViewportPage) {
+                Modifier.testTag(ReaderTestTags.READER_HEADER_END_LABEL)
+            } else {
+                Modifier
+            }
+            val footerProgressTagModifier = if (isActiveViewportPage) {
+                Modifier.testTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
+            } else {
+                Modifier
+            }
+            val captionGuideModifier = buildCaptionCalibrationGuideModifier(
+                enabled = showCaptionCalibrationGuides && isActiveViewportPage,
+                palette = palette,
+            )
             if (page.isDualColumnSpread) {
                 val leftHeader = if (isRtlBunkobon) {
                     chapterTitle
@@ -2240,35 +2275,47 @@ private fun ReaderCanvasPage(
                 } else {
                     chapterTitle
                 }
-                Row(
+                Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .then(headerTagModifier)
                         .padding(
-                            horizontal = READER_CAPTION_HORIZONTAL_PADDING,
-                            vertical = READER_CAPTION_VERTICAL_PADDING,
+                            start = captionGeometry.headerStartPaddingDp,
+                            end = captionGeometry.headerEndPaddingDp,
+                            top = captionGeometry.headerTopPaddingDp,
+                            bottom = captionGeometry.headerBottomPaddingDp,
                         ),
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = leftHeader,
-                        color = palette.secondaryInkColor,
-                        style = captionStyle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(modifier = Modifier.width(36.dp))
-                    Text(
-                        text = rightHeader,
-                        color = palette.secondaryInkColor,
-                        style = captionStyle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier.weight(1f),
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(captionGuideModifier),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = leftHeader,
+                            color = palette.secondaryInkColor,
+                            style = captionStyle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(headerTitleTagModifier),
+                        )
+                        Spacer(modifier = Modifier.width(36.dp))
+                        Text(
+                            text = rightHeader,
+                            color = palette.secondaryInkColor,
+                            style = captionStyle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(headerEndTagModifier),
+                        )
+                    }
                 }
 
                 val firstLogical = page.logicalStartPageIndex + 1
@@ -2291,31 +2338,102 @@ private fun ReaderCanvasPage(
                     "($progressPercent%)"
                 }
 
-                Row(
+                Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .then(footerTagModifier)
                         .padding(
-                            horizontal = READER_CAPTION_HORIZONTAL_PADDING,
-                            vertical = READER_CAPTION_VERTICAL_PADDING,
+                            start = captionGeometry.footerStartPaddingDp,
+                            end = captionGeometry.footerEndPaddingDp,
+                            top = captionGeometry.footerTopPaddingDp,
+                            bottom = captionGeometry.footerBottomPaddingDp,
                         ),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = leftFooterText,
-                        color = palette.secondaryInkColor,
-                        style = captionStyle,
-                    )
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(captionGuideModifier),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = rightPageNumText,
+                            text = leftFooterText,
                             color = palette.secondaryInkColor,
                             style = captionStyle,
+                            modifier = footerProgressTagModifier,
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = rightPageNumText,
+                                color = palette.secondaryInkColor,
+                                style = captionStyle,
+                            )
+                            Text(
+                                text = clockLabel,
+                                color = palette.secondaryInkColor,
+                                style = captionStyle,
+                                modifier = if (isActiveViewportPage) {
+                                    Modifier.testTag(ReaderTestTags.READER_CLOCK_LABEL)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                        }
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .then(headerTagModifier)
+                        .padding(
+                            start = captionGeometry.headerStartPaddingDp,
+                            end = captionGeometry.headerEndPaddingDp,
+                            top = captionGeometry.headerTopPaddingDp,
+                            bottom = captionGeometry.headerBottomPaddingDp,
+                        ),
+                ) {
+                    Text(
+                        text = chapterTitle,
+                        color = palette.secondaryInkColor,
+                        style = captionStyle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(captionGuideModifier)
+                            .then(headerTitleTagModifier),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .then(footerTagModifier)
+                        .padding(
+                            start = captionGeometry.footerStartPaddingDp,
+                            end = captionGeometry.footerEndPaddingDp,
+                            top = captionGeometry.footerTopPaddingDp,
+                            bottom = captionGeometry.footerBottomPaddingDp,
+                        ),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(captionGuideModifier),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${page.pageIndexInChapter + 1} / ${page.totalPagesInChapter} ($progressPercent%)",
+                            color = palette.secondaryInkColor,
+                            style = captionStyle,
+                            modifier = footerProgressTagModifier,
                         )
                         Text(
                             text = clockLabel,
@@ -2328,49 +2446,6 @@ private fun ReaderCanvasPage(
                             },
                         )
                     }
-                }
-            } else {
-                Text(
-                    text = chapterTitle,
-                    color = palette.secondaryInkColor,
-                    style = captionStyle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .then(headerTagModifier)
-                        .padding(
-                            horizontal = READER_CAPTION_HORIZONTAL_PADDING,
-                            vertical = READER_CAPTION_VERTICAL_PADDING,
-                        ),
-                )
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .then(footerTagModifier)
-                        .padding(
-                            horizontal = READER_CAPTION_HORIZONTAL_PADDING,
-                            vertical = READER_CAPTION_VERTICAL_PADDING,
-                        ),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "${page.pageIndexInChapter + 1} / ${page.totalPagesInChapter} ($progressPercent%)",
-                        color = palette.secondaryInkColor,
-                        style = captionStyle,
-                    )
-                    Text(
-                        text = clockLabel,
-                        color = palette.secondaryInkColor,
-                        style = captionStyle,
-                        modifier = if (isActiveViewportPage) {
-                            Modifier.testTag(ReaderTestTags.READER_CLOCK_LABEL)
-                        } else {
-                            Modifier
-                        },
-                    )
                 }
             }
         }
@@ -2723,6 +2798,8 @@ private fun ContinuousScrollReaderDelegate(
     contentHighlight: ReaderContentHighlight,
     jumpCommand: ContinuousScrollJumpCommand?,
     contentSafeInsets: WindowInsets,
+    captionGeometry: ResolvedReaderCaptionGeometry = ResolvedReaderCaptionGeometry.defaultForDensity(LocalDensity.current),
+    showCaptionCalibrationGuides: Boolean = false,
     fontSizeSp: Int,
     lineDistanceDp: Int,
     paragraphDistanceDp: Int,
@@ -2754,6 +2831,8 @@ private fun ContinuousScrollReaderDelegate(
                     clockLabel = clockLabel,
                     contentHighlight = contentHighlight,
                     isActiveViewportPage = true,
+                    captionGeometry = captionGeometry,
+                    showCaptionCalibrationGuides = showCaptionCalibrationGuides,
                     onIllustrationClicked = onIllustrationClicked,
                     onIllustrationClickedWithAnchor = onIllustrationClickedWithAnchor,
                     hiddenIllustrationKey = hiddenIllustrationKey,
@@ -2847,7 +2926,8 @@ private fun ContinuousScrollReaderDelegate(
     }
     val progressPercent = ((currentBlockPosAndProgress.second * 100f).roundToInt()).coerceIn(0, 100)
     val density = LocalDensity.current
-    val captionEdgeReserveDp = with(density) { resolveReaderCaptionEdgeReservePx(this).toDp() }
+    val headerCaptionEdgeReserveDp = with(density) { captionGeometry.headerEdgeReservePx.toDp() }
+    val footerCaptionEdgeReserveDp = with(density) { captionGeometry.footerEdgeReservePx.toDp() }
     val scrollTitleStyle = resolveReaderFlowTitleTextStyle(
         baseStyle = LocalTextStyle.current,
         fontSizeSp = fontSizeSp,
@@ -2878,9 +2958,10 @@ private fun ContinuousScrollReaderDelegate(
             state = listState,
             contentPadding = resolveContinuousScrollContentPadding(
                 pageEdgeDistanceDp = pageEdgeDistanceDp,
-                captionEdgeReserveDp = captionEdgeReserveDp,
+                captionEdgeReserveDp = headerCaptionEdgeReserveDp,
                 fontSizeSp = fontSizeSp,
                 maxContainerWidthDp = effectiveContainerWidthDp,
+                footerCaptionEdgeReserveDp = footerCaptionEdgeReserveDp,
             ),
             verticalArrangement = Arrangement.spacedBy(paragraphDistanceDp.coerceAtLeast(0).dp),
             modifier = Modifier
@@ -3060,6 +3141,10 @@ private fun ContinuousScrollReaderDelegate(
 
         // Running header & footer captions matching paged Bunkobon modes.
         val scrollCaptionStyle = resolveReaderCaptionTextStyle(LocalTextStyle.current)
+        val scrollCaptionGuideModifier = buildCaptionCalibrationGuideModifier(
+            enabled = showCaptionCalibrationGuides,
+            palette = palette,
+        )
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -3068,20 +3153,29 @@ private fun ContinuousScrollReaderDelegate(
                 .fillMaxWidth()
                 .testTag(ReaderTestTags.READER_HEADER_CAPTION),
         ) {
-            Text(
-                text = chapterHeaderTitle,
-                color = palette.secondaryInkColor,
-                style = scrollCaptionStyle,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Box(
                 modifier = Modifier
                     .widthIn(max = maxReadableWidthDp)
                     .fillMaxWidth()
                     .padding(
-                        horizontal = READER_CAPTION_HORIZONTAL_PADDING,
-                        vertical = READER_CAPTION_VERTICAL_PADDING,
+                        start = captionGeometry.headerStartPaddingDp,
+                        end = captionGeometry.headerEndPaddingDp,
+                        top = captionGeometry.headerTopPaddingDp,
+                        bottom = captionGeometry.headerBottomPaddingDp,
                     ),
-            )
+            ) {
+                Text(
+                    text = chapterHeaderTitle,
+                    color = palette.secondaryInkColor,
+                    style = scrollCaptionStyle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(scrollCaptionGuideModifier)
+                        .testTag(ReaderTestTags.READER_HEADER_TITLE_LABEL),
+                )
+            }
         }
         Box(
             contentAlignment = Alignment.Center,
@@ -3091,31 +3185,56 @@ private fun ContinuousScrollReaderDelegate(
                 .fillMaxWidth()
                 .testTag(ReaderTestTags.READER_FOOTER_CAPTION),
         ) {
-            Row(
+            Box(
                 modifier = Modifier
                     .widthIn(max = maxReadableWidthDp)
                     .fillMaxWidth()
                     .padding(
-                        horizontal = READER_CAPTION_HORIZONTAL_PADDING,
-                        vertical = READER_CAPTION_VERTICAL_PADDING,
+                        start = captionGeometry.footerStartPaddingDp,
+                        end = captionGeometry.footerEndPaddingDp,
+                        top = captionGeometry.footerTopPaddingDp,
+                        bottom = captionGeometry.footerBottomPaddingDp,
                     ),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "阅读进度 $progressPercent%",
-                    color = palette.secondaryInkColor,
-                    style = scrollCaptionStyle,
-                )
-                Text(
-                    text = clockLabel,
-                    color = palette.secondaryInkColor,
-                    style = scrollCaptionStyle,
-                    modifier = Modifier.testTag(ReaderTestTags.READER_CLOCK_LABEL),
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(scrollCaptionGuideModifier),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "阅读进度 $progressPercent%",
+                        color = palette.secondaryInkColor,
+                        style = scrollCaptionStyle,
+                        modifier = Modifier.testTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL),
+                    )
+                    Text(
+                        text = clockLabel,
+                        color = palette.secondaryInkColor,
+                        style = scrollCaptionStyle,
+                        modifier = Modifier.testTag(ReaderTestTags.READER_CLOCK_LABEL),
+                    )
+                }
             }
         }
     }
+}
+
+private fun buildCaptionCalibrationGuideModifier(
+    enabled: Boolean,
+    palette: ReaderVisualPalette,
+): Modifier {
+    if (!enabled) return Modifier
+    val guideShape = RoundedCornerShape(4.dp)
+    return Modifier
+        .clip(guideShape)
+        .background(palette.secondaryInkColor.copy(alpha = if (palette.isEinkMonochrome) 0.08f else 0.14f))
+        .border(
+            width = 1.dp,
+            color = palette.secondaryInkColor.copy(alpha = if (palette.isEinkMonochrome) 0.7f else 0.45f),
+            shape = guideShape,
+        )
 }
 
 internal val CONTINUOUS_SCROLL_MAX_READABLE_WIDTH_DP = 680.dp

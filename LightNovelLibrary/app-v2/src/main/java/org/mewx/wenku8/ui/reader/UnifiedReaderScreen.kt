@@ -139,6 +139,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -306,7 +307,10 @@ object ReaderTestTags {
     const val TTS_FIX_ENGINE_BUTTON = "reader_tts_fix_engine_button"
     const val TTS_INSTALL_GOOGLE_BUTTON = "reader_tts_install_google_button"
     const val READER_HEADER_CAPTION = "reader_header_caption"
+    const val READER_HEADER_TITLE_LABEL = "reader_header_title_label"
+    const val READER_HEADER_END_LABEL = "reader_header_end_label"
     const val READER_FOOTER_CAPTION = "reader_footer_caption"
+    const val READER_FOOTER_PROGRESS_LABEL = "reader_footer_progress_label"
     const val READER_CLOCK_LABEL = "reader_clock_label"
     const val TTS_HIGHLIGHTED_BLOCK_PREFIX = "reader_tts_highlight_block_"
     const val FOCAL_HIGHLIGHTED_BLOCK_PREFIX = "reader_focal_highlight_block_"
@@ -891,6 +895,7 @@ fun UnifiedReaderScreen(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
     val isEinkMode = LocalEinkMode.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
@@ -926,6 +931,15 @@ fun UnifiedReaderScreen(
     }
     var livePageEdgeDistanceDp by remember(preferences.readerPageEdgeDistanceDp) {
         mutableIntStateOf(preferences.readerPageEdgeDistanceDp)
+    }
+    var liveCaptionAutoAvoidCorners by remember(preferences.readerCaptionAutoAvoidCorners) {
+        mutableStateOf(preferences.readerCaptionAutoAvoidCorners)
+    }
+    var liveCaptionHorizontalInsetDp by remember(preferences.readerCaptionHorizontalInsetDp) {
+        mutableIntStateOf(preferences.readerCaptionHorizontalInsetDp)
+    }
+    var liveCaptionVerticalInsetDp by remember(preferences.readerCaptionVerticalInsetDp) {
+        mutableIntStateOf(preferences.readerCaptionVerticalInsetDp)
     }
 
     // HUD & overlay panel states.
@@ -1532,6 +1546,7 @@ fun UnifiedReaderScreen(
     val safeRightPx = readerSafeInsets.getRight(density, androidx.compose.ui.unit.LayoutDirection.Ltr)
     val safeTopPx = readerSafeInsets.getTop(density)
     val safeBottomPx = readerSafeInsets.getBottom(density)
+    val displayCornerRadiiPx = rememberReaderDisplayCornerRadiiPx()
 
     val verticalHingeBounds by produceState<ReaderVerticalHingeBounds?>(
         initialValue = null,
@@ -1615,6 +1630,39 @@ fun UnifiedReaderScreen(
         }
         val isViewportMeasured = viewportWidthPx > 0 && viewportHeightPx > 0
 
+        val captionGeometry = remember(
+            density.density,
+            density.fontScale,
+            displayCornerRadiiPx,
+            safeLeftPx,
+            safeTopPx,
+            safeRightPx,
+            safeBottomPx,
+            viewportWidthPx,
+            viewportHeightPx,
+            liveCaptionAutoAvoidCorners,
+            liveCaptionHorizontalInsetDp,
+            liveCaptionVerticalInsetDp,
+            layoutDirection,
+        ) {
+            resolveReaderCaptionGeometry(
+                density = density,
+                cornerRadiiPx = displayCornerRadiiPx,
+                outerSafeInsetsPx = ReaderOuterSafeInsetsPx(
+                    leftPx = safeLeftPx.toFloat(),
+                    topPx = safeTopPx.toFloat(),
+                    rightPx = safeRightPx.toFloat(),
+                    bottomPx = safeBottomPx.toFloat(),
+                ),
+                viewportWidthPx = viewportWidthPx,
+                viewportHeightPx = viewportHeightPx,
+                autoAvoidCorners = liveCaptionAutoAvoidCorners,
+                manualHorizontalInsetDp = liveCaptionHorizontalInsetDp,
+                manualVerticalInsetDp = liveCaptionVerticalInsetDp,
+                layoutDirection = layoutDirection,
+            )
+        }
+
         val spreadGeometry = remember(
             preferences.readerColumnMode,
             viewportWidthPx,
@@ -1649,6 +1697,8 @@ fun UnifiedReaderScreen(
             liveLineDistanceDp,
             liveParagraphDistanceDp,
             livePageEdgeDistanceDp,
+            captionGeometry.headerEdgeReservePx,
+            captionGeometry.footerEdgeReservePx,
             palette.customTypeface,
             preferences.readerPageTurnMode,
             spreadGeometry,
@@ -1657,7 +1707,6 @@ fun UnifiedReaderScreen(
                 null
             } else {
                 with(density) {
-                    val dynamicEdgeReservePx = resolveReaderCaptionEdgeReservePx(this)
                     ReaderLayoutConfig(
                         viewportWidthPx = viewportWidthPx,
                         viewportHeightPx = viewportHeightPx,
@@ -1665,8 +1714,8 @@ fun UnifiedReaderScreen(
                         lineDistancePx = liveLineDistanceDp.dp.toPx(),
                         paragraphDistancePx = liveParagraphDistanceDp.dp.toPx(),
                         pageEdgeDistancePx = livePageEdgeDistanceDp.dp.toPx(),
-                        headerReservePx = dynamicEdgeReservePx,
-                        footerReservePx = dynamicEdgeReservePx,
+                        headerReservePx = captionGeometry.headerEdgeReservePx,
+                        footerReservePx = captionGeometry.footerEdgeReservePx,
                         typeface = palette.customTypeface,
                         isVerticalBunkobon = preferences.readerPageTurnMode == ReaderPageTurnMode.VERTICAL_BUNKOBON,
                         columnCount = spreadGeometry.columnCount,
@@ -2525,6 +2574,7 @@ fun UnifiedReaderScreen(
             continuousScrollJumpCommand = continuousScrollJumpCommand,
             parchmentAssets = parchmentAssets,
             contentSafeInsets = readerSafeInsets,
+            captionGeometry = captionGeometry,
             isDualColumnSpread = spreadGeometry.isDualColumn,
             dualColumnSpineCenterXPx = if (spreadGeometry.isDualColumn) {
                 spreadGeometry.spineCenterXPx + safeLeftPx
