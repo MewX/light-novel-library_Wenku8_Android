@@ -1,0 +1,391 @@
+package org.mewx.wenku8.ui.reader
+
+import android.os.Build
+import android.view.RoundedCorner
+import android.view.View
+import android.view.WindowInsets as AndroidWindowInsets
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
+import org.mewx.wenku8.reader.engine.ReaderLayoutConfig
+import kotlin.math.sqrt
+
+/**
+ * Multiplier applied to the pure circular corner arc intrusion to accommodate G2/continuous-curvature
+ * display masks (e.g. vivo/iQOO OriginOS, Xiaomi HyperOS, OPPO ColorOS) whose tangent run-in extends
+ * slightly further horizontally near the physical top/bottom bezel (`Issue #257`).
+ */
+internal const val READER_CAPTION_CORNER_CURVE_FACTOR = 1.12f
+
+/**
+ * Breathing margin (`dp`) added strictly when a physical rounded corner actively intrudes at the
+ * caption's vertical position so glyphs never touch the black screen bezel with 0px clearance.
+ * Never applied when a corner is sharp (`R = 0`) or already cleared vertically (e.g. by `displayCutout`).
+ */
+internal val READER_CAPTION_CORNER_BREATHING_DP = 4.dp
+
+/**
+ * Minimum horizontal content width (`dp`) preserved for running header/footer captions on narrow
+ * split-screen or freeform panes so extreme manual/corner insets never crush caption text to 0px.
+ */
+internal val READER_CAPTION_MIN_CONTENT_WIDTH_DP = 120.dp
+
+/**
+ * Physical display rounded-corner radii (`px`) intersecting the current reader window at each of
+ * the four window corners (`0f` when a corner is sharp, doesn't touch the physical screen edge
+ * such as non-bezel split-screen/freeform panes, or on Android < 12 where the API is unavailable).
+ */
+@Immutable
+data class ReaderDisplayCornerRadiiPx(
+    val topLeftPx: Float = 0f,
+    val topRightPx: Float = 0f,
+    val bottomLeftPx: Float = 0f,
+    val bottomRightPx: Float = 0f,
+) {
+    val hasAnyRoundedCorner: Boolean
+        get() = topLeftPx > 0f || topRightPx > 0f || bottomLeftPx > 0f || bottomRightPx > 0f
+
+    companion object {
+        val Zero = ReaderDisplayCornerRadiiPx()
+    }
+}
+
+/**
+ * Already-applied outer window safe insets (`px`, e.g. `displayCutout` + `captionBar` in fullscreen
+ * or `systemBars` + `displayCutout` in multi-window) separating the reader content container from
+ * the physical window edges.
+ */
+@Immutable
+data class ReaderOuterSafeInsetsPx(
+    val leftPx: Float = 0f,
+    val topPx: Float = 0f,
+    val rightPx: Float = 0f,
+    val bottomPx: Float = 0f,
+) {
+    companion object {
+        val Zero = ReaderOuterSafeInsetsPx()
+    }
+}
+
+/**
+ * Resolved per-edge layout geometry (`dp` & `px`) for running header & footer captions across all
+ * reader modes (single-column, dual-column, continuous-scroll).
+ *
+ * Each corner's horizontal clearance is resolved independently so:
+ * - Sharp-corner displays (e.g. Galaxy S22 Ultra, `#233`) keep exact `16.dp` horizontal / `4.dp`
+ *   vertical compact margins with zero vertical regression.
+ * - Large-R-corner displays (e.g. iQOO Neo12, `#257`) automatically indent along the corner arc
+ *   without sacrificing vertical reading lines (Option A).
+ * - Landscape cutouts and portrait top cutouts are subtracted before computing corner clearance so
+ *   already-cleared edges never receive double padding.
+ * - Pagination header/footer reserves stay synchronized 1:1 with rendered caption heights.
+ */
+@Immutable
+data class ResolvedReaderCaptionGeometry(
+    val headerStartPaddingDp: Dp,
+    val headerEndPaddingDp: Dp,
+    val headerTopPaddingDp: Dp,
+    val headerBottomPaddingDp: Dp,
+    val footerStartPaddingDp: Dp,
+    val footerEndPaddingDp: Dp,
+    val footerTopPaddingDp: Dp,
+    val footerBottomPaddingDp: Dp,
+    val headerEdgeReservePx: Float,
+    val footerEdgeReservePx: Float,
+) {
+    companion object {
+        fun defaultForDensity(density: Density): ResolvedReaderCaptionGeometry {
+            val baseReservePx = resolveReaderCaptionEdgeReservePx(density)
+            return ResolvedReaderCaptionGeometry(
+                headerStartPaddingDp = READER_CAPTION_HORIZONTAL_PADDING,
+                headerEndPaddingDp = READER_CAPTION_HORIZONTAL_PADDING,
+                headerTopPaddingDp = READER_CAPTION_VERTICAL_PADDING,
+                headerBottomPaddingDp = READER_CAPTION_VERTICAL_PADDING,
+                footerStartPaddingDp = READER_CAPTION_HORIZONTAL_PADDING,
+                footerEndPaddingDp = READER_CAPTION_HORIZONTAL_PADDING,
+                footerTopPaddingDp = READER_CAPTION_VERTICAL_PADDING,
+                footerBottomPaddingDp = READER_CAPTION_VERTICAL_PADDING,
+                headerEdgeReservePx = baseReservePx,
+                footerEdgeReservePx = baseReservePx,
+            )
+        }
+    }
+}
+
+/**
+ * Test seam allowing Robolectric & Compose UI tests to inject deterministic physical rounded-corner
+ * radii without depending on host WindowManager hardware.
+ */
+internal val LocalReaderDisplayCornerRadiiOverride =
+    compositionLocalOf<ReaderDisplayCornerRadiiPx?> { null }
+
+/**
+ * Extracts physical window rounded-corner radii (`px`) from Android 12+ (`API 31+`)
+ * [AndroidWindowInsets.getRoundedCorner]. Returns [ReaderDisplayCornerRadiiPx.Zero] on API < 31
+ * or when `windowInsets` is `null`.
+ */
+internal fun extractDisplayCornerRadiiPx(
+    windowInsets: AndroidWindowInsets?,
+    sdkInt: Int = Build.VERSION.SDK_INT,
+): ReaderDisplayCornerRadiiPx {
+    if (windowInsets == null || sdkInt < Build.VERSION_CODES.S) {
+        return ReaderDisplayCornerRadiiPx.Zero
+    }
+    fun readCornerPx(position: Int): Float =
+        windowInsets.getRoundedCorner(position)?.radius?.toFloat()?.coerceAtLeast(0f) ?: 0f
+
+    return ReaderDisplayCornerRadiiPx(
+        topLeftPx = readCornerPx(RoundedCorner.POSITION_TOP_LEFT),
+        topRightPx = readCornerPx(RoundedCorner.POSITION_TOP_RIGHT),
+        bottomLeftPx = readCornerPx(RoundedCorner.POSITION_BOTTOM_LEFT),
+        bottomRightPx = readCornerPx(RoundedCorner.POSITION_BOTTOM_RIGHT),
+    )
+}
+
+/**
+ * Observes the current window's physical display rounded corners without registering a
+ * `ViewCompat.setOnApplyWindowInsetsListener` (which would overwrite Jetpack Compose's internal
+ * root insets dispatcher). Refreshes automatically on view attach, layout/rotation/multi-window
+ * bounds changes, and caller-provided inset/configuration recompositions.
+ */
+@Composable
+internal fun rememberReaderDisplayCornerRadiiPx(): ReaderDisplayCornerRadiiPx {
+    val override = LocalReaderDisplayCornerRadiiOverride.current
+    if (override != null) return override
+
+    val view = LocalView.current
+    var radii by remember(view) {
+        mutableStateOf(extractDisplayCornerRadiiPx(view.rootWindowInsets))
+    }
+
+    SideEffect {
+        val latest = extractDisplayCornerRadiiPx(view.rootWindowInsets)
+        if (latest != radii) {
+            radii = latest
+        }
+    }
+
+    DisposableEffect(view) {
+        fun refresh() {
+            val latest = extractDisplayCornerRadiiPx(view.rootWindowInsets)
+            if (latest != radii) {
+                radii = latest
+            }
+        }
+        refresh()
+
+        val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            refresh()
+        }
+        val attachListener = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                refresh()
+            }
+
+            override fun onViewDetachedFromWindow(v: View) = Unit
+        }
+        view.addOnLayoutChangeListener(layoutListener)
+        view.addOnAttachStateChangeListener(attachListener)
+
+        onDispose {
+            view.removeOnLayoutChangeListener(layoutListener)
+            view.removeOnAttachStateChangeListener(attachListener)
+        }
+    }
+
+    return radii
+}
+
+/**
+ * Computes the horizontal distance (`px`) from a physical window's left/right edge that a rounded
+ * corner of [cornerRadiusPx] intrudes at vertical distance [distanceFromHorizontalEdgePx] from the
+ * top/bottom window edge, including G2 continuous-curvature allowance and breathing room.
+ *
+ * Returns `0f` whenever [cornerRadiusPx] `<= 0f` or [distanceFromHorizontalEdgePx] `>= cornerRadiusPx`.
+ */
+internal fun computeCornerHorizontalClearanceFromWindowEdgePx(
+    cornerRadiusPx: Float,
+    distanceFromHorizontalEdgePx: Float,
+    breathingPx: Float,
+): Float {
+    val radius = sanitizeNonNegativePx(cornerRadiusPx)
+    if (radius <= 0f) return 0f
+
+    val y = sanitizeNonNegativePx(distanceFromHorizontalEdgePx)
+    if (y >= radius) return 0f
+
+    // Circular chord intrusion at height `y` from the horizontal bezel:
+    //   x_circle = R - sqrt(R^2 - (R - y)^2)
+    val dy = radius - y
+    val radicand = (radius * radius - dy * dy).coerceAtLeast(0f)
+    val circleIntrusionPx = (radius - sqrt(radicand)).coerceAtLeast(0f)
+    if (circleIntrusionPx <= 0f) return 0f
+
+    val safeBreathing = sanitizeNonNegativePx(breathingPx)
+    return circleIntrusionPx * READER_CAPTION_CORNER_CURVE_FACTOR + safeBreathing
+}
+
+/**
+ * Resolves exact Option A per-corner caption padding and synchronized vertical pagination reserves
+ * for running reader headers and footers (`Issue #257`, preserving `#233` compact defaults).
+ */
+internal fun resolveReaderCaptionGeometry(
+    density: Density,
+    cornerRadiiPx: ReaderDisplayCornerRadiiPx = ReaderDisplayCornerRadiiPx.Zero,
+    outerSafeInsetsPx: ReaderOuterSafeInsetsPx = ReaderOuterSafeInsetsPx.Zero,
+    viewportWidthPx: Int = 0,
+    viewportHeightPx: Int = 0,
+    autoAvoidCorners: Boolean = Wenku8UserPreferences.DEFAULT_READER_CAPTION_AUTO_AVOID_CORNERS,
+    manualHorizontalInsetDp: Int = Wenku8UserPreferences.DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP,
+    manualVerticalInsetDp: Int = Wenku8UserPreferences.DEFAULT_READER_CAPTION_VERTICAL_INSET_DP,
+    layoutDirection: LayoutDirection = LayoutDirection.Ltr,
+): ResolvedReaderCaptionGeometry = with(density) {
+    val baseHorizontalPx = READER_CAPTION_HORIZONTAL_PADDING.toPx()
+    val baseVerticalPx = READER_CAPTION_VERTICAL_PADDING.toPx()
+    val baseReservePx = resolveReaderCaptionEdgeReservePx(this)
+    val breathingPx = READER_CAPTION_CORNER_BREATHING_DP.toPx()
+
+    val clampedManualHorizontalDp = manualHorizontalInsetDp.coerceIn(
+        Wenku8UserPreferences.MIN_READER_CAPTION_HORIZONTAL_INSET_DP,
+        Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
+    )
+    val clampedManualVerticalDp = manualVerticalInsetDp.coerceIn(
+        Wenku8UserPreferences.MIN_READER_CAPTION_VERTICAL_INSET_DP,
+        Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
+    )
+
+    val requestedManualHorizontalPx = clampedManualHorizontalDp.dp.toPx()
+    val requestedManualVerticalPx = clampedManualVerticalDp.dp.toPx()
+
+    // Defensively cap manual vertical expansion on very short split-screen / freeform panes so
+    // prose always keeps usable height and rendered caption padding stays 1:1 with reserves.
+    val effectiveManualVerticalPx = if (viewportHeightPx > 0) {
+        val minProseHeightPx = maxOf(
+            ReaderLayoutConfig.MIN_CONTENT_DIMENSION_PX.toFloat(),
+            baseReservePx * 2f,
+        )
+        val maxExtraPerEdgePx = ((viewportHeightPx.toFloat() - baseReservePx * 2f - minProseHeightPx) * 0.5f)
+            .coerceAtLeast(0f)
+        minOf(requestedManualVerticalPx, maxExtraPerEdgePx)
+    } else {
+        requestedManualVerticalPx
+    }
+
+    val headerTopPaddingPx = baseVerticalPx + effectiveManualVerticalPx
+    val footerBottomPaddingPx = baseVerticalPx + effectiveManualVerticalPx
+    val headerReservePx = baseReservePx + effectiveManualVerticalPx
+    val footerReservePx = baseReservePx + effectiveManualVerticalPx
+
+    val safeLeftPx = sanitizeNonNegativePx(outerSafeInsetsPx.leftPx)
+    val safeTopPx = sanitizeNonNegativePx(outerSafeInsetsPx.topPx)
+    val safeRightPx = sanitizeNonNegativePx(outerSafeInsetsPx.rightPx)
+    val safeBottomPx = sanitizeNonNegativePx(outerSafeInsetsPx.bottomPx)
+
+    // Physical distances from window top/bottom edges to the outermost caption text edges.
+    val headerDistanceFromWindowTopPx = safeTopPx + headerTopPaddingPx
+    val footerDistanceFromWindowBottomPx = safeBottomPx + footerBottomPaddingPx
+
+    fun resolveHorizontalPaddingForCorner(
+        cornerRadiusPx: Float,
+        distanceFromHorizontalEdgePx: Float,
+        alreadyAppliedSideInsetPx: Float,
+    ): Float {
+        val cornerClearanceFromContentEdgePx = if (autoAvoidCorners) {
+            val requiredFromWindowEdgePx = computeCornerHorizontalClearanceFromWindowEdgePx(
+                cornerRadiusPx = cornerRadiusPx,
+                distanceFromHorizontalEdgePx = distanceFromHorizontalEdgePx,
+                breathingPx = breathingPx,
+            )
+            (requiredFromWindowEdgePx - alreadyAppliedSideInsetPx).coerceAtLeast(0f)
+        } else {
+            0f
+        }
+        return maxOf(baseHorizontalPx, cornerClearanceFromContentEdgePx) + requestedManualHorizontalPx
+    }
+
+    val rawHeaderLeftPx = resolveHorizontalPaddingForCorner(
+        cornerRadiusPx = cornerRadiiPx.topLeftPx,
+        distanceFromHorizontalEdgePx = headerDistanceFromWindowTopPx,
+        alreadyAppliedSideInsetPx = safeLeftPx,
+    )
+    val rawHeaderRightPx = resolveHorizontalPaddingForCorner(
+        cornerRadiusPx = cornerRadiiPx.topRightPx,
+        distanceFromHorizontalEdgePx = headerDistanceFromWindowTopPx,
+        alreadyAppliedSideInsetPx = safeRightPx,
+    )
+    val rawFooterLeftPx = resolveHorizontalPaddingForCorner(
+        cornerRadiusPx = cornerRadiiPx.bottomLeftPx,
+        distanceFromHorizontalEdgePx = footerDistanceFromWindowBottomPx,
+        alreadyAppliedSideInsetPx = safeLeftPx,
+    )
+    val rawFooterRightPx = resolveHorizontalPaddingForCorner(
+        cornerRadiusPx = cornerRadiiPx.bottomRightPx,
+        distanceFromHorizontalEdgePx = footerDistanceFromWindowBottomPx,
+        alreadyAppliedSideInsetPx = safeRightPx,
+    )
+
+    val (headerLeftPx, headerRightPx) = clampHorizontalPairToViewport(
+        leftPx = rawHeaderLeftPx,
+        rightPx = rawHeaderRightPx,
+        viewportWidthPx = viewportWidthPx,
+        minCaptionContentWidthPx = READER_CAPTION_MIN_CONTENT_WIDTH_DP.toPx(),
+    )
+    val (footerLeftPx, footerRightPx) = clampHorizontalPairToViewport(
+        leftPx = rawFooterLeftPx,
+        rightPx = rawFooterRightPx,
+        viewportWidthPx = viewportWidthPx,
+        minCaptionContentWidthPx = READER_CAPTION_MIN_CONTENT_WIDTH_DP.toPx(),
+    )
+
+    val isRtl = layoutDirection == LayoutDirection.Rtl
+    val headerStartPx = if (isRtl) headerRightPx else headerLeftPx
+    val headerEndPx = if (isRtl) headerLeftPx else headerRightPx
+    val footerStartPx = if (isRtl) footerRightPx else footerLeftPx
+    val footerEndPx = if (isRtl) footerLeftPx else footerRightPx
+
+    ResolvedReaderCaptionGeometry(
+        headerStartPaddingDp = headerStartPx.toDp(),
+        headerEndPaddingDp = headerEndPx.toDp(),
+        headerTopPaddingDp = headerTopPaddingPx.toDp(),
+        headerBottomPaddingDp = baseVerticalPx.toDp(),
+        footerStartPaddingDp = footerStartPx.toDp(),
+        footerEndPaddingDp = footerEndPx.toDp(),
+        footerTopPaddingDp = baseVerticalPx.toDp(),
+        footerBottomPaddingDp = footerBottomPaddingPx.toDp(),
+        headerEdgeReservePx = headerReservePx,
+        footerEdgeReservePx = footerReservePx,
+    )
+}
+
+private fun clampHorizontalPairToViewport(
+    leftPx: Float,
+    rightPx: Float,
+    viewportWidthPx: Int,
+    minCaptionContentWidthPx: Float,
+): Pair<Float, Float> {
+    if (viewportWidthPx <= 0) return leftPx to rightPx
+    val width = viewportWidthPx.toFloat()
+    val effectiveMinContentWidth = minOf(minCaptionContentWidthPx, width * 0.5f)
+    val maxCombined = (width - effectiveMinContentWidth).coerceAtLeast(0f)
+    val combined = leftPx + rightPx
+    if (combined <= maxCombined || combined <= 0f) {
+        return leftPx to rightPx
+    }
+    val scale = maxCombined / combined
+    return (leftPx * scale) to (rightPx * scale)
+}
+
+private fun sanitizeNonNegativePx(value: Float): Float =
+    if (value.isFinite() && value > 0f) value else 0f
