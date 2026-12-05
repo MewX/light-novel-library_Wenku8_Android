@@ -22,7 +22,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -82,7 +81,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingToolbarDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -291,6 +289,7 @@ object ReaderTestTags {
     const val SWITCH_KEEP_SCREEN_ON = "reader_switch_keep_screen_on"
     const val SWITCH_EDGE_BRIGHTNESS = "reader_switch_edge_brightness"
     const val OPEN_CAPTION_CALIBRATION_BUTTON = "reader_open_caption_calibration_button"
+    const val CAPTION_FULLSCREEN_PREVIEW = "reader_caption_fullscreen_preview"
     const val CAPTION_CALIBRATION_CARD = "reader_caption_calibration_card"
     const val CAPTION_AUTO_AVOID_CORNERS_SWITCH = "reader_caption_auto_avoid_corners_switch"
     const val SLIDER_CAPTION_HORIZONTAL_INSET = "reader_slider_caption_horizontal_inset"
@@ -4981,140 +4980,8 @@ private fun ReaderTypographyReflowOverlay(
     }
 }
 
-/**
- * Compact centered floating calibration card for running header/footer corner avoidance and manual
- * insets (`Issue #257`). Positioned at screen center with HUD bars hidden so all four physical
- * display corners stay 100% visible while dragging sliders or stepping offsets.
- */
 @Composable
-private fun ReaderCaptionCalibrationCard(
-    autoAvoidCorners: Boolean,
-    horizontalInsetDp: Int,
-    verticalInsetDp: Int,
-    hasDetectedRoundedCorners: Boolean,
-    isCornerApiSupported: Boolean,
-    maxHeightDp: Dp,
-    onAutoAvoidCornersChanged: (Boolean) -> Unit,
-    onHorizontalInsetChanged: (Int) -> Unit,
-    onVerticalInsetChanged: (Int) -> Unit,
-    onCommitChanges: () -> Unit,
-    onResetDefaults: () -> Unit,
-    onDone: () -> Unit,
-) {
-    val isEinkMode = LocalEinkMode.current
-    val cardShape = MaterialTheme.shapes.extraLarge
-    val containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(
-        alpha = if (isEinkMode) 1f else 0.94f,
-    )
-    val isCustomized = autoAvoidCorners != Wenku8UserPreferences.DEFAULT_READER_CAPTION_AUTO_AVOID_CORNERS ||
-        horizontalInsetDp != Wenku8UserPreferences.DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP ||
-        verticalInsetDp != Wenku8UserPreferences.DEFAULT_READER_CAPTION_VERTICAL_INSET_DP
-    val autoAvoidSubtitle = when {
-        !isCornerApiSupported -> stringResource(R.string.reader_caption_auto_avoid_desc_unsupported)
-        hasDetectedRoundedCorners -> stringResource(R.string.reader_caption_auto_avoid_desc_detected)
-        else -> stringResource(R.string.reader_caption_auto_avoid_desc_none)
-    }
-
-    Surface(
-        shape = cardShape,
-        color = containerColor,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        tonalElevation = if (isEinkMode) 0.dp else 4.dp,
-        shadowElevation = if (isEinkMode) 0.dp else 6.dp,
-        modifier = Modifier
-            .widthIn(max = 360.dp)
-            .fillMaxWidth()
-            .heightIn(max = maxHeightDp)
-            .einkHairlineBorder(cardShape)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) {}
-            .testTag(ReaderTestTags.CAPTION_CALIBRATION_CARD),
-    ) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 16.dp),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = stringResource(R.string.reader_caption_calibration_title),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = stringResource(R.string.reader_caption_calibration_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            ReaderToggleSettingRow(
-                title = stringResource(R.string.reader_caption_auto_avoid_title),
-                subtitle = autoAvoidSubtitle,
-                checked = autoAvoidCorners,
-                switchTag = ReaderTestTags.CAPTION_AUTO_AVOID_CORNERS_SWITCH,
-                onCheckedChange = onAutoAvoidCornersChanged,
-            )
-
-            TypographySliderRow(
-                label = stringResource(R.string.reader_caption_horizontal_inset_format, horizontalInsetDp),
-                value = horizontalInsetDp,
-                baseRange = Wenku8UserPreferences.MIN_READER_CAPTION_HORIZONTAL_INSET_DP..Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
-                absoluteMax = Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
-                sliderTag = ReaderTestTags.SLIDER_CAPTION_HORIZONTAL_INSET,
-                isCapsuleMode = false,
-                onValueChange = onHorizontalInsetChanged,
-                onValueChangeFinished = onCommitChanges,
-            )
-
-            TypographySliderRow(
-                label = stringResource(R.string.reader_caption_vertical_inset_format, verticalInsetDp),
-                value = verticalInsetDp,
-                baseRange = Wenku8UserPreferences.MIN_READER_CAPTION_VERTICAL_INSET_DP..Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
-                absoluteMax = Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
-                sliderTag = ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET,
-                isCapsuleMode = false,
-                onValueChange = onVerticalInsetChanged,
-                onValueChangeFinished = onCommitChanges,
-            )
-
-            Row(
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                TextButton(
-                    enabled = isCustomized,
-                    onClick = onResetDefaults,
-                    modifier = Modifier.testTag(ReaderTestTags.CAPTION_CALIBRATION_RESET_BUTTON),
-                ) {
-                    Text(
-                        text = stringResource(R.string.reader_caption_calibration_reset),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-                FilledTonalButton(
-                    onClick = onDone,
-                    modifier = Modifier.testTag(ReaderTestTags.CAPTION_CALIBRATION_DONE_BUTTON),
-                ) {
-                    Text(
-                        text = stringResource(R.string.reader_caption_calibration_done),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TypographySliderRow(
+internal fun TypographySliderRow(
     label: String,
     value: Int,
     baseRange: IntRange,
@@ -5214,7 +5081,7 @@ private fun TypographySliderRow(
 }
 
 @Composable
-private fun ReaderToggleSettingRow(
+internal fun ReaderToggleSettingRow(
     title: String,
     subtitle: String,
     checked: Boolean,
@@ -5315,7 +5182,7 @@ private suspend fun awaitMeasuredLayoutConfig(
  * split-screen entry and exit, so nothing else would tell Compose that the mode has changed.
  */
 @Composable
-private fun rememberIsInMultiWindowMode(activity: Activity?): State<Boolean> {
+internal fun rememberIsInMultiWindowMode(activity: Activity?): State<Boolean> {
     val isInMultiWindowMode = remember(activity) {
         mutableStateOf(activity?.isInMultiWindowMode == true)
     }
@@ -5347,7 +5214,7 @@ private fun rememberIsInMultiWindowMode(activity: Activity?): State<Boolean> {
  * fullscreen -> multi-window -> fullscreen round trip ends up restoring the same state as a reader
  * that never left fullscreen.
  */
-private class ReaderSystemBars(private val window: Window?, private val view: View) {
+internal class ReaderSystemBars(private val window: Window?, private val view: View) {
     private val controller: WindowInsetsControllerCompat? =
         window?.let { WindowCompat.getInsetsController(it, view) }
 
@@ -5416,7 +5283,7 @@ private class ReaderSystemBars(private val window: Window?, private val view: Vi
     }
 }
 
-private fun Context.findHostActivity(): Activity? {
+internal fun Context.findHostActivity(): Activity? {
     var cur: Context? = this
     while (cur is ContextWrapper) {
         if (cur is Activity) return cur

@@ -3221,7 +3221,7 @@ private fun ContinuousScrollReaderDelegate(
     }
 }
 
-private fun buildCaptionCalibrationGuideModifier(
+internal fun buildCaptionCalibrationGuideModifier(
     enabled: Boolean,
     palette: ReaderVisualPalette,
 ): Modifier {

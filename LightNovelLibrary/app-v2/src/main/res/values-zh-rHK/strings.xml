@@ -404,6 +404,7 @@
     <string name="reader_caption_vertical_inset_format">上下留白 (+%1$d dp)</string>
     <string name="reader_caption_calibration_reset">恢復預設</string>
     <string name="reader_caption_calibration_done">完成</string>
+    <string name="reader_caption_preview_header">奇諾之旅 · 第一章 範例章節</string>
     <string name="profile_reader_caption_expand">展開微調</string>
     <string name="profile_reader_caption_collapse">收起</string>
     <string name="profile_reader_caption_live_tip">提示：在閱讀器內點擊「排版 → 資訊欄邊距與圓角適配」可全螢幕即時對照實體圓角微調</string>
