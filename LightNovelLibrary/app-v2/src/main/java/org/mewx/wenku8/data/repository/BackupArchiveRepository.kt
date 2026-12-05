@@ -715,8 +715,10 @@ class BackupArchiveRepository(
             put("readerParagraphDistanceDp", prefs.readerParagraphDistanceDp)
             put("readerPageEdgeDistanceDp", prefs.readerPageEdgeDistanceDp)
             put("readerCaptionAutoAvoidCorners", prefs.readerCaptionAutoAvoidCorners)
-            put("readerCaptionHorizontalInsetDp", prefs.readerCaptionHorizontalInsetDp)
-            put("readerCaptionVerticalInsetDp", prefs.readerCaptionVerticalInsetDp)
+            put("readerCaptionHeaderHorizontalInsetDp", prefs.readerCaptionHeaderHorizontalInsetDp)
+            put("readerCaptionHeaderVerticalInsetDp", prefs.readerCaptionHeaderVerticalInsetDp)
+            put("readerCaptionFooterHorizontalInsetDp", prefs.readerCaptionFooterHorizontalInsetDp)
+            put("readerCaptionFooterVerticalInsetDp", prefs.readerCaptionFooterVerticalInsetDp)
             put("readerCustomFontToken", portableCustomToken(prefs.readerCustomFontPath, CustomAssetSlot.READER_FONT))
             put("readerCustomBgToken", portableCustomToken(prefs.readerCustomBackgroundPath, CustomAssetSlot.READER_BACKGROUND))
             put("readerPageTurnMode", prefs.readerPageTurnMode.name)
@@ -794,14 +796,26 @@ class BackupArchiveRepository(
                 "readerCaptionAutoAvoidCorners",
                 fallbackPrefs.readerCaptionAutoAvoidCorners,
             ),
-            readerCaptionHorizontalInsetDp = obj.optInt(
-                "readerCaptionHorizontalInsetDp",
-                fallbackPrefs.readerCaptionHorizontalInsetDp,
-            ),
-            readerCaptionVerticalInsetDp = obj.optInt(
-                "readerCaptionVerticalInsetDp",
-                fallbackPrefs.readerCaptionVerticalInsetDp,
-            ),
+            readerCaptionHeaderHorizontalInsetDp = if (obj.has("readerCaptionHeaderHorizontalInsetDp")) {
+                obj.optInt("readerCaptionHeaderHorizontalInsetDp", fallbackPrefs.readerCaptionHeaderHorizontalInsetDp)
+            } else {
+                obj.optInt("readerCaptionHorizontalInsetDp", fallbackPrefs.readerCaptionHeaderHorizontalInsetDp)
+            },
+            readerCaptionHeaderVerticalInsetDp = if (obj.has("readerCaptionHeaderVerticalInsetDp")) {
+                obj.optInt("readerCaptionHeaderVerticalInsetDp", fallbackPrefs.readerCaptionHeaderVerticalInsetDp)
+            } else {
+                obj.optInt("readerCaptionVerticalInsetDp", fallbackPrefs.readerCaptionHeaderVerticalInsetDp)
+            },
+            readerCaptionFooterHorizontalInsetDp = if (obj.has("readerCaptionFooterHorizontalInsetDp")) {
+                obj.optInt("readerCaptionFooterHorizontalInsetDp", fallbackPrefs.readerCaptionFooterHorizontalInsetDp)
+            } else {
+                obj.optInt("readerCaptionHorizontalInsetDp", fallbackPrefs.readerCaptionFooterHorizontalInsetDp)
+            },
+            readerCaptionFooterVerticalInsetDp = if (obj.has("readerCaptionFooterVerticalInsetDp")) {
+                obj.optInt("readerCaptionFooterVerticalInsetDp", fallbackPrefs.readerCaptionFooterVerticalInsetDp)
+            } else {
+                obj.optInt("readerCaptionVerticalInsetDp", fallbackPrefs.readerCaptionFooterVerticalInsetDp)
+            },
             readerCustomFontPath = resolveCustomToken(obj.optString("readerCustomFontToken", ""), CustomAssetSlot.READER_FONT),
             readerCustomBackgroundPath = resolveCustomToken(obj.optString("readerCustomBgToken", ""), CustomAssetSlot.READER_BACKGROUND),
             readerPageTurnMode = pageTurnMode,

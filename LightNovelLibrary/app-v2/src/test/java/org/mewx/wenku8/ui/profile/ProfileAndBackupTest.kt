@@ -67,6 +67,7 @@ import org.mewx.wenku8.data.local.db.entity.NovelEntity
 import org.mewx.wenku8.data.local.db.entity.ReadingProgressEntity
 import org.mewx.wenku8.data.local.db.entity.ReadingSessionEntity
 import org.mewx.wenku8.data.local.db.entity.VolumeEntity
+import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.UserPreferencesRepository
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.data.migration.LegacyMigrationCoordinator
@@ -665,9 +666,13 @@ class ProfileAndBackupTest {
                     pageEdgeDistanceDp = 76,
                 )
                 sourcePrefsRepo.setReaderCaptionLayout(
-                    autoAvoidCorners = false,
-                    horizontalInsetDp = 22,
-                    verticalInsetDp = 10,
+                    ReaderCaptionLayoutConfig(
+                        autoAvoidCorners = false,
+                        headerHorizontalInsetDp = 4,
+                        headerVerticalInsetDp = 2,
+                        footerHorizontalInsetDp = 22,
+                        footerVerticalInsetDp = 10,
+                    ),
                 )
 
                 val sourceBackupRepo = BackupArchiveRepository(
@@ -709,8 +714,10 @@ class ProfileAndBackupTest {
                 assertEquals(84, exportedJson.getInt("readerParagraphDistanceDp"))
                 assertEquals(76, exportedJson.getInt("readerPageEdgeDistanceDp"))
                 assertFalse(exportedJson.getBoolean("readerCaptionAutoAvoidCorners"))
-                assertEquals(22, exportedJson.getInt("readerCaptionHorizontalInsetDp"))
-                assertEquals(10, exportedJson.getInt("readerCaptionVerticalInsetDp"))
+                assertEquals(4, exportedJson.getInt("readerCaptionHeaderHorizontalInsetDp"))
+                assertEquals(2, exportedJson.getInt("readerCaptionHeaderVerticalInsetDp"))
+                assertEquals(22, exportedJson.getInt("readerCaptionFooterHorizontalInsetDp"))
+                assertEquals(10, exportedJson.getInt("readerCaptionFooterVerticalInsetDp"))
 
                 // Restoring onto destination device (e.g. a phone) preserves all values losslessly
                 val importRes = destBackupRepo.importBackupArchiveSmartMerge(ByteArrayInputStream(tabletZipBytes))
@@ -721,12 +728,18 @@ class ProfileAndBackupTest {
                 assertEquals(84, restored.readerParagraphDistanceDp)
                 assertEquals(76, restored.readerPageEdgeDistanceDp)
                 assertFalse(restored.readerCaptionAutoAvoidCorners)
-                assertEquals(22, restored.readerCaptionHorizontalInsetDp)
-                assertEquals(10, restored.readerCaptionVerticalInsetDp)
+                assertEquals(4, restored.readerCaptionHeaderHorizontalInsetDp)
+                assertEquals(2, restored.readerCaptionHeaderVerticalInsetDp)
+                assertEquals(22, restored.readerCaptionFooterHorizontalInsetDp)
+                assertEquals(10, restored.readerCaptionFooterVerticalInsetDp)
 
                 // Importing an older archive whose settings.json predates caption fields preserves defaults cleanly
                 val legacyJson = org.json.JSONObject(settingsJsonText).apply {
                     remove("readerCaptionAutoAvoidCorners")
+                    remove("readerCaptionHeaderHorizontalInsetDp")
+                    remove("readerCaptionHeaderVerticalInsetDp")
+                    remove("readerCaptionFooterHorizontalInsetDp")
+                    remove("readerCaptionFooterVerticalInsetDp")
                     remove("readerCaptionHorizontalInsetDp")
                     remove("readerCaptionVerticalInsetDp")
                     put("readerFontSizeSp", 20)
@@ -738,11 +751,7 @@ class ProfileAndBackupTest {
                     baseZip = tabletZipBytes,
                     replacements = mapOf("settings.json" to legacyJson.toString(2).toByteArray(Charsets.UTF_8)),
                 )
-                destPrefsRepo.setReaderCaptionLayout(
-                    autoAvoidCorners = true,
-                    horizontalInsetDp = 0,
-                    verticalInsetDp = 0,
-                )
+                destPrefsRepo.setReaderCaptionLayout(ReaderCaptionLayoutConfig.Default)
                 assertTrue(
                     destBackupRepo.importBackupArchiveSmartMerge(ByteArrayInputStream(legacyZipWithoutCaptionKeys)).isSuccess,
                 )
@@ -751,9 +760,7 @@ class ProfileAndBackupTest {
                 assertEquals(12, restoredLegacy.readerLineDistanceDp)
                 assertEquals(16, restoredLegacy.readerParagraphDistanceDp)
                 assertEquals(8, restoredLegacy.readerPageEdgeDistanceDp)
-                assertTrue(restoredLegacy.readerCaptionAutoAvoidCorners)
-                assertEquals(0, restoredLegacy.readerCaptionHorizontalInsetDp)
-                assertEquals(0, restoredLegacy.readerCaptionVerticalInsetDp)
+                assertEquals(ReaderCaptionLayoutConfig.Default, restoredLegacy.readerCaptionLayoutConfig)
             } finally {
                 sourceDb.close()
                 destDb.close()
@@ -2475,8 +2482,10 @@ class ProfileAndBackupTest {
                             emitted += Triple(autoAvoid, hDp, vDp)
                             prefs = prefs.copy(
                                 readerCaptionAutoAvoidCorners = autoAvoid,
-                                readerCaptionHorizontalInsetDp = hDp,
-                                readerCaptionVerticalInsetDp = vDp,
+                                readerCaptionHeaderHorizontalInsetDp = hDp,
+                                readerCaptionHeaderVerticalInsetDp = vDp,
+                                readerCaptionFooterHorizontalInsetDp = hDp,
+                                readerCaptionFooterVerticalInsetDp = vDp,
                             )
                         },
                         onReaderCustomFontPathChanged = {},

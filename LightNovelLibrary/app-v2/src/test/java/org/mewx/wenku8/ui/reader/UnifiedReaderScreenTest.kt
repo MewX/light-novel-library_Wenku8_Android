@@ -4449,8 +4449,10 @@ class UnifiedReaderScreenTest {
                             emittedCaptionLayouts += Triple(autoAvoid, hDp, vDp)
                             prefs = prefs.copy(
                                 readerCaptionAutoAvoidCorners = autoAvoid,
-                                readerCaptionHorizontalInsetDp = hDp,
-                                readerCaptionVerticalInsetDp = vDp,
+                                readerCaptionHeaderHorizontalInsetDp = hDp,
+                                readerCaptionHeaderVerticalInsetDp = vDp,
+                                readerCaptionFooterHorizontalInsetDp = hDp,
+                                readerCaptionFooterVerticalInsetDp = vDp,
                             )
                         },
                         onNavigateBack = {},
