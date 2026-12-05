@@ -140,7 +140,7 @@ flowchart TD
 | **In-Book Search** | Unimplemented stub (`Toast`) | In-chapter & full-book search with match highlight | **Full-book & in-chapter instant search with context snippets & highlight jump** |
 | **Reader Annotations & TTS** | None | Cross-paragraph selection, 5-color highlights/notes, dictionary, system TTS | **Native Text Selection, Highlights/Bookmarks, Dictionary lookup & Android `TextToSpeech` + MediaSession** |
 | **Reviews & Forum** | Full thread list, floor list, new post & reply with GBK + bad-word check | Clean review list, floor replies & auto-saved drafts | **Rich M3 Expressive Review Cards, Floor Drawer/Thread, Live Bad-Word Check & Auto-Saved Drafts** |
-| **Wenku8 Relay & Routing** | **Full native `:api` (`libcpp.so`, v1/v2 attested relay)** | Public repo has stub `online_component.dart` | **100% Native `:api` (`v1` + `v2` `WK8-AUTH-1`) + Default-On `"自动优化连接"` (`RelayRouteController`) & M3e `NetworkDiagnosticsScreen`** |
+| **Wenku8 Relay & Routing** | **Full native `:api` (v1 legacy / v2 sealed relay)** | Public repo has stub `online_component.dart` | **100% Native `:api` (v2 sealed envelope) + Default-On `"自动优化连接"` (`RelayRouteController`) & M3e `NetworkDiagnosticsScreen`** |
 | **Predictive Back** | None | iOS swipe-back / custom Android route | **Native Android 15/16 Predictive Back Gesture (`SharedTransitionLayout` + route peeking)** |
 | **Reading Stats & Widgets** | None | 5-tab Statistics + 8-theme shareable posters + 5 widgets | **Reading Activity Dashboard + Shareable Reading Cards + Jetpack Glance Home Widgets** |
 
