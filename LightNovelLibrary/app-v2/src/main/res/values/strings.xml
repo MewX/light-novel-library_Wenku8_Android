@@ -405,9 +405,8 @@
     <string name="reader_caption_calibration_reset">恢复默认</string>
     <string name="reader_caption_calibration_done">完成</string>
     <string name="reader_caption_preview_header">奇诺之旅 · 第一章 示例章节</string>
-    <string name="profile_reader_caption_expand">展开微调</string>
-    <string name="profile_reader_caption_collapse">收起</string>
-    <string name="profile_reader_caption_live_tip">提示：在阅读器内点击「排版 → 信息栏边距与圆角适配」可全屏实时对照物理圆角微调</string>
+    <string name="profile_reader_caption_fullscreen_action">全屏校准</string>
+    <string name="profile_reader_caption_fullscreen_desc">进入全屏模拟阅读页，直接对照手机真实物理圆角实时微调</string>
     <string name="profile_storage_cache_section">缓存清理</string>
     <string name="profile_storage_backup_section">备份与迁移</string>
     <string name="profile_backup_export_desc">导出书架、进度、书签或离线章节归档</string>

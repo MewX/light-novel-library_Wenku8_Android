@@ -6,6 +6,7 @@ import android.view.ViewTreeObserver
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -243,6 +245,7 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
         )
         onDismiss()
     }
+    val latestCommitAndDismiss by rememberUpdatedState(commitAndDismiss)
     BackHandler(onBack = commitAndDismiss)
 
     val systemDarkTheme = isSystemInDarkTheme()
@@ -360,11 +363,9 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
                     )
                 }
             }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = commitAndDismiss,
-            )
+            .pointerInput(Unit) {
+                detectTapGestures { latestCommitAndDismiss() }
+            }
             .testTag(ReaderTestTags.CAPTION_FULLSCREEN_PREVIEW),
     ) {
         if (palette.customDayBackgroundFile != null) {

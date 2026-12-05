@@ -22,11 +22,13 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -100,6 +102,9 @@ import org.mewx.wenku8.ui.navigation.AdaptiveMainScaffold
 import org.mewx.wenku8.ui.navigation.DefaultHomeDestination
 import org.mewx.wenku8.ui.navigation.MainScaffoldTestTags
 import org.mewx.wenku8.ui.navigation.TopLevelDestination
+import org.mewx.wenku8.ui.reader.LocalReaderDisplayCornerRadiiOverride
+import org.mewx.wenku8.ui.reader.ReaderDisplayCornerRadiiPx
+import org.mewx.wenku8.ui.reader.ReaderTestTags
 import org.mewx.wenku8.ui.theme.AppScreenOrientationMode
 import org.mewx.wenku8.ui.theme.Wenku8ExpressiveTheme
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
@@ -2441,72 +2446,127 @@ class ProfileAndBackupTest {
 
     @Test
     @Config(sdk = [34], qualifiers = "w412dp-h915dp")
-    fun readerTypographySubscreen_captionLayoutCardStartsCollapsed_expandsAdjustsAndResets() {
+    fun readerTypographySubscreen_launchesFullscreenLiveCaptionCalibration_verifiesCornerAvoidanceAndResets() {
         var prefs by mutableStateOf(Wenku8UserPreferences())
         val emitted = mutableListOf<Triple<Boolean, Int, Int>>()
 
         composeTestRule.setContent {
-            Wenku8ExpressiveTheme {
-                ProfileSettingsSubscreen(
-                    section = ProfileSettingsSection.READER_TYPOGRAPHY,
-                    preferences = prefs,
-                    onNavigateBack = {},
-                    onThemeModeSelected = {},
-                    onDefaultHomeSelected = {},
-                    onAppLanguageSelected = {},
-                    onEinkModeChanged = {},
-                    onReaderTypographyChanged = { _, _, _, _ -> },
-                    onReaderCaptionLayoutChanged = { autoAvoid, hDp, vDp ->
-                        emitted += Triple(autoAvoid, hDp, vDp)
-                        prefs = prefs.copy(
-                            readerCaptionAutoAvoidCorners = autoAvoid,
-                            readerCaptionHorizontalInsetDp = hDp,
-                            readerCaptionVerticalInsetDp = vDp,
-                        )
-                    },
-                    onReaderCustomFontPathChanged = {},
-                    onReaderCustomBackgroundPathChanged = {},
-                    onVolumeKeyPagingChanged = {},
-                )
+            val density = LocalDensity.current
+            val largeCornerPx = with(density) { 44.dp.toPx() }
+            CompositionLocalProvider(
+                LocalReaderDisplayCornerRadiiOverride provides ReaderDisplayCornerRadiiPx(
+                    topLeftPx = largeCornerPx,
+                    topRightPx = largeCornerPx,
+                    bottomLeftPx = largeCornerPx,
+                    bottomRightPx = largeCornerPx,
+                ),
+            ) {
+                Wenku8ExpressiveTheme {
+                    ProfileSettingsSubscreen(
+                        section = ProfileSettingsSection.READER_TYPOGRAPHY,
+                        preferences = prefs,
+                        onNavigateBack = {},
+                        onThemeModeSelected = {},
+                        onDefaultHomeSelected = {},
+                        onAppLanguageSelected = {},
+                        onEinkModeChanged = {},
+                        onReaderTypographyChanged = { _, _, _, _ -> },
+                        onReaderCaptionLayoutChanged = { autoAvoid, hDp, vDp ->
+                            emitted += Triple(autoAvoid, hDp, vDp)
+                            prefs = prefs.copy(
+                                readerCaptionAutoAvoidCorners = autoAvoid,
+                                readerCaptionHorizontalInsetDp = hDp,
+                                readerCaptionVerticalInsetDp = vDp,
+                            )
+                        },
+                        onReaderCustomFontPathChanged = {},
+                        onReaderCustomBackgroundPathChanged = {},
+                        onVolumeKeyPagingChanged = {},
+                    )
+                }
             }
         }
 
-        // Progressive disclosure: collapsed by default so controls do not overwhelm Settings.
+        // Settings screen stays clean: no blind caption sliders inline; launches fullscreen live calibration instead.
         composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
-            .performScrollToNode(hasTestTag(ProfileStudioTestTags.CAPTION_LAYOUT_EXPAND_BUTTON))
-        assertEquals(
-            0,
-            composeTestRule.onAllNodesWithTag(ProfileStudioTestTags.CAPTION_AUTO_AVOID_SWITCH)
-                .fetchSemanticsNodes().size,
+            .performScrollToNode(hasTestTag(ProfileStudioTestTags.CAPTION_LAYOUT_CALIBRATE_BUTTON))
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_FULLSCREEN_PREVIEW).assertCountEquals(0)
+
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.CAPTION_LAYOUT_CALIBRATE_BUTTON).performClick()
+
+        // Fullscreen simulated reader + centered calibration card appear with unobstructed header & footer.
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_FULLSCREEN_PREVIEW).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_CARD).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_RESET_BUTTON).assertIsNotEnabled()
+
+        val previewBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.CAPTION_FULLSCREEN_PREVIEW)
+            .getUnclippedBoundsInRoot()
+        val headerBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION)
+            .getUnclippedBoundsInRoot()
+        val footerBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_FOOTER_CAPTION)
+            .getUnclippedBoundsInRoot()
+        val cardBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_CARD)
+            .getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "Centered calibration card top (${cardBounds.top}) must sit below preview header (${headerBounds.bottom})",
+            cardBounds.top > headerBounds.bottom,
+        )
+        assertTrue(
+            "Centered calibration card bottom (${cardBounds.bottom}) must sit above preview footer (${footerBounds.top})",
+            cardBounds.bottom < footerBounds.top,
         )
 
-        // Expand card -> toggle auto-avoid, step horizontal & vertical insets, then reset
-        composeTestRule.onNodeWithTag(ProfileStudioTestTags.CAPTION_LAYOUT_EXPAND_BUTTON).performClick()
-        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
-            .performScrollToNode(hasTestTag(ProfileStudioTestTags.CAPTION_RESET_BUTTON))
-        composeTestRule.onNodeWithTag(ProfileStudioTestTags.CAPTION_RESET_BUTTON).assertIsNotEnabled()
+        // 44dp physical rounded corners automatically indent the fullscreen preview footer past 30dp.
+        val autoProgressBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
+            .getUnclippedBoundsInRoot()
+        val autoClockBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL)
+            .getUnclippedBoundsInRoot()
+        assertTrue(
+            "Fullscreen preview footer progress must auto-indent past 44dp corner (> 30dp); got ${(autoProgressBounds.left - previewBounds.left).value}dp",
+            (autoProgressBounds.left - previewBounds.left).value > 30f,
+        )
+        assertTrue(
+            "Fullscreen preview footer clock must auto-indent past 44dp corner (> 30dp); got ${(previewBounds.right - autoClockBounds.right).value}dp",
+            (previewBounds.right - autoClockBounds.right).value > 30f,
+        )
 
-        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
-            .performScrollToNode(hasTestTag(ProfileStudioTestTags.CAPTION_AUTO_AVOID_SWITCH))
-        composeTestRule.onNodeWithTag(ProfileStudioTestTags.CAPTION_AUTO_AVOID_SWITCH).performClick()
-        assertEquals(Triple(false, 0, 0), emitted.last())
-
-        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
-            .performScrollToNode(hasTestTag("${ProfileStudioTestTags.CAPTION_HORIZONTAL_SLIDER}_inc"))
-        repeat(3) {
-            composeTestRule.onNodeWithTag("${ProfileStudioTestTags.CAPTION_HORIZONTAL_SLIDER}_inc").performClick()
+        // Disable auto-avoid and step horizontal +4dp, vertical +5dp -> live preview updates immediately
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_AUTO_AVOID_CORNERS_SWITCH).performClick()
+        repeat(4) {
+            composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_HORIZONTAL_INSET}_inc").performClick()
         }
-        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
-            .performScrollToNode(hasTestTag("${ProfileStudioTestTags.CAPTION_VERTICAL_SLIDER}_inc"))
-        repeat(2) {
-            composeTestRule.onNodeWithTag("${ProfileStudioTestTags.CAPTION_VERTICAL_SLIDER}_inc").performClick()
+        repeat(5) {
+            composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_inc").performClick()
         }
-        assertEquals(Triple(false, 3, 2), emitted.last())
+        composeTestRule.waitForIdle()
+        assertEquals(Triple(false, 4, 5), emitted.last())
 
-        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
-            .performScrollToNode(hasTestTag(ProfileStudioTestTags.CAPTION_RESET_BUTTON))
-        composeTestRule.onNodeWithTag(ProfileStudioTestTags.CAPTION_RESET_BUTTON).assertIsEnabled().performClick()
+        val steppedProgressBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
+            .getUnclippedBoundsInRoot()
+        val steppedClockBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL)
+            .getUnclippedBoundsInRoot()
+        assertEquals(20f, (steppedProgressBounds.left - previewBounds.left).value, 1.5f)
+        assertTrue(
+            "Vertical +5dp must lift fullscreen preview clock bottom >= 8.5dp; got ${(previewBounds.bottom - steppedClockBounds.bottom).value}dp",
+            (previewBounds.bottom - steppedClockBounds.bottom).value >= 8.5f,
+        )
+
+        // Reset restores defaults; Done closes fullscreen calibration back to Settings
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_RESET_BUTTON).assertIsEnabled().performClick()
         assertEquals(Triple(true, 0, 0), emitted.last())
+
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_DONE_BUTTON).performClick()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_FULLSCREEN_PREVIEW).assertCountEquals(0)
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.CAPTION_LAYOUT_CALIBRATE_BUTTON).assertIsDisplayed()
     }
 
     @Test

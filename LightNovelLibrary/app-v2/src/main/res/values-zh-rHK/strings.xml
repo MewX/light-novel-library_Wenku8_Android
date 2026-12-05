@@ -405,9 +405,8 @@
     <string name="reader_caption_calibration_reset">恢復預設</string>
     <string name="reader_caption_calibration_done">完成</string>
     <string name="reader_caption_preview_header">奇諾之旅 · 第一章 範例章節</string>
-    <string name="profile_reader_caption_expand">展開微調</string>
-    <string name="profile_reader_caption_collapse">收起</string>
-    <string name="profile_reader_caption_live_tip">提示：在閱讀器內點擊「排版 → 資訊欄邊距與圓角適配」可全螢幕即時對照實體圓角微調</string>
+    <string name="profile_reader_caption_fullscreen_action">全螢幕校準</string>
+    <string name="profile_reader_caption_fullscreen_desc">進入全螢幕模擬閱讀頁，直接對照手機真實實體圓角即時微調</string>
     <string name="profile_storage_cache_section">快取清理</string>
     <string name="profile_storage_backup_section">備份與遷移</string>
     <string name="profile_backup_export_desc">匯出書架、進度、書籤或離線章節歸檔</string>
