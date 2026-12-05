@@ -35,7 +35,7 @@ import org.mewx.wenku8.data.media.OfflineFirstWenkuImageFetcher
 import org.mewx.wenku8.data.media.WenkuCanonicalUriKeyer
 import org.mewx.wenku8.data.media.WenkuImageRequests
 import org.mewx.wenku8.data.media.WenkuImmutableImageCacheInterceptor
-import org.mewx.wenku8.data.migration.InternalFileSaveSource
+import org.mewx.wenku8.data.migration.LegacyMigrationCoordinator
 import org.mewx.wenku8.data.migration.LegacyMigrationProgress
 import org.mewx.wenku8.data.migration.LegacyV1StorageMigrator
 import org.mewx.wenku8.api.Wenku8API
@@ -387,8 +387,18 @@ class AppContainer(context: Context) {
         LegacyV1StorageMigrator(database, userPreferencesRepository)
     }
 
-    private val _migrationProgressFlow = MutableStateFlow<LegacyMigrationProgress?>(null)
-    val migrationProgressFlow: StateFlow<LegacyMigrationProgress?> = _migrationProgressFlow.asStateFlow()
+    val legacyMigrationCoordinator: LegacyMigrationCoordinator by lazy {
+        LegacyMigrationCoordinator(
+            appContext = appContext,
+            applicationScope = applicationScope,
+            migrator = legacyV1StorageMigrator,
+            userPreferencesRepository = userPreferencesRepository,
+            assetRootsProvider = ::resolveLocalAssetRoots,
+        )
+    }
+
+    val migrationProgressFlow: StateFlow<LegacyMigrationProgress?>
+        get() = legacyMigrationCoordinator.progressFlow
 
     /**
      * Ordered local asset roots (`filesDir` first, optional legacy `/sdcard/wenku8` second)
@@ -561,57 +571,11 @@ class AppContainer(context: Context) {
     }
 
     /**
-     * Runs automatic non-blocking `v1.31 -> v2.0` internal-storage migration once on cold start
-     * when upgrading an existing installation (`legacyV1InternalMigrationVersion < 2`).
+     * Runs automatic non-blocking `v1.x -> v2.x` internal-storage migration & intelligent
+     * incomplete-migration detection/repair on cold start (#256).
      */
     fun triggerAutomaticInternalMigrationIfNeeded() {
-        applicationScope.launch {
-            val prefs = userPreferencesRepository.preferencesFlow.first()
-            if (prefs.legacyV1InternalMigrationVersion >= UserPreferencesRepository.CURRENT_V1_MIGRATION_VERSION) {
-                return@launch
-            }
-            val roots = resolveLocalAssetRoots()
-            val primaryRoot = roots.firstOrNull() ?: return@launch
-            val fallbackRoot = roots.getOrNull(1)
-            val source = InternalFileSaveSource(
-                primaryInternalRoot = primaryRoot,
-                fallbackExternalRoot = fallbackRoot,
-            )
-            try {
-                val report = legacyV1StorageMigrator.migrateFromSource(
-                    source = source,
-                    onProgress = { progress -> _migrationProgressFlow.value = progress },
-                )
-                val migratedAnyLegacyData = report.migratedSettingsCount > 0 ||
-                    report.migratedBookshelfNovelsCount > 0 ||
-                    report.migratedChaptersCount > 0 ||
-                    report.migratedReadingProgressCount > 0 ||
-                    report.restoredAccountCredential
-                if (migratedAnyLegacyData) {
-                    org.mewx.wenku8.util.AnalyticsTracker.logLegacyMigration(
-                        source = "auto_internal",
-                        status = "completed",
-                        novelsCount = report.migratedBookshelfNovelsCount,
-                        chaptersCount = report.migratedChaptersCount,
-                        progressCount = report.migratedReadingProgressCount,
-                        restoredAccount = report.restoredAccountCredential,
-                    )
-                }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (e: Throwable) {
-                org.mewx.wenku8.util.CrashReporter.recordException(
-                    "AppContainer.automaticInternalMigration",
-                    e,
-                )
-                org.mewx.wenku8.util.AnalyticsTracker.logLegacyMigration(
-                    source = "auto_internal",
-                    status = "failed",
-                )
-            } finally {
-                _migrationProgressFlow.value = null
-            }
-        }
+        legacyMigrationCoordinator.triggerAutomaticInternalMigrationIfNeeded()
     }
 
     /**

@@ -120,7 +120,25 @@ class UserPreferencesRepositoryTest {
         assertEquals("", migrated.readerCustomBackgroundPath)
         assertEquals("文库公告测试", migrated.cachedNoticeText)
         assertEquals(DefaultHomeDestination.BOOKSHELF, migrated.defaultHomeDestination)
-        assertEquals(UserPreferencesRepository.CURRENT_V1_MIGRATION_VERSION, migrated.legacyV1InternalMigrationVersion)
+        // Applying legacy settings must NOT prematurely stamp LEGACY_V1_MIGRATION_VERSION (#256).
+        assertEquals(0, migrated.legacyV1InternalMigrationVersion)
+
+        repository.markLegacyV1MigrationCompleted(UserPreferencesRepository.INITIAL_V1_MIGRATION_VERSION)
+        assertEquals(
+            UserPreferencesRepository.INITIAL_V1_MIGRATION_VERSION,
+            repository.preferencesFlow.first().legacyV1InternalMigrationVersion,
+        )
+        repository.markLegacyV1MigrationCompleted(UserPreferencesRepository.CURRENT_V1_MIGRATION_VERSION)
+        assertEquals(
+            UserPreferencesRepository.CURRENT_V1_MIGRATION_VERSION,
+            repository.preferencesFlow.first().legacyV1InternalMigrationVersion,
+        )
+        // Version stamp must be strictly monotonic and never regress.
+        repository.markLegacyV1MigrationCompleted(UserPreferencesRepository.INITIAL_V1_MIGRATION_VERSION)
+        assertEquals(
+            UserPreferencesRepository.CURRENT_V1_MIGRATION_VERSION,
+            repository.preferencesFlow.first().legacyV1InternalMigrationVersion,
+        )
 
         // Out-of-range typography inputs clamp cleanly to global caps [8..72], [0..64], [0..96], [0..96].
         repository.setReaderTypography(

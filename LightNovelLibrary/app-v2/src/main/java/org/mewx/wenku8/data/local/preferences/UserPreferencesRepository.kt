@@ -449,13 +449,16 @@ class UserPreferencesRepository(
     }
 
     /**
-     * Atomically writes all settings parsed from a legacy `v1.31` `settings.wk8` file (`P0.3`)
-     * and stamps [migrationVersion] so internal-storage migration runs strictly once.
+     * Atomically writes all settings parsed from a legacy `v1.31` `settings.wk8` file (`P0.3`).
+     *
+     * Note: Does **NOT** stamp `LEGACY_V1_MIGRATION_VERSION` unless [migrationVersion] is explicitly
+     * provided, so an interrupted migration (e.g. killed during bulk offline chapter import) never
+     * marks itself complete before reading progress and bookshelf entries finish migrating (#256).
      */
     suspend fun applyMigratedLegacyV1Settings(
         migratedSettings: Map<String, String>,
         cachedNoticeText: String?,
-        migrationVersion: Int = CURRENT_V1_MIGRATION_VERSION,
+        migrationVersion: Int? = null,
     ) {
         dataStore.edit { prefs ->
             migratedSettings["language"]?.let { rawLang ->
@@ -514,7 +517,24 @@ class UserPreferencesRepository(
             if (!cachedNoticeText.isNullOrBlank()) {
                 prefs[Keys.CACHED_NOTICE_TEXT] = cachedNoticeText
             }
-            prefs[Keys.LEGACY_V1_MIGRATION_VERSION] = migrationVersion
+            if (migrationVersion != null) {
+                val existingVersion = prefs[Keys.LEGACY_V1_MIGRATION_VERSION] ?: 0
+                prefs[Keys.LEGACY_V1_MIGRATION_VERSION] = maxOf(existingVersion, migrationVersion)
+            }
+        }
+    }
+
+    /**
+     * Stamps the completed `v1 -> v2` internal-storage migration version strictly **after** all
+     * migration stages (settings, bookshelf, reading progress, search history, and offline chapters)
+     * succeed without error or cancellation (#256).
+     */
+    suspend fun markLegacyV1MigrationCompleted(
+        migrationVersion: Int = CURRENT_V1_MIGRATION_VERSION,
+    ) {
+        dataStore.edit { prefs ->
+            val existingVersion = prefs[Keys.LEGACY_V1_MIGRATION_VERSION] ?: 0
+            prefs[Keys.LEGACY_V1_MIGRATION_VERSION] = maxOf(existingVersion, migrationVersion)
         }
     }
 
@@ -751,7 +771,8 @@ class UserPreferencesRepository(
 
     companion object {
         const val SETTINGS_DATASTORE_NAME = "settings"
-        const val CURRENT_V1_MIGRATION_VERSION = 2
+        const val INITIAL_V1_MIGRATION_VERSION = 2
+        const val CURRENT_V1_MIGRATION_VERSION = 3
 
         fun create(
             context: Context,

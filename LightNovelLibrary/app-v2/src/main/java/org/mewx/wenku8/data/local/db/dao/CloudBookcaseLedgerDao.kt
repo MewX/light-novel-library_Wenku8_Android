@@ -42,6 +42,11 @@ interface CloudBookcaseLedgerDao {
         syncedState: String = CloudBookcaseLedgerEntity.STATE_SYNCED,
     ): List<Int>
 
+    @Query("SELECT DISTINCT aid FROM cloud_bookcase_ledger WHERE sync_state = :pendingDeleteState")
+    suspend fun getAllPendingDeleteAids(
+        pendingDeleteState: String = CloudBookcaseLedgerEntity.STATE_PENDING_DELETE,
+    ): List<Int>
+
     @Query("DELETE FROM cloud_bookcase_ledger WHERE account_key = :accountKey AND aid = :aid")
     suspend fun deleteEntry(accountKey: String, aid: Int)
 

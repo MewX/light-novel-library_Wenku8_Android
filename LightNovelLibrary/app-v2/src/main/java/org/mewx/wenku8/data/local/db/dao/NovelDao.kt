@@ -100,6 +100,9 @@ interface NovelDao {
     @Query("SELECT aid FROM novels WHERE in_bookshelf = 1 ORDER BY shelf_sort_order ASC")
     suspend fun getBookshelfNovelIds(): List<Int>
 
+    @Query("SELECT aid FROM novels")
+    suspend fun getAllNovelIds(): List<Int>
+
     @Query("SELECT aid, full_intro FROM novels WHERE aid IN (:aids) AND full_intro != ''")
     suspend fun getCachedFullIntrosByAids(aids: List<Int>): List<NovelFullIntroProjection>
 
@@ -171,7 +174,15 @@ interface NovelDao {
     @Query("SELECT aid FROM novels WHERE in_bookshelf = 0")
     suspend fun getNonBookshelfNovelIds(): List<Int>
 
-    @Query("SELECT COUNT(*) FROM novels WHERE in_bookshelf = 0")
+    @Query(
+        """
+        SELECT COUNT(*) FROM novels
+        WHERE in_bookshelf = 0
+          AND aid NOT IN (SELECT aid FROM reading_progress)
+          AND aid NOT IN (SELECT DISTINCT aid FROM bookmarks_notes)
+          AND aid NOT IN (SELECT DISTINCT aid FROM review_drafts)
+        """,
+    )
     suspend fun countNonBookshelfNovels(): Int
 
     @Query("SELECT aid, title, in_bookshelf FROM novels WHERE aid IN (:aids)")
@@ -184,7 +195,20 @@ interface NovelDao {
         }
     }
 
-    @Query("DELETE FROM novels WHERE in_bookshelf = 0")
+    /**
+     * Prunes transient non-bookshelf browse rows while strictly preserving any novel that still
+     * owns user reading progress, bookmarks/notes, or review drafts so cache cleanup can NEVER
+     * trigger `ON DELETE CASCADE` loss of user state.
+     */
+    @Query(
+        """
+        DELETE FROM novels
+        WHERE in_bookshelf = 0
+          AND aid NOT IN (SELECT aid FROM reading_progress)
+          AND aid NOT IN (SELECT DISTINCT aid FROM bookmarks_notes)
+          AND aid NOT IN (SELECT DISTINCT aid FROM review_drafts)
+        """,
+    )
     suspend fun deleteAllNonBookshelfNovels(): Int
 
     /**

@@ -130,6 +130,19 @@ interface TocDao {
     @Query("SELECT cid, aid FROM chapters")
     suspend fun getAllChapterToNovelMappings(): List<ChapterNovelMapping>
 
+    @Query(
+        """
+        SELECT c.cid AS cid,
+               c.aid AS aid,
+               c.vid AS vid,
+               COALESCE(v.volume_title, '') AS volume_title,
+               c.chapter_title AS chapter_title
+        FROM chapters AS c
+        LEFT JOIN volumes AS v ON c.vid = v.vid
+        """,
+    )
+    suspend fun getAllChapterOwnerMappings(): List<ChapterOwnerProjection>
+
     @Query("SELECT aid, COUNT(*) AS total_count FROM chapters GROUP BY aid")
     fun observeTotalChapterCountsByNovel(): Flow<List<NovelTotalChapterCount>>
 
@@ -193,6 +206,14 @@ data class OrderedNovelChapterId(
 data class ChapterNovelMapping(
     @ColumnInfo(name = "cid") val cid: Int,
     @ColumnInfo(name = "aid") val aid: Int,
+)
+
+data class ChapterOwnerProjection(
+    @ColumnInfo(name = "cid") val cid: Int,
+    @ColumnInfo(name = "aid") val aid: Int,
+    @ColumnInfo(name = "vid") val vid: Int,
+    @ColumnInfo(name = "volume_title") val volumeTitle: String,
+    @ColumnInfo(name = "chapter_title") val chapterTitle: String,
 )
 
 data class NovelTotalChapterCount(

@@ -337,7 +337,16 @@
     <string name="profile_backup_import_success_format">智能合并完成：书架 %1$d 部 · 进度 %2$d 条 · 书签 %3$d 条 · 章节 %4$d 章</string>
     <string name="profile_backup_failed">备份或导入操作未完成，请检查所选归档文件是否完整</string>
     <string name="profile_legacy_saf_import_action">从外部文件夹导入旧版 v1.x 存档</string>
-    <string name="profile_legacy_saf_import_success_format">旧版存档导入完成：书架 %1$d 部 · 离线章节 %2$d 章 · 进度 %3$d 条</string>
+    <string name="profile_legacy_saf_import_success_format">旧版存档安全合并完成：新增藏书 %1$d 部 · 离线章节 %2$d 章 · 阅读进度 %3$d 条（未覆盖现有数据）</string>
+    <string name="profile_legacy_internal_recovery_action">从本机旧版 v1 存档检测并补全</string>
+    <string name="profile_legacy_internal_recovery_gap_format">检测到本机旧版存档有未迁移数据（阅读进度 %1$d 条 · 藏书 %2$d 部 · 离线章节 %3$d 章），点击安全补全且不覆盖现有数据</string>
+    <string name="profile_legacy_internal_recovery_synced_desc">本机私有目录旧版存档已全部同步，点击可重新检测并安全补全缺漏</string>
+    <string name="profile_legacy_internal_recovery_no_new_data">复查完成：本机旧版 v1 存档内容均已存在，未修改现有数据</string>
+    <string name="profile_legacy_internal_recovery_not_found">本机应用私有目录中未发现旧版 v1 存档文件</string>
+    <string name="profile_legacy_migration_running_format">正在安全迁移旧版存档：%1$s</string>
+    <string name="profile_legacy_migration_running_chapters_format">正在安全迁移旧版存档：%1$s（%2$d / %3$d）</string>
+    <string name="profile_legacy_auto_recovery_snackbar_format">检测到旧版 v1 存档未完全迁移，已自动安全恢复：阅读进度 %1$d 条 · 藏书 %2$d 部 · 离线章节 %3$d 章</string>
+    <string name="profile_legacy_auto_recovery_progress_only_snackbar_format">检测到旧版 v1 存档有遗漏，已自动安全恢复 %1$d 条阅读进度</string>
 
     <string name="profile_about_section_title">反馈、开源许可与关于</string>
     <string name="profile_license_action">开源许可声明</string>

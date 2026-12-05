@@ -265,6 +265,7 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
                                 novelDetailRepository = appContainer.novelDetailRepository,
                                 novelDownloadRepository = appContainer.novelDownloadRepository,
                                 legacyV1StorageMigrator = appContainer.legacyV1StorageMigrator,
+                                legacyMigrationCoordinator = appContainer.legacyMigrationCoordinator,
                                 isPrivacyOptionsRequired = isPrivacyOptionsRequired,
                                 onOpenPrivacyOptions = {
                                     adConsentManager.showPrivacyOptionsForm(this@MainActivity)

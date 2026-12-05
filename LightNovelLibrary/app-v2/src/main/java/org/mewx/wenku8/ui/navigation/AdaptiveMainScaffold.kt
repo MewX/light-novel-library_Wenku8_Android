@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
@@ -47,9 +48,11 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ShortNavigationBar
@@ -107,6 +110,7 @@ import org.mewx.wenku8.data.donor.DonorEntitlementState
 import org.mewx.wenku8.data.donor.DonorEntryMode
 import org.mewx.wenku8.data.local.db.Wenku8Database
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
+import org.mewx.wenku8.data.migration.LegacyMigrationCoordinator
 import org.mewx.wenku8.data.migration.LegacyV1StorageMigrator
 import org.mewx.wenku8.data.remote.api.WenkuCatalogGateway
 import org.mewx.wenku8.data.remote.diagnostics.AutoRoutingModeState
@@ -186,6 +190,7 @@ object MainScaffoldTestTags {
     const val NAV_ITEM_PREFIX = "nav_item_"
     const val PROFILE_UPDATE_BADGE = "main_profile_update_badge"
     const val UPDATE_READY_SNACKBAR = "main_update_ready_snackbar"
+    const val LEGACY_MIGRATION_PROGRESS_BANNER = "main_legacy_migration_progress_banner"
 }
 
 private val MediumWindowWidthBreakpoint = 600.dp
@@ -409,6 +414,7 @@ fun AdaptiveMainScaffold(
     novelDetailRepository: NovelDetailRepository? = null,
     novelDownloadRepository: NovelDownloadRepository? = null,
     legacyV1StorageMigrator: LegacyV1StorageMigrator? = null,
+    legacyMigrationCoordinator: LegacyMigrationCoordinator? = null,
     isPrivacyOptionsRequired: Boolean = false,
     onOpenPrivacyOptions: () -> Unit = {},
     appLanguage: Wenku8API.AppLanguage = Wenku8API.AppLanguage.SC,
@@ -1270,6 +1276,45 @@ fun AdaptiveMainScaffold(
             }
         }
 
+        val legacyMigrationProgress = if (legacyMigrationCoordinator != null) {
+            val state by legacyMigrationCoordinator.progressFlow.collectAsStateWithLifecycle()
+            state
+        } else {
+            null
+        }
+        val legacyAutoRecoveryNotice = if (legacyMigrationCoordinator != null) {
+            val notice by legacyMigrationCoordinator.autoRecoveryNoticeFlow.collectAsStateWithLifecycle()
+            notice
+        } else {
+            null
+        }
+
+        LaunchedEffect(legacyAutoRecoveryNotice, activeScene) {
+            val report = legacyAutoRecoveryNotice ?: return@LaunchedEffect
+            if (activeScene is ScaffoldSceneState.Reader) return@LaunchedEffect
+            val message = if (report.migratedBookshelfNovelsCount == 0 &&
+                report.migratedChaptersCount == 0 &&
+                report.migratedReadingProgressCount > 0
+            ) {
+                scaffoldContext.getString(
+                    R.string.profile_legacy_auto_recovery_progress_only_snackbar_format,
+                    report.migratedReadingProgressCount,
+                )
+            } else {
+                scaffoldContext.getString(
+                    R.string.profile_legacy_auto_recovery_snackbar_format,
+                    report.migratedReadingProgressCount,
+                    report.migratedBookshelfNovelsCount,
+                    report.migratedChaptersCount,
+                )
+            }
+            updateSnackbarHostState.showSnackbar(
+                message = message,
+                duration = SnackbarDuration.Long,
+            )
+            legacyMigrationCoordinator?.dismissAutoRecoveryNotice()
+        }
+
         LaunchedEffect(canShowReadyUpdateSnackbar, readyToInstallMessage, restartInstallLabel) {
             if (canShowReadyUpdateSnackbar) {
                 val snackbarResult = updateSnackbarHostState.showSnackbar(
@@ -1471,6 +1516,7 @@ fun AdaptiveMainScaffold(
                                                 bookshelfActiveFilterKey = bookshelfActiveFilterKey,
                                                 onBookshelfActiveFilterKeyChanged = { bookshelfActiveFilterKey = it },
                                                 legacyV1StorageMigrator = legacyV1StorageMigrator,
+                                                legacyMigrationCoordinator = legacyMigrationCoordinator,
                                                 appLanguage = appLanguage,
                                                 onOpenSearch = handleOpenSearch,
                                                 onOpenSearchWithOrigin = handleOpenSearchWithOrigin,
@@ -1645,6 +1691,7 @@ fun AdaptiveMainScaffold(
                                                     bookshelfActiveFilterKey = bookshelfActiveFilterKey,
                                                     onBookshelfActiveFilterKeyChanged = { bookshelfActiveFilterKey = it },
                                                     legacyV1StorageMigrator = legacyV1StorageMigrator,
+                                                    legacyMigrationCoordinator = legacyMigrationCoordinator,
                                                     appLanguage = appLanguage,
                                                     onOpenSearch = handleOpenSearch,
                                                     onOpenSearchWithOrigin = handleOpenSearchWithOrigin,
@@ -1811,6 +1858,7 @@ fun AdaptiveMainScaffold(
                                 storageAndCacheRepository = storageAndCacheRepository,
                                 backupArchiveRepository = backupArchiveRepository,
                                 legacyV1StorageMigrator = legacyV1StorageMigrator,
+                                legacyMigrationCoordinator = legacyMigrationCoordinator,
                                 isPlayStoreChannel = appUpdateCoordinator?.isPlayStoreChannel
                                     ?: (org.mewx.wenku8.BuildConfig.DISTRIBUTION_CHANNEL == "playstore"),
                                 isPrivacyOptionsRequired = isPrivacyOptionsRequired,
@@ -2142,6 +2190,78 @@ fun AdaptiveMainScaffold(
             )
         }
 
+        val isOnStorageSettingsSubscreen = activeScene is ScaffoldSceneState.ProfileSettings &&
+            activeScene.section == ProfileSettingsSection.STORAGE_AND_BACKUP
+        if (legacyMigrationProgress != null &&
+            activeScene !is ScaffoldSceneState.Reader &&
+            !isOnStorageSettingsSubscreen
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                shape = MaterialTheme.shapes.large,
+                tonalElevation = 3.dp,
+                shadowElevation = if (isEink) 0.dp else 4.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        bottom = if (activeScene == ScaffoldSceneState.HomeShell && isCompactWidth) 88.dp else 16.dp,
+                    )
+                    .fillMaxWidth()
+                    .testTag(MainScaffoldTestTags.LEGACY_MIGRATION_PROGRESS_BANNER)
+                    .einkHairlineBorder(MaterialTheme.shapes.large),
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        val bannerText = if (legacyMigrationProgress.totalChapters > 0) {
+                            stringResource(
+                                R.string.profile_legacy_migration_running_chapters_format,
+                                legacyMigrationProgress.stageDescription,
+                                legacyMigrationProgress.processedChapters,
+                                legacyMigrationProgress.totalChapters,
+                            )
+                        } else {
+                            stringResource(
+                                R.string.profile_legacy_migration_running_format,
+                                legacyMigrationProgress.stageDescription,
+                            )
+                        }
+                        Text(
+                            text = bannerText,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (legacyMigrationProgress.totalChapters > 0) {
+                        LinearProgressIndicator(
+                            progress = {
+                                (legacyMigrationProgress.processedChapters.toFloat() /
+                                    legacyMigrationProgress.totalChapters.toFloat()).coerceIn(0f, 1f)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        }
+
         SnackbarHost(
             hostState = updateSnackbarHostState,
             modifier = Modifier
@@ -2228,6 +2348,7 @@ private fun MainDestinationBody(
     bookshelfActiveFilterKey: String,
     onBookshelfActiveFilterKeyChanged: (String) -> Unit,
     legacyV1StorageMigrator: LegacyV1StorageMigrator?,
+    legacyMigrationCoordinator: LegacyMigrationCoordinator?,
     appLanguage: Wenku8API.AppLanguage,
     onOpenSearch: () -> Unit,
     onOpenSearchWithOrigin: (String) -> Unit,
@@ -2398,6 +2519,7 @@ private fun MainDestinationBody(
             storageAndCacheRepository = storageAndCacheRepository,
             backupArchiveRepository = backupArchiveRepository,
             legacyV1StorageMigrator = legacyV1StorageMigrator,
+            legacyMigrationCoordinator = legacyMigrationCoordinator,
             onOpenLoginSheet = onOpenLoginSheet,
             onOpenSettingsSection = onOpenProfileSettingsSection,
             reselectScrollToTopTrigger = reselectScrollToTopTrigger,

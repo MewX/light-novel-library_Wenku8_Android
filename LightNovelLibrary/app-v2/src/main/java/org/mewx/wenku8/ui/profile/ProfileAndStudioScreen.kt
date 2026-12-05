@@ -72,6 +72,7 @@ import org.mewx.wenku8.data.donor.DonorEntitlementRepository
 import org.mewx.wenku8.data.donor.DonorEntitlementState
 import org.mewx.wenku8.data.donor.DonorEntryMode
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
+import org.mewx.wenku8.data.migration.LegacyMigrationCoordinator
 import org.mewx.wenku8.data.migration.LegacyV1StorageMigrator
 import org.mewx.wenku8.data.remote.diagnostics.AutoRoutingModeState
 import org.mewx.wenku8.data.remote.diagnostics.RecordedCandidateSummary
@@ -137,6 +138,7 @@ object ProfileStudioTestTags {
     const val STORAGE_STATUS_BANNER = "profile_storage_status_banner"
     const val EXPORT_BACKUP_BUTTON = "profile_export_backup_button"
     const val IMPORT_BACKUP_BUTTON = "profile_import_backup_button"
+    const val IMPORT_LEGACY_INTERNAL_BUTTON = "profile_import_legacy_internal_button"
     const val IMPORT_LEGACY_SAF_BUTTON = "profile_import_legacy_saf_button"
     const val OPEN_LICENSE_BUTTON = "profile_open_license_button"
     const val OPEN_ABOUT_BUTTON = "profile_open_about_button"
@@ -216,6 +218,7 @@ fun ProfileAndStudioScreen(
     storageAndCacheRepository: StorageAndCacheRepository? = null,
     backupArchiveRepository: BackupArchiveRepository? = null,
     legacyV1StorageMigrator: LegacyV1StorageMigrator? = null,
+    legacyMigrationCoordinator: LegacyMigrationCoordinator? = null,
     isPrivacyOptionsRequired: Boolean = false,
     onOpenPrivacyOptions: () -> Unit = {},
     onOpenLoginSheet: () -> Unit = {},
@@ -262,6 +265,7 @@ fun ProfileAndStudioScreen(
             storageAndCacheRepository = storageAndCacheRepository,
             backupArchiveRepository = backupArchiveRepository,
             legacyV1StorageMigrator = legacyV1StorageMigrator,
+            legacyMigrationCoordinator = legacyMigrationCoordinator,
             isPlayStoreChannel = isPlayStoreChannel,
             isPrivacyOptionsRequired = isPrivacyOptionsRequired,
             onOpenPrivacyOptions = onOpenPrivacyOptions,

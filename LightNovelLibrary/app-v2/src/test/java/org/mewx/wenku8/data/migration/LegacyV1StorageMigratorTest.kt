@@ -10,6 +10,9 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -18,8 +21,15 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.data.local.db.Wenku8Database
+import org.mewx.wenku8.data.local.db.entity.ChapterContentEntity
+import org.mewx.wenku8.data.local.db.entity.ChapterEntity
+import org.mewx.wenku8.data.local.db.entity.CloudBookcaseLedgerEntity
+import org.mewx.wenku8.data.local.db.entity.NovelEntity
+import org.mewx.wenku8.data.local.db.entity.ReadingProgressEntity
 import org.mewx.wenku8.data.local.db.entity.SearchHistoryEntity
+import org.mewx.wenku8.data.local.db.entity.VolumeEntity
 import org.mewx.wenku8.data.local.preferences.UserPreferencesRepository
+import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
@@ -220,5 +230,496 @@ class LegacyV1StorageMigratorTest {
             assertTrue(bookshelfFile.exists())
             assertTrue(File(novelDir, "41001.xml").exists())
             assertTrue(observedProgressBatches.any { it.totalChapters == 30 })
+            // Migrator itself must NOT stamp completion version prematurely (#256).
+            assertEquals(0, migratedPrefs.legacyV1InternalMigrationVersion)
+        }
+
+    @Test
+    fun interruptedV220MigrationIsIntelligentlyDetectedAndNonDestructivelyAutoRecovered() =
+        runTest(UnconfinedTestDispatcher()) {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val internalFilesDir = tempFolder.newFolder("interrupted_v220_files")
+            val savesDir = File(internalFilesDir, "saves").apply { mkdirs() }
+            val introDir = File(savesDir, "intro").apply { mkdirs() }
+            val novelDir = File(savesDir, "novel").apply { mkdirs() }
+
+            // Legacy v1 files on disk
+            File(savesDir, "settings.wk8").writeText("language::::TC||||reader_font_size::::28")
+            File(savesDir, "bookshelf_local.wk8").writeText("1306||1587||2002")
+            File(savesDir, "read_saves_v1.wk8").writeText(
+                "1306:41000:41003:4:1||1587:55000:55001:9:2||2002:66000:66001:5:0||3003:77000:77005:11:4",
+            )
+            File(savesDir, "search_history.wk8").writeText("[0奇诺之旅][1时雨泽惠一]")
+
+            fun writeIntroAndToc(aid: Int, title: String, vid: Int, cids: List<Int>) {
+                File(introDir, "$aid-intro.xml").writeText(
+                    """
+                    <metadata>
+                    <data name="Title" aid="$aid"><![CDATA[$title]]></data>
+                    <data name="Author" value="作者$aid"/>
+                    </metadata>
+                    """.trimIndent(),
+                )
+                val chaptersXml = cids.joinToString("\n") { cid ->
+                    "<chapter cid=\"$cid\"><![CDATA[章节$cid]]></chapter>"
+                }
+                File(introDir, "$aid-volume.xml").writeText(
+                    """
+                    <package>
+                    <volume vid="$vid"><![CDATA[第一卷]]>
+                    $chaptersXml
+                    </volume>
+                    </package>
+                    """.trimIndent(),
+                )
+            }
+            writeIntroAndToc(1306, "奇诺之旅", 41000, (41001..41010).toList())
+            writeIntroAndToc(1587, "无职转生", 55000, listOf(55001))
+            writeIntroAndToc(2002, "刀剑神域", 66000, listOf(66001))
+            for (cid in 41001..41010) {
+                File(novelDir, "$cid.xml").writeText("正文内容 $cid\r\n第二段 $cid\r\n第三段 $cid")
+            }
+
+            // Simulate state left behind by interrupted v2.2.0 migration:
+            // - DataStore prematurely stamped version = 2, and user later customized v2 preferences
+            val prefsRepo = UserPreferencesRepository(
+                PreferenceDataStoreFactory.create(scope = backgroundScope) {
+                    tempFolder.newFile("interrupted_prefs.preferences_pb")
+                },
+            )
+            prefsRepo.markLegacyV1MigrationCompleted(UserPreferencesRepository.INITIAL_V1_MIGRATION_VERSION)
+            prefsRepo.setAppLanguage(Wenku8API.AppLanguage.SC)
+            prefsRepo.setThemeMode(Wenku8ThemeMode.CARBON_NIGHT)
+            prefsRepo.setReaderTypography(fontSizeSp = 20, lineDistanceDp = 16, paragraphDistanceDp = 20, pageEdgeDistanceDp = 8)
+
+            // - Room got 1306 (with user's v2 edits + custom category + cloudSynced + newer v2 reading progress),
+            //   1587 (which user intentionally removed from shelf in v2), only 2 of 10 chapters,
+            //   and NEVER got 2002, 3003, remaining chapters, or Step 5 reading progress / search history!
+            database.novelDao().upsertNovel(
+                NovelEntity(
+                    aid = 1306,
+                    title = "奇诺之旅",
+                    inBookshelf = true,
+                    shelfCategory = "科幻收藏",
+                    cloudSynced = true,
+                    shelfSortOrder = 0,
+                ),
+            )
+            database.novelDao().upsertNovel(
+                NovelEntity(
+                    aid = 1587,
+                    title = "无职转生",
+                    inBookshelf = false,
+                ),
+            )
+            database.tocDao().upsertVolumes(listOf(VolumeEntity(vid = 41000, aid = 1306, volumeOrder = 0, volumeTitle = "第一卷")))
+            database.tocDao().upsertChapters(
+                (41001..41010).mapIndexed { index, cid ->
+                    ChapterEntity(cid = cid, vid = 41000, aid = 1306, chapterOrder = index, chapterTitle = "章节$cid")
+                },
+            )
+            for (cid in listOf(41001, 41002)) {
+                database.chapterContentDao().upsertChapterContent(
+                    ChapterContentEntity(
+                        cid = cid,
+                        aid = 1306,
+                        contentLang = "SC",
+                        contentText = "v2已有缓存 $cid",
+                        byteLength = 16,
+                        imageUrlsJson = "[]",
+                        imageCount = 0,
+                        sha256Checksum = "v2_$cid",
+                        downloadedAtMs = 50_000L,
+                    ),
+                )
+            }
+            // User already opened 1306 in v2 and read ahead to chapter 41009
+            database.readingProgressDao().upsertProgress(
+                ReadingProgressEntity(
+                    aid = 1306,
+                    vid = 41000,
+                    cid = 41009,
+                    volumeTitle = "第一卷",
+                    chapterTitle = "章节41009",
+                    paragraphIndex = 12,
+                    charOffset = 5,
+                    legacyScrollPx = 0,
+                    progressPermille = 650,
+                    updatedAtMs = 99_000L,
+                ),
+            )
+
+            val migrator = LegacyV1StorageMigrator(database, prefsRepo)
+            val preGap = migrator.inspectMigrationGap(InternalFileSaveSource(internalFilesDir))
+            assertTrue("Must detect interrupted v2.2.0 migration", preGap.previousMigrationLikelyInterrupted)
+            assertTrue(preGap.shouldAutoRecoverBookshelf)
+            assertTrue(preGap.shouldAutoRecoverOfflineChapters)
+            assertTrue(preGap.shouldAutoRecoverSearchHistory)
+            assertEquals(setOf(1587, 2002, 3003), preGap.missingV1ProgressAids)
+            assertEquals(setOf(2002), preGap.unseenBookshelfAids)
+            assertEquals(8, preGap.missingOfflineChapterCount)
+
+            val coordinator = LegacyMigrationCoordinator(
+                appContext = context,
+                applicationScope = backgroundScope,
+                migrator = migrator,
+                userPreferencesRepository = prefsRepo,
+                assetRootsProvider = { listOf(internalFilesDir) },
+            )
+            coordinator.runAutomaticInternalMigrationCheck()
+
+            // Verify user-visible auto-recovery notification emitted
+            val notice = coordinator.autoRecoveryNoticeFlow.value
+            assertNotNull("Auto-recovery notice should be emitted for recovered data", notice)
+            assertEquals(3, notice!!.migratedReadingProgressCount) // 1587, 2002, 3003
+            assertEquals(1, notice.migratedBookshelfNovelsCount) // unseen 2002 only (1587 stayed removed!)
+            assertEquals(8, notice.migratedChaptersCount) // remaining 41003..41010
+            assertEquals(2, notice.migratedSearchHistoryCount)
+
+            // Verify 100% non-destructive preservation of user's v2 data!
+            val prefsAfter = prefsRepo.preferencesFlow.first()
+            assertEquals(UserPreferencesRepository.CURRENT_V1_MIGRATION_VERSION, prefsAfter.legacyV1InternalMigrationVersion)
+            assertEquals(Wenku8API.AppLanguage.SC, prefsAfter.appLanguage)
+            assertEquals(Wenku8ThemeMode.CARBON_NIGHT, prefsAfter.themeMode)
+            assertEquals(20, prefsAfter.readerFontSizeSp)
+
+            val novel1306 = database.novelDao().getNovelByAid(1306)!!
+            assertEquals("科幻收藏", novel1306.shelfCategory)
+            assertTrue(novel1306.cloudSynced)
+            val progress1306 = database.readingProgressDao().getProgressForNovel(1306)!!
+            assertEquals(41009, progress1306.cid)
+            assertEquals(12, progress1306.paragraphIndex)
+            assertEquals(5, progress1306.charOffset)
+
+            // 1587 stayed removed from shelf, yet its missing reading progress was safely recovered
+            val novel1587 = database.novelDao().getNovelByAid(1587)!!
+            assertFalse(novel1587.inBookshelf)
+            val progress1587 = database.readingProgressDao().getProgressForNovel(1587)!!
+            assertEquals(55001, progress1587.cid)
+            assertEquals(9, progress1587.paragraphIndex)
+
+            // Unseen 2002 recovered to shelf + progress
+            val novel2002 = database.novelDao().getNovelByAid(2002)!!
+            assertTrue(novel2002.inBookshelf)
+            assertEquals("刀剑神域", novel2002.title)
+            val progress2002 = database.readingProgressDao().getProgressForNovel(2002)!!
+            assertEquals(66001, progress2002.cid)
+            assertEquals(5, progress2002.paragraphIndex)
+
+            // Non-bookshelf 3003 recovered as lightweight stub + exact progress!
+            val novel3003 = database.novelDao().getNovelByAid(3003)!!
+            assertFalse(novel3003.inBookshelf)
+            val progress3003 = database.readingProgressDao().getProgressForNovel(3003)!!
+            assertEquals(77005, progress3003.cid)
+            assertEquals(11, progress3003.paragraphIndex)
+            assertEquals(4, progress3003.charOffset)
+
+            // Existing v2 chapter text was NOT overwritten, while missing 8 chapters were recovered
+            assertEquals("v2已有缓存 41001", database.chapterContentDao().loadChapterTextSafely(41001))
+            assertEquals(10, database.chapterContentDao().getCachedChapterIdsForNovel(1306).size)
+
+            // Second launch check must be an idempotent no-op
+            coordinator.dismissAutoRecoveryNotice()
+            coordinator.runAutomaticInternalMigrationCheck()
+            assertNull(coordinator.autoRecoveryNoticeFlow.value)
+        }
+
+    @Test
+    fun cleanCompletedV2UserIntentionalShelfRemovalAndCacheClearAreNeverResurrected() =
+        runTest(UnconfinedTestDispatcher()) {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val internalFilesDir = tempFolder.newFolder("clean_v2_user_files")
+            val savesDir = File(internalFilesDir, "saves").apply { mkdirs() }
+            val introDir = File(savesDir, "intro").apply { mkdirs() }
+            val novelDir = File(savesDir, "novel").apply { mkdirs() }
+
+            File(savesDir, "bookshelf_local.wk8").writeText("1306||1587")
+            File(savesDir, "read_saves_v1.wk8").writeText("1306:41000:41001:3:0||3003:77000:77001:7:1")
+            File(introDir, "1306-volume.xml").writeText(
+                "<package><volume vid=\"41000\"><![CDATA[第一卷]]><chapter cid=\"41001\"><![CDATA[第一章]]></chapter></volume></package>",
+            )
+            File(novelDir, "41001.xml").writeText("旧版离线正文")
+
+            val prefsRepo = UserPreferencesRepository(
+                PreferenceDataStoreFactory.create(scope = backgroundScope) {
+                    tempFolder.newFile("clean_v2_prefs.preferences_pb")
+                },
+            )
+            prefsRepo.markLegacyV1MigrationCompleted(UserPreferencesRepository.INITIAL_V1_MIGRATION_VERSION)
+
+            // User completed migration cleanly: 1306 is on shelf WITH progress (cleared chapter cache intentionally),
+            // and 1587 was intentionally removed from shelf with a cloud delete tombstone.
+            database.novelDao().upsertNovel(NovelEntity(aid = 1306, title = "奇诺之旅", inBookshelf = true))
+            database.novelDao().upsertNovel(NovelEntity(aid = 1587, title = "无职转生", inBookshelf = false))
+            database.cloudBookcaseLedgerDao().upsertEntry(
+                CloudBookcaseLedgerEntity(
+                    accountKey = CloudBookcaseLedgerEntity.DEFAULT_TEST_ACCOUNT_KEY,
+                    aid = 1587,
+                    syncState = CloudBookcaseLedgerEntity.STATE_PENDING_DELETE,
+                    updatedAtMs = 50_000L,
+                ),
+            )
+            database.readingProgressDao().upsertProgress(
+                ReadingProgressEntity(
+                    aid = 1306,
+                    vid = 41000,
+                    cid = 41001,
+                    paragraphIndex = 3,
+                    charOffset = 0,
+                    legacyScrollPx = 0,
+                    updatedAtMs = 60_000L,
+                ),
+            )
+
+            val migrator = LegacyV1StorageMigrator(database, prefsRepo)
+            val gap = migrator.inspectMigrationGap(InternalFileSaveSource(internalFilesDir))
+            assertFalse("Cleanly migrated user must NOT be flagged as interrupted", gap.previousMigrationLikelyInterrupted)
+            assertFalse(gap.shouldAutoRecoverBookshelf)
+            assertFalse(gap.shouldAutoRecoverOfflineChapters)
+            assertEquals(setOf(3003), gap.missingV1ProgressAids)
+
+            val coordinator = LegacyMigrationCoordinator(
+                appContext = context,
+                applicationScope = backgroundScope,
+                migrator = migrator,
+                userPreferencesRepository = prefsRepo,
+                assetRootsProvider = { listOf(internalFilesDir) },
+            )
+            coordinator.runAutomaticInternalMigrationCheck()
+
+            // Only the dropped non-bookshelf reading progress (3003) was recovered;
+            // user's intentional shelf removal (1587) & cache clear (41001) were 100% respected!
+            assertEquals(1, coordinator.autoRecoveryNoticeFlow.value?.migratedReadingProgressCount)
+            assertEquals(0, coordinator.autoRecoveryNoticeFlow.value?.migratedChaptersCount)
+            assertEquals(0, coordinator.autoRecoveryNoticeFlow.value?.migratedBookshelfNovelsCount)
+            assertFalse(database.novelDao().getNovelByAid(1587)!!.inBookshelf)
+            assertNull(database.chapterContentDao().getChapterHeader(41001))
+            assertEquals(77001, database.readingProgressDao().getProgressForNovel(3003)!!.cid)
+
+            // Even manual import must respect cloud pending-delete tombstones!
+            migrator.migrateFromSource(
+                source = InternalFileSaveSource(internalFilesDir),
+                mode = LegacyMigrationMode.MANUAL_IMPORT,
+            )
+            assertFalse("Pending-delete tombstone must prevent resurrecting 1587", database.novelDao().getNovelByAid(1587)!!.inBookshelf)
+        }
+
+    @Test
+    fun v0ScrollProgressPicksNewestChapterResolvesViaRoomTocAndUpgradesUntouchedBuggyRowOnly() =
+        runTest(UnconfinedTestDispatcher()) {
+            val internalFilesDir = tempFolder.newFolder("v0_scroll_files")
+            val savesDir = File(internalFilesDir, "saves").apply { mkdirs() }
+
+            // No local saves/intro/*-volume.xml at all — resolution must work via live Room TOC!
+            File(savesDir, "read_saves.wk8").writeText(
+                listOf(
+                    "55001,,200,,1000",
+                    "55002,,700,,1000", // newest for 1587
+                    "41001,,100,,1000",
+                    "41005,,800,,1000", // newest for 1306
+                    "66001,,100,,1000",
+                    "66002,,900,,1000", // newest for 2002 (but 2002 already edited in v2!)
+                ).joinToString("||"),
+            )
+
+            // Seed Room TOCs for 1587, 1306, 2002
+            database.novelDao().upsertNovel(NovelEntity(aid = 1587, title = "无职转生", inBookshelf = true))
+            database.novelDao().upsertNovel(NovelEntity(aid = 1306, title = "奇诺之旅", inBookshelf = true))
+            database.novelDao().upsertNovel(NovelEntity(aid = 2002, title = "刀剑神域", inBookshelf = true))
+            database.tocDao().upsertVolumes(
+                listOf(
+                    VolumeEntity(vid = 55000, aid = 1587, volumeOrder = 0, volumeTitle = "第一卷"),
+                    VolumeEntity(vid = 41000, aid = 1306, volumeOrder = 0, volumeTitle = "第一卷"),
+                    VolumeEntity(vid = 66000, aid = 2002, volumeOrder = 0, volumeTitle = "第一卷"),
+                ),
+            )
+            database.tocDao().upsertChapters(
+                listOf(
+                    ChapterEntity(cid = 55001, vid = 55000, aid = 1587, chapterOrder = 0, chapterTitle = "序章"),
+                    ChapterEntity(cid = 55002, vid = 55000, aid = 1587, chapterOrder = 1, chapterTitle = "第二章"),
+                    ChapterEntity(cid = 41001, vid = 41000, aid = 1306, chapterOrder = 0, chapterTitle = "第一章"),
+                    ChapterEntity(cid = 41005, vid = 41000, aid = 1306, chapterOrder = 4, chapterTitle = "第五章"),
+                    ChapterEntity(cid = 66001, vid = 66000, aid = 2002, chapterOrder = 0, chapterTitle = "第一章"),
+                    ChapterEntity(cid = 66002, vid = 66000, aid = 2002, chapterOrder = 1, chapterTitle = "第二章"),
+                ),
+            )
+
+            // 1306 has untouched old-bug V0 progress stuck on oldest chapter 41001
+            database.readingProgressDao().upsertProgress(
+                ReadingProgressEntity(
+                    aid = 1306,
+                    vid = 41000,
+                    cid = 41001,
+                    volumeTitle = "第一卷",
+                    chapterTitle = "第一章",
+                    paragraphIndex = 0,
+                    charOffset = 0,
+                    legacyScrollPx = 100,
+                    progressPermille = 100,
+                    updatedAtMs = 10_000L,
+                ),
+            )
+            // 2002 has real v2 reading progress (legacyScrollPx == 0) — MUST NOT be overwritten!
+            database.readingProgressDao().upsertProgress(
+                ReadingProgressEntity(
+                    aid = 2002,
+                    vid = 66000,
+                    cid = 66001,
+                    volumeTitle = "第一卷",
+                    chapterTitle = "第一章",
+                    paragraphIndex = 3,
+                    charOffset = 1,
+                    legacyScrollPx = 0,
+                    progressPermille = 250,
+                    updatedAtMs = 20_000L,
+                ),
+            )
+
+            val prefsRepo = UserPreferencesRepository(
+                PreferenceDataStoreFactory.create(scope = backgroundScope) {
+                    tempFolder.newFile("v0_prefs.preferences_pb")
+                },
+            )
+            val migrator = LegacyV1StorageMigrator(database, prefsRepo)
+            val gap = migrator.inspectMigrationGap(InternalFileSaveSource(internalFilesDir))
+            assertEquals(setOf(1587), gap.missingV0ProgressAids)
+            assertEquals(setOf(1306), gap.outdatedV0ProgressAids)
+
+            val report = migrator.migrateFromSource(
+                source = InternalFileSaveSource(internalFilesDir),
+                mode = LegacyMigrationMode.REPAIR_MERGE,
+                repairPlan = LegacyRepairPlan.progressOnly(),
+            )
+            assertEquals(2, report.migratedReadingProgressCount)
+
+            val p1587 = database.readingProgressDao().getProgressForNovel(1587)!!
+            assertEquals(55002, p1587.cid)
+            assertEquals("第二章", p1587.chapterTitle)
+            assertEquals(700, p1587.legacyScrollPx)
+            assertEquals(700, p1587.progressPermille)
+
+            val p1306 = database.readingProgressDao().getProgressForNovel(1306)!!
+            assertEquals(41005, p1306.cid)
+            assertEquals("第五章", p1306.chapterTitle)
+            assertEquals(800, p1306.legacyScrollPx)
+
+            val p2002 = database.readingProgressDao().getProgressForNovel(2002)!!
+            assertEquals(66001, p2002.cid)
+            assertEquals(3, p2002.paragraphIndex)
+            assertEquals(1, p2002.charOffset)
+            assertEquals(0, p2002.legacyScrollPx)
+        }
+
+    @Test
+    fun internalFileSaveSourceSkipsZeroBytePrimaryFileForNonEmptyFallback() {
+        val primaryRoot = tempFolder.newFolder("primary_root")
+        val fallbackRoot = tempFolder.newFolder("fallback_root")
+        val primarySaves = File(primaryRoot, "saves").apply { mkdirs() }
+        val fallbackSaves = File(fallbackRoot, "saves").apply { mkdirs() }
+
+        // 0-byte placeholder in primary root vs real save in fallback root
+        File(primarySaves, "read_saves_v1.wk8").writeText("")
+        File(fallbackSaves, "read_saves_v1.wk8").writeText("1306:41000:41012:8:3")
+
+        val source = InternalFileSaveSource(
+            primaryInternalRoot = primaryRoot,
+            fallbackExternalRoot = fallbackRoot,
+        )
+        assertTrue(source.hasAnyLegacySaveData())
+        assertTrue(source.hasAnyLegacyProgressFiles())
+        assertEquals("1306:41000:41012:8:3", source.readSavesRootFileUtf8("read_saves_v1.wk8"))
+    }
+
+    @Test
+    fun postV3FastProgressCheckHealsNewlyResolvableV0ProgressAfterCloudTocSync() =
+        runTest(UnconfinedTestDispatcher()) {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val internalFilesDir = tempFolder.newFolder("post_v3_v0_files")
+            val savesDir = File(internalFilesDir, "saves").apply { mkdirs() }
+            File(savesDir, "read_saves.wk8").writeText("77002,,600,,1000")
+
+            val prefsRepo = UserPreferencesRepository(
+                PreferenceDataStoreFactory.create(scope = backgroundScope) {
+                    tempFolder.newFile("post_v3_prefs.preferences_pb")
+                },
+            )
+            prefsRepo.markLegacyV1MigrationCompleted(UserPreferencesRepository.CURRENT_V1_MIGRATION_VERSION)
+
+            val migrator = LegacyV1StorageMigrator(database, prefsRepo)
+            val coordinator = LegacyMigrationCoordinator(
+                appContext = context,
+                applicationScope = backgroundScope,
+                migrator = migrator,
+                userPreferencesRepository = prefsRepo,
+                assetRootsProvider = { listOf(internalFilesDir) },
+            )
+
+            // Cold start #1: TOC not synced yet -> fast check safely skips without error
+            coordinator.runAutomaticInternalMigrationCheck()
+            assertNull(coordinator.autoRecoveryNoticeFlow.value)
+
+            // Cloud TOC later syncs for aid=7000 containing cid=77002
+            database.novelDao().upsertNovel(NovelEntity(aid = 7000, title = "云端同步作品", inBookshelf = true))
+            database.tocDao().upsertVolumes(listOf(VolumeEntity(vid = 77000, aid = 7000, volumeOrder = 0, volumeTitle = "第一卷")))
+            database.tocDao().upsertChapters(
+                listOf(ChapterEntity(cid = 77002, vid = 77000, aid = 7000, chapterOrder = 1, chapterTitle = "第二章")),
+            )
+
+            // Cold start #2: fast check resolves V0 cid=77002 -> aid=7000 and heals progress automatically!
+            coordinator.runAutomaticInternalMigrationCheck()
+            val progress7000 = database.readingProgressDao().getProgressForNovel(7000)!!
+            assertEquals(77002, progress7000.cid)
+            assertEquals(600, progress7000.legacyScrollPx)
+            assertEquals(1, coordinator.autoRecoveryNoticeFlow.value?.migratedReadingProgressCount)
+        }
+
+    @Test
+    fun failedMigrationNeverStampsCompletionVersionSoNextLaunchRetries() =
+        runTest(UnconfinedTestDispatcher()) {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val internalFilesDir = tempFolder.newFolder("retry_on_failure_files")
+            val savesDir = File(internalFilesDir, "saves").apply { mkdirs() }
+            File(savesDir, "settings.wk8").writeText("language::::TC")
+            File(savesDir, "read_saves_v1.wk8").writeText("1306:41000:41001:4:2")
+
+            val prefsRepo = UserPreferencesRepository(
+                PreferenceDataStoreFactory.create(scope = backgroundScope) {
+                    tempFolder.newFile("retry_prefs.preferences_pb")
+                },
+            )
+
+            // Simulate a transient I/O error mid-migration (must be caught and NOT stamp completion!)
+            val realSource = InternalFileSaveSource(internalFilesDir)
+            val failingSource = object : LegacyV1SaveSource by realSource {
+                override fun listSavesSubfolderFileNames(subFolder: String): List<String> {
+                    throw java.io.IOException("Simulated transient storage I/O error")
+                }
+            }
+            val failingCoordinator = LegacyMigrationCoordinator(
+                appContext = context,
+                applicationScope = backgroundScope,
+                migrator = LegacyV1StorageMigrator(database, prefsRepo),
+                userPreferencesRepository = prefsRepo,
+                assetRootsProvider = { listOf(internalFilesDir) },
+                customInternalSourceProvider = { failingSource },
+            )
+            failingCoordinator.runAutomaticInternalMigrationCheck()
+            // Must NOT stamp completion version after failure!
+            assertEquals(0, prefsRepo.preferencesFlow.first().legacyV1InternalMigrationVersion)
+
+            // Next launch with healthy storage retries and succeeds, stamping CURRENT_V1_MIGRATION_VERSION!
+            val healthyCoordinator = LegacyMigrationCoordinator(
+                appContext = context,
+                applicationScope = backgroundScope,
+                migrator = LegacyV1StorageMigrator(database, prefsRepo),
+                userPreferencesRepository = prefsRepo,
+                assetRootsProvider = { listOf(internalFilesDir) },
+            )
+            healthyCoordinator.runAutomaticInternalMigrationCheck()
+            assertEquals(
+                UserPreferencesRepository.CURRENT_V1_MIGRATION_VERSION,
+                prefsRepo.preferencesFlow.first().legacyV1InternalMigrationVersion,
+            )
+            assertEquals(41001, database.readingProgressDao().getProgressForNovel(1306)!!.cid)
         }
 }

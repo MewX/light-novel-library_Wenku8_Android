@@ -67,6 +67,8 @@ import org.mewx.wenku8.data.local.db.entity.ReadingSessionEntity
 import org.mewx.wenku8.data.local.db.entity.VolumeEntity
 import org.mewx.wenku8.data.local.preferences.UserPreferencesRepository
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
+import org.mewx.wenku8.data.migration.LegacyMigrationCoordinator
+import org.mewx.wenku8.data.migration.LegacyV1StorageMigrator
 import org.mewx.wenku8.data.remote.api.OnlineSearchField
 import org.mewx.wenku8.data.remote.api.WenkuApiResult
 import org.mewx.wenku8.data.remote.api.WenkuCatalogGateway
@@ -2449,6 +2451,149 @@ class ProfileAndBackupTest {
         assertEquals(0f..64f, sliderRangeOf(ProfileStudioTestTags.LINE_DIST_SLIDER))
         assertEquals(0f..96f, sliderRangeOf(ProfileStudioTestTags.PARA_DIST_SLIDER))
         assertEquals(0f..96f, sliderRangeOf(ProfileStudioTestTags.EDGE_DIST_SLIDER))
+    }
+
+    @Test
+    fun fastCacheCleanPreservesNonBookshelfNovelsOwningReadingProgressOrBookmarks() =
+        runTest(UnconfinedTestDispatcher()) {
+            val db = buildFileBackedDb("cache_clean_progress_safety")
+            try {
+                val cacheDir = tempFolder.newFolder("safety_cache_root")
+                val filesDir = tempFolder.newFolder("safety_files_root")
+
+                db.novelDao().upsertNovel(NovelEntity(aid = 2002, title = "纯临时浏览作品", inBookshelf = false))
+                db.novelDao().upsertNovel(NovelEntity(aid = 2003, title = "非书架但有进度", inBookshelf = false))
+                db.novelDao().upsertNovel(NovelEntity(aid = 2004, title = "非书架但有书签", inBookshelf = false))
+
+                db.readingProgressDao().upsertProgress(
+                    ReadingProgressEntity(
+                        aid = 2003,
+                        vid = 30000,
+                        cid = 30001,
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一章",
+                        paragraphIndex = 6,
+                        charOffset = 2,
+                        legacyScrollPx = 0,
+                        progressPermille = 320,
+                        updatedAtMs = 5_000L,
+                    ),
+                )
+                db.bookmarkNoteDao().upsertBookmarkNote(
+                    BookmarkNoteEntity(
+                        aid = 2004,
+                        vid = 40000,
+                        cid = 40001,
+                        chapterTitle = "序章",
+                        startParagraph = 1,
+                        startChar = 0,
+                        endParagraph = 1,
+                        endChar = 8,
+                        snippetText = "重要摘录",
+                        noteMarkdown = "我的笔记",
+                        createdAtMs = 6_000L,
+                    ),
+                )
+
+                assertEquals(1, db.novelDao().countNonBookshelfNovels())
+
+                val repo = StorageAndCacheRepository(
+                    database = db,
+                    cacheRootProvider = { cacheDir },
+                    assetRootsProvider = { listOf(filesDir) },
+                    ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+                )
+                val summary = repo.runFastCacheClean()
+                assertEquals(1, summary.prunedTransientNovelRows)
+                assertNull("Pure transient browse row should be pruned", db.novelDao().getNovelByAid(2002))
+                assertNotNull("Non-bookshelf novel with reading progress MUST survive fast clean", db.novelDao().getNovelByAid(2003))
+                assertNotNull("Reading progress MUST survive fast clean", db.readingProgressDao().getProgressForNovel(2003))
+                assertNotNull("Non-bookshelf novel with bookmarks MUST survive fast clean", db.novelDao().getNovelByAid(2004))
+                assertEquals(1, db.bookmarkNoteDao().observeTotalBookmarkNoteCount().first())
+            } finally {
+                db.close()
+            }
+        }
+
+    @Test
+    fun storageSettingsDisplaysInternalLegacyRecoveryRowAndRecoversUnmigratedDataSafely() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = buildFileBackedDb("storage_internal_legacy_ui")
+        val testScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Unconfined,
+        )
+        try {
+            val internalFilesDir = tempFolder.newFolder("ui_legacy_internal_files")
+            val savesDir = File(internalFilesDir, "saves").apply { mkdirs() }
+            File(savesDir, "bookshelf_local.wk8").writeText("1306")
+            File(savesDir, "read_saves_v1.wk8").writeText("1306:41000:41005:7:2")
+
+            val prefsRepo = UserPreferencesRepository(
+                PreferenceDataStoreFactory.create(scope = testScope) {
+                    tempFolder.newFile("ui_legacy_prefs.preferences_pb")
+                },
+            )
+            val migrator = LegacyV1StorageMigrator(db, prefsRepo)
+            val coordinator = LegacyMigrationCoordinator(
+                appContext = context,
+                applicationScope = testScope,
+                migrator = migrator,
+                userPreferencesRepository = prefsRepo,
+                assetRootsProvider = { listOf(internalFilesDir) },
+            )
+
+            composeTestRule.setContent {
+                Wenku8ExpressiveTheme {
+                    ProfileSettingsSubscreen(
+                        section = ProfileSettingsSection.STORAGE_AND_BACKUP,
+                        preferences = Wenku8UserPreferences(),
+                        onNavigateBack = {},
+                        onThemeModeSelected = {},
+                        onDefaultHomeSelected = {},
+                        onAppLanguageSelected = {},
+                        onEinkModeChanged = {},
+                        onReaderTypographyChanged = { _, _, _, _ -> },
+                        onReaderCustomFontPathChanged = {},
+                        onReaderCustomBackgroundPathChanged = {},
+                        onVolumeKeyPagingChanged = {},
+                        legacyV1StorageMigrator = migrator,
+                        legacyMigrationCoordinator = coordinator,
+                    )
+                }
+            }
+
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                coordinator.internalGapReportFlow.value?.hasAnyLegacyFiles == true
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.IMPORT_LEGACY_INTERNAL_BUTTON))
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.IMPORT_LEGACY_INTERNAL_BUTTON)
+                .assertIsDisplayed()
+                .assertIsEnabled()
+                .performClick()
+
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                composeTestRule.onAllNodesWithTag(ProfileStudioTestTags.STORAGE_STATUS_BANNER)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.STORAGE_STATUS_BANNER))
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.STORAGE_STATUS_BANNER)
+                .assertIsDisplayed()
+
+            val recovered = kotlinx.coroutines.runBlocking {
+                db.readingProgressDao().getProgressForNovel(1306)
+            }
+            assertNotNull(recovered)
+            assertEquals(41005, recovered!!.cid)
+            assertEquals(7, recovered.paragraphIndex)
+            assertEquals(2, recovered.charOffset)
+        } finally {
+            testScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            db.close()
+        }
     }
 
     class MultiWindowTestActivity : Activity() {

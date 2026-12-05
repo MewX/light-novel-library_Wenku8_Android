@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Policy
+import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.AlertDialog
@@ -68,6 +69,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -99,6 +101,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -112,6 +115,10 @@ import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.data.local.preferences.resolveEffectiveTypographySliderRange
 import org.mewx.wenku8.data.local.preferences.resolveReaderTypographyBounds
 import org.mewx.wenku8.data.migration.DocumentTreeSaveSource
+import org.mewx.wenku8.data.migration.LegacyManualImportOutcome
+import org.mewx.wenku8.data.migration.LegacyManualImportSource
+import org.mewx.wenku8.data.migration.LegacyMigrationCoordinator
+import org.mewx.wenku8.data.migration.LegacyMigrationMode
 import org.mewx.wenku8.data.migration.LegacyV1StorageMigrator
 import org.mewx.wenku8.data.repository.BackupArchiveMode
 import org.mewx.wenku8.data.repository.BackupArchiveRepository
@@ -465,6 +472,7 @@ fun ProfileSettingsSubscreen(
     storageAndCacheRepository: StorageAndCacheRepository? = null,
     backupArchiveRepository: BackupArchiveRepository? = null,
     legacyV1StorageMigrator: LegacyV1StorageMigrator? = null,
+    legacyMigrationCoordinator: LegacyMigrationCoordinator? = null,
     isPlayStoreChannel: Boolean = BuildConfig.DISTRIBUTION_CHANNEL == "playstore",
     isPrivacyOptionsRequired: Boolean = false,
     onOpenPrivacyOptions: () -> Unit = {},
@@ -581,6 +589,7 @@ fun ProfileSettingsSubscreen(
                             storageAndCacheRepository = storageAndCacheRepository,
                             backupArchiveRepository = backupArchiveRepository,
                             legacyV1StorageMigrator = legacyV1StorageMigrator,
+                            legacyMigrationCoordinator = legacyMigrationCoordinator,
                             onOpenCustomCacheClean = { isCustomCacheCleanOpen = true },
                             modifier = containerModifier,
                         )
@@ -1350,6 +1359,7 @@ private fun StorageAndBackupSettingsBody(
     storageAndCacheRepository: StorageAndCacheRepository?,
     backupArchiveRepository: BackupArchiveRepository?,
     legacyV1StorageMigrator: LegacyV1StorageMigrator?,
+    legacyMigrationCoordinator: LegacyMigrationCoordinator?,
     onOpenCustomCacheClean: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1368,6 +1378,61 @@ private fun StorageAndBackupSettingsBody(
     var activeDeepCleanJob by remember { mutableStateOf<Job?>(null) }
     var showBackupModePickerDialog by rememberSaveable { mutableStateOf(false) }
     var pendingExportMode by rememberSaveable { mutableStateOf(BackupArchiveMode.LIGHT_SAVE) }
+
+    LaunchedEffect(legacyMigrationCoordinator) {
+        legacyMigrationCoordinator?.refreshInternalGapReport()
+    }
+    val internalGapReport = if (legacyMigrationCoordinator != null) {
+        val state by legacyMigrationCoordinator.internalGapReportFlow.collectAsStateWithLifecycle()
+        state
+    } else {
+        null
+    }
+    val activeLegacyMigrationProgress = if (legacyMigrationCoordinator != null) {
+        val state by legacyMigrationCoordinator.progressFlow.collectAsStateWithLifecycle()
+        state
+    } else {
+        null
+    }
+    val manualLegacyImportOutcome = if (legacyMigrationCoordinator != null) {
+        val state by legacyMigrationCoordinator.manualImportOutcomeFlow.collectAsStateWithLifecycle()
+        state
+    } else {
+        null
+    }
+
+    LaunchedEffect(manualLegacyImportOutcome) {
+        val outcome = manualLegacyImportOutcome ?: return@LaunchedEffect
+        storageStatusMessage = when (outcome) {
+            is LegacyManualImportOutcome.Completed -> {
+                val report = outcome.report
+                if (outcome.source == LegacyManualImportSource.INTERNAL_STORAGE &&
+                    !report.hasRecoveredUserVisibleData &&
+                    !report.restoredAccountCredential
+                ) {
+                    context.getString(R.string.profile_legacy_internal_recovery_no_new_data)
+                } else {
+                    context.getString(
+                        R.string.profile_legacy_saf_import_success_format,
+                        report.migratedBookshelfNovelsCount,
+                        report.migratedChaptersCount,
+                        report.migratedReadingProgressCount,
+                    )
+                }
+            }
+
+            is LegacyManualImportOutcome.InvalidPath -> {
+                if (outcome.source == LegacyManualImportSource.INTERNAL_STORAGE) {
+                    context.getString(R.string.profile_legacy_internal_recovery_not_found)
+                } else {
+                    backupFailedMessage
+                }
+            }
+
+            is LegacyManualImportOutcome.Failed -> backupFailedMessage
+        }
+        legacyMigrationCoordinator?.clearManualImportOutcome()
+    }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
@@ -1434,7 +1499,10 @@ private fun StorageAndBackupSettingsBody(
     val importLegacyTreeLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
     ) { treeUri ->
-        if (treeUri != null && legacyV1StorageMigrator != null) {
+        if (treeUri == null) return@rememberLauncherForActivityResult
+        if (legacyMigrationCoordinator != null) {
+            legacyMigrationCoordinator.startManualSafImport(treeUri)
+        } else if (legacyV1StorageMigrator != null) {
             coroutineScope.launch {
                 val treeRoot = DocumentFile.fromTreeUri(context, treeUri)
                 org.mewx.wenku8.util.AnalyticsTracker.logLegacyMigrationPathSelection(
@@ -1450,7 +1518,10 @@ private fun StorageAndBackupSettingsBody(
                         treeRoot = treeRoot,
                         internalFilesDir = context.filesDir,
                     )
-                    legacyV1StorageMigrator.migrateFromSource(source = source)
+                    legacyV1StorageMigrator.migrateFromSource(
+                        source = source,
+                        mode = LegacyMigrationMode.MANUAL_IMPORT,
+                    )
                 }.onSuccess { report ->
                     org.mewx.wenku8.util.AnalyticsTracker.logLegacyMigration(
                         source = "manual_saf",
@@ -1486,6 +1557,53 @@ private fun StorageAndBackupSettingsBody(
         contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
+        if (activeLegacyMigrationProgress != null) {
+            item(key = "legacy_migration_progress_banner") {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    shape = MaterialTheme.shapes.large,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .einkHairlineBorder(MaterialTheme.shapes.large),
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        val text = if (activeLegacyMigrationProgress.totalChapters > 0) {
+                            stringResource(
+                                R.string.profile_legacy_migration_running_chapters_format,
+                                activeLegacyMigrationProgress.stageDescription,
+                                activeLegacyMigrationProgress.processedChapters,
+                                activeLegacyMigrationProgress.totalChapters,
+                            )
+                        } else {
+                            stringResource(
+                                R.string.profile_legacy_migration_running_format,
+                                activeLegacyMigrationProgress.stageDescription,
+                            )
+                        }
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        if (activeLegacyMigrationProgress.totalChapters > 0) {
+                            LinearProgressIndicator(
+                                progress = {
+                                    (activeLegacyMigrationProgress.processedChapters.toFloat() /
+                                        activeLegacyMigrationProgress.totalChapters.toFloat()).coerceIn(0f, 1f)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+            }
+        }
+
         if (storageStatusMessage != null) {
             item(key = "storage_status_banner") {
                 Surface(
@@ -1571,10 +1689,14 @@ private fun StorageAndBackupSettingsBody(
         }
 
         item(key = "storage_backup_group") {
+            val showInternalLegacyRecoveryRow =
+                legacyMigrationCoordinator != null && internalGapReport?.hasAnyLegacyFiles == true
+            val backupRowCount = if (showInternalLegacyRecoveryRow) 4 else 3
+            val isLegacyMigrationRunning = activeLegacyMigrationProgress != null
             ProfileSegmentedListSection(title = stringResource(R.string.profile_storage_backup_section)) {
                 ProfileSegmentedSettingRow(
                     index = 0,
-                    count = 3,
+                    count = backupRowCount,
                     icon = Icons.Outlined.Archive,
                     title = stringResource(R.string.profile_backup_export_action),
                     subtitle = stringResource(R.string.profile_backup_export_desc),
@@ -1584,7 +1706,7 @@ private fun StorageAndBackupSettingsBody(
                 )
                 ProfileSegmentedSettingRow(
                     index = 1,
-                    count = 3,
+                    count = backupRowCount,
                     icon = Icons.Outlined.Unarchive,
                     title = stringResource(R.string.profile_backup_import_action),
                     subtitle = stringResource(R.string.profile_backup_import_desc),
@@ -1596,13 +1718,39 @@ private fun StorageAndBackupSettingsBody(
                     },
                     modifier = Modifier.testTag(ProfileStudioTestTags.IMPORT_BACKUP_BUTTON),
                 )
+                if (showInternalLegacyRecoveryRow) {
+                    val gap = internalGapReport
+                    val hasRecoverableGap = gap.hasAnyRecoverableGapForManualImport
+                    val internalSubtitle = if (hasRecoverableGap) {
+                        stringResource(
+                            R.string.profile_legacy_internal_recovery_gap_format,
+                            gap.recoverableProgressCount,
+                            gap.missingBookshelfAids.size,
+                            gap.missingOfflineChapterCount,
+                        )
+                    } else {
+                        stringResource(R.string.profile_legacy_internal_recovery_synced_desc)
+                    }
+                    ProfileSegmentedSettingRow(
+                        index = 2,
+                        count = backupRowCount,
+                        icon = Icons.Outlined.Restore,
+                        title = stringResource(R.string.profile_legacy_internal_recovery_action),
+                        subtitle = internalSubtitle,
+                        highlighted = hasRecoverableGap,
+                        enabled = !isLegacyMigrationRunning,
+                        onClick = { legacyMigrationCoordinator.startManualInternalRecovery() },
+                        modifier = Modifier.testTag(ProfileStudioTestTags.IMPORT_LEGACY_INTERNAL_BUTTON),
+                    )
+                }
                 ProfileSegmentedSettingRow(
-                    index = 2,
-                    count = 3,
+                    index = if (showInternalLegacyRecoveryRow) 3 else 2,
+                    count = backupRowCount,
                     icon = Icons.Outlined.FolderOpen,
                     title = stringResource(R.string.profile_legacy_saf_import_action),
                     subtitle = stringResource(R.string.profile_legacy_saf_import_desc),
-                    enabled = legacyV1StorageMigrator != null,
+                    enabled = (legacyMigrationCoordinator != null || legacyV1StorageMigrator != null) &&
+                        !isLegacyMigrationRunning,
                     onClick = { importLegacyTreeLauncher.launch(null) },
                     modifier = Modifier.testTag(ProfileStudioTestTags.IMPORT_LEGACY_SAF_BUTTON),
                 )
