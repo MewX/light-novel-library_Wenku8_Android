@@ -11,6 +11,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import kotlin.math.sqrt
@@ -364,5 +365,75 @@ class ReaderCaptionInsetsTest {
         assertEquals(16f, resolved.footerStartPaddingDp.value, 0.01f)
         assertEquals(4f, resolved.headerTopPaddingDp.value, 0.01f)
         assertEquals(4f, resolved.footerBottomPaddingDp.value, 0.01f)
+    }
+
+    @Test
+    fun punchHolePhone_footerOnlyManualInsets_leaveTopHeaderCompletelyUntouched() {
+        // Real-world punch-hole phone: top header already sits below top rounded corners thanks to
+        // displayCutout.top = 38dp, while user adds +14dp horizontal and +6dp bottom lift to footer only.
+        val rPx = with(density3x) { 44.dp.toPx() }
+        val topCutoutPx = with(density3x) { 38.dp.toPx() }
+        val baseReservePx = resolveReaderCaptionEdgeReservePx(density3x)
+
+        val resolved = resolveReaderCaptionGeometry(
+            density = density3x,
+            cornerRadiiPx = ReaderDisplayCornerRadiiPx(
+                topLeftPx = rPx,
+                topRightPx = rPx,
+                bottomLeftPx = rPx,
+                bottomRightPx = rPx,
+            ),
+            outerSafeInsetsPx = ReaderOuterSafeInsetsPx(topPx = topCutoutPx),
+            viewportWidthPx = 1200,
+            viewportHeightPx = 2600,
+            captionLayout = ReaderCaptionLayoutConfig(
+                autoAvoidCorners = false,
+                headerHorizontalInsetDp = 0,
+                headerVerticalInsetDp = 0,
+                footerHorizontalInsetDp = 14,
+                footerVerticalInsetDp = 6,
+            ),
+        )
+
+        // Header stays completely compact at 16dp / 4dp and base reserve.
+        assertEquals(16f, resolved.headerStartPaddingDp.value, 0.01f)
+        assertEquals(16f, resolved.headerEndPaddingDp.value, 0.01f)
+        assertEquals(4f, resolved.headerTopPaddingDp.value, 0.01f)
+        assertEquals(baseReservePx, resolved.headerEdgeReservePx, 0.05f)
+
+        // Footer alone shifts inward by +14dp (30dp total) and lifts by +6dp (10dp bottom padding).
+        assertEquals(30f, resolved.footerStartPaddingDp.value, 0.01f)
+        assertEquals(30f, resolved.footerEndPaddingDp.value, 0.01f)
+        assertEquals(10f, resolved.footerBottomPaddingDp.value, 0.01f)
+        assertEquals(4f, resolved.footerTopPaddingDp.value, 0.01f)
+        assertEquals(baseReservePx + with(density3x) { 6.dp.toPx() }, resolved.footerEdgeReservePx, 0.05f)
+    }
+
+    @Test
+    fun asymmetricHeaderAndFooterManualOffsets_resolveIndependently() {
+        val baseReservePx = resolveReaderCaptionEdgeReservePx(density3x)
+        val resolved = resolveReaderCaptionGeometry(
+            density = density3x,
+            cornerRadiiPx = ReaderDisplayCornerRadiiPx.Zero,
+            viewportWidthPx = 1200,
+            viewportHeightPx = 2400,
+            captionLayout = ReaderCaptionLayoutConfig(
+                autoAvoidCorners = true,
+                headerHorizontalInsetDp = 8,
+                headerVerticalInsetDp = 4,
+                footerHorizontalInsetDp = 20,
+                footerVerticalInsetDp = 12,
+            ),
+        )
+
+        assertEquals(24f, resolved.headerStartPaddingDp.value, 0.01f)
+        assertEquals(24f, resolved.headerEndPaddingDp.value, 0.01f)
+        assertEquals(8f, resolved.headerTopPaddingDp.value, 0.01f)
+        assertEquals(baseReservePx + with(density3x) { 4.dp.toPx() }, resolved.headerEdgeReservePx, 0.05f)
+
+        assertEquals(36f, resolved.footerStartPaddingDp.value, 0.01f)
+        assertEquals(36f, resolved.footerEndPaddingDp.value, 0.01f)
+        assertEquals(16f, resolved.footerBottomPaddingDp.value, 0.01f)
+        assertEquals(baseReservePx + with(density3x) { 12.dp.toPx() }, resolved.footerEdgeReservePx, 0.05f)
     }
 }

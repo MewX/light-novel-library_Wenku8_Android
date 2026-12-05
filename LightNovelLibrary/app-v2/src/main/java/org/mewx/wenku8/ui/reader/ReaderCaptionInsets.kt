@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import org.mewx.wenku8.R
+import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.reader.engine.ReaderLayoutConfig
 import kotlin.math.sqrt
@@ -241,7 +242,8 @@ internal fun computeCornerHorizontalClearanceFromWindowEdgePx(
 
 /**
  * Resolves exact Option A per-corner caption padding and synchronized vertical pagination reserves
- * for running reader headers and footers (`Issue #257`, preserving `#233` compact defaults).
+ * for running reader headers and footers with independent header & footer manual offsets
+ * (`Issue #257`, preserving `#233` compact defaults).
  */
 internal fun resolveReaderCaptionGeometry(
     density: Density,
@@ -249,9 +251,33 @@ internal fun resolveReaderCaptionGeometry(
     outerSafeInsetsPx: ReaderOuterSafeInsetsPx = ReaderOuterSafeInsetsPx.Zero,
     viewportWidthPx: Int = 0,
     viewportHeightPx: Int = 0,
+    captionLayout: ReaderCaptionLayoutConfig,
+    layoutDirection: LayoutDirection = LayoutDirection.Ltr,
+): ResolvedReaderCaptionGeometry = resolveReaderCaptionGeometry(
+    density = density,
+    cornerRadiiPx = cornerRadiiPx,
+    outerSafeInsetsPx = outerSafeInsetsPx,
+    viewportWidthPx = viewportWidthPx,
+    viewportHeightPx = viewportHeightPx,
+    autoAvoidCorners = captionLayout.autoAvoidCorners,
+    headerManualHorizontalInsetDp = captionLayout.headerHorizontalInsetDp,
+    headerManualVerticalInsetDp = captionLayout.headerVerticalInsetDp,
+    footerManualHorizontalInsetDp = captionLayout.footerHorizontalInsetDp,
+    footerManualVerticalInsetDp = captionLayout.footerVerticalInsetDp,
+    layoutDirection = layoutDirection,
+)
+
+internal fun resolveReaderCaptionGeometry(
+    density: Density,
+    cornerRadiiPx: ReaderDisplayCornerRadiiPx = ReaderDisplayCornerRadiiPx.Zero,
+    outerSafeInsetsPx: ReaderOuterSafeInsetsPx = ReaderOuterSafeInsetsPx.Zero,
+    viewportWidthPx: Int = 0,
+    viewportHeightPx: Int = 0,
     autoAvoidCorners: Boolean = Wenku8UserPreferences.DEFAULT_READER_CAPTION_AUTO_AVOID_CORNERS,
-    manualHorizontalInsetDp: Int = Wenku8UserPreferences.DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP,
-    manualVerticalInsetDp: Int = Wenku8UserPreferences.DEFAULT_READER_CAPTION_VERTICAL_INSET_DP,
+    headerManualHorizontalInsetDp: Int = Wenku8UserPreferences.DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP,
+    headerManualVerticalInsetDp: Int = Wenku8UserPreferences.DEFAULT_READER_CAPTION_VERTICAL_INSET_DP,
+    footerManualHorizontalInsetDp: Int = Wenku8UserPreferences.DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP,
+    footerManualVerticalInsetDp: Int = Wenku8UserPreferences.DEFAULT_READER_CAPTION_VERTICAL_INSET_DP,
     layoutDirection: LayoutDirection = LayoutDirection.Ltr,
 ): ResolvedReaderCaptionGeometry = with(density) {
     val baseHorizontalPx = READER_CAPTION_HORIZONTAL_PADDING.toPx()
@@ -259,36 +285,52 @@ internal fun resolveReaderCaptionGeometry(
     val baseReservePx = resolveReaderCaptionEdgeReservePx(this)
     val breathingPx = READER_CAPTION_CORNER_BREATHING_DP.toPx()
 
-    val clampedManualHorizontalDp = manualHorizontalInsetDp.coerceIn(
+    val clampedHeaderHorizontalDp = headerManualHorizontalInsetDp.coerceIn(
         Wenku8UserPreferences.MIN_READER_CAPTION_HORIZONTAL_INSET_DP,
         Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
     )
-    val clampedManualVerticalDp = manualVerticalInsetDp.coerceIn(
+    val clampedHeaderVerticalDp = headerManualVerticalInsetDp.coerceIn(
+        Wenku8UserPreferences.MIN_READER_CAPTION_VERTICAL_INSET_DP,
+        Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
+    )
+    val clampedFooterHorizontalDp = footerManualHorizontalInsetDp.coerceIn(
+        Wenku8UserPreferences.MIN_READER_CAPTION_HORIZONTAL_INSET_DP,
+        Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
+    )
+    val clampedFooterVerticalDp = footerManualVerticalInsetDp.coerceIn(
         Wenku8UserPreferences.MIN_READER_CAPTION_VERTICAL_INSET_DP,
         Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
     )
 
-    val requestedManualHorizontalPx = clampedManualHorizontalDp.dp.toPx()
-    val requestedManualVerticalPx = clampedManualVerticalDp.dp.toPx()
+    val requestedHeaderHorizontalPx = clampedHeaderHorizontalDp.dp.toPx()
+    val requestedHeaderVerticalPx = clampedHeaderVerticalDp.dp.toPx()
+    val requestedFooterHorizontalPx = clampedFooterHorizontalDp.dp.toPx()
+    val requestedFooterVerticalPx = clampedFooterVerticalDp.dp.toPx()
 
-    // Defensively cap manual vertical expansion on very short split-screen / freeform panes so
-    // prose always keeps usable height and rendered caption padding stays 1:1 with reserves.
-    val effectiveManualVerticalPx = if (viewportHeightPx > 0) {
+    // Defensively cap combined manual vertical expansion on very short split-screen / freeform
+    // panes while preserving header/footer asymmetry and keeping reserves 1:1 with rendered bounds.
+    val (effectiveHeaderVerticalPx, effectiveFooterVerticalPx) = if (viewportHeightPx > 0) {
         val minProseHeightPx = maxOf(
             ReaderLayoutConfig.MIN_CONTENT_DIMENSION_PX.toFloat(),
             baseReservePx * 2f,
         )
-        val maxExtraPerEdgePx = ((viewportHeightPx.toFloat() - baseReservePx * 2f - minProseHeightPx) * 0.5f)
+        val maxCombinedExtraPx = (viewportHeightPx.toFloat() - baseReservePx * 2f - minProseHeightPx)
             .coerceAtLeast(0f)
-        minOf(requestedManualVerticalPx, maxExtraPerEdgePx)
+        val combinedRequested = requestedHeaderVerticalPx + requestedFooterVerticalPx
+        if (combinedRequested > maxCombinedExtraPx && combinedRequested > 0f) {
+            val scale = maxCombinedExtraPx / combinedRequested
+            (requestedHeaderVerticalPx * scale) to (requestedFooterVerticalPx * scale)
+        } else {
+            requestedHeaderVerticalPx to requestedFooterVerticalPx
+        }
     } else {
-        requestedManualVerticalPx
+        requestedHeaderVerticalPx to requestedFooterVerticalPx
     }
 
-    val headerTopPaddingPx = baseVerticalPx + effectiveManualVerticalPx
-    val footerBottomPaddingPx = baseVerticalPx + effectiveManualVerticalPx
-    val headerReservePx = baseReservePx + effectiveManualVerticalPx
-    val footerReservePx = baseReservePx + effectiveManualVerticalPx
+    val headerTopPaddingPx = baseVerticalPx + effectiveHeaderVerticalPx
+    val footerBottomPaddingPx = baseVerticalPx + effectiveFooterVerticalPx
+    val headerReservePx = baseReservePx + effectiveHeaderVerticalPx
+    val footerReservePx = baseReservePx + effectiveFooterVerticalPx
 
     val safeLeftPx = sanitizeNonNegativePx(outerSafeInsetsPx.leftPx)
     val safeTopPx = sanitizeNonNegativePx(outerSafeInsetsPx.topPx)
@@ -303,6 +345,7 @@ internal fun resolveReaderCaptionGeometry(
         cornerRadiusPx: Float,
         distanceFromHorizontalEdgePx: Float,
         alreadyAppliedSideInsetPx: Float,
+        manualHorizontalPx: Float,
     ): Float {
         val cornerClearanceFromContentEdgePx = if (autoAvoidCorners) {
             val requiredFromWindowEdgePx = computeCornerHorizontalClearanceFromWindowEdgePx(
@@ -314,28 +357,32 @@ internal fun resolveReaderCaptionGeometry(
         } else {
             0f
         }
-        return maxOf(baseHorizontalPx, cornerClearanceFromContentEdgePx) + requestedManualHorizontalPx
+        return maxOf(baseHorizontalPx, cornerClearanceFromContentEdgePx) + manualHorizontalPx
     }
 
     val rawHeaderLeftPx = resolveHorizontalPaddingForCorner(
         cornerRadiusPx = cornerRadiiPx.topLeftPx,
         distanceFromHorizontalEdgePx = headerDistanceFromWindowTopPx,
         alreadyAppliedSideInsetPx = safeLeftPx,
+        manualHorizontalPx = requestedHeaderHorizontalPx,
     )
     val rawHeaderRightPx = resolveHorizontalPaddingForCorner(
         cornerRadiusPx = cornerRadiiPx.topRightPx,
         distanceFromHorizontalEdgePx = headerDistanceFromWindowTopPx,
         alreadyAppliedSideInsetPx = safeRightPx,
+        manualHorizontalPx = requestedHeaderHorizontalPx,
     )
     val rawFooterLeftPx = resolveHorizontalPaddingForCorner(
         cornerRadiusPx = cornerRadiiPx.bottomLeftPx,
         distanceFromHorizontalEdgePx = footerDistanceFromWindowBottomPx,
         alreadyAppliedSideInsetPx = safeLeftPx,
+        manualHorizontalPx = requestedFooterHorizontalPx,
     )
     val rawFooterRightPx = resolveHorizontalPaddingForCorner(
         cornerRadiusPx = cornerRadiiPx.bottomRightPx,
         distanceFromHorizontalEdgePx = footerDistanceFromWindowBottomPx,
         alreadyAppliedSideInsetPx = safeRightPx,
+        manualHorizontalPx = requestedFooterHorizontalPx,
     )
 
     val (headerLeftPx, headerRightPx) = clampHorizontalPairToViewport(
@@ -370,6 +417,31 @@ internal fun resolveReaderCaptionGeometry(
         footerEdgeReservePx = footerReservePx,
     )
 }
+
+/** Temporary bridge while UI call sites migrate to [ReaderCaptionLayoutConfig]. */
+internal fun resolveReaderCaptionGeometry(
+    density: Density,
+    cornerRadiiPx: ReaderDisplayCornerRadiiPx = ReaderDisplayCornerRadiiPx.Zero,
+    outerSafeInsetsPx: ReaderOuterSafeInsetsPx = ReaderOuterSafeInsetsPx.Zero,
+    viewportWidthPx: Int = 0,
+    viewportHeightPx: Int = 0,
+    autoAvoidCorners: Boolean = Wenku8UserPreferences.DEFAULT_READER_CAPTION_AUTO_AVOID_CORNERS,
+    manualHorizontalInsetDp: Int,
+    manualVerticalInsetDp: Int,
+    layoutDirection: LayoutDirection = LayoutDirection.Ltr,
+): ResolvedReaderCaptionGeometry = resolveReaderCaptionGeometry(
+    density = density,
+    cornerRadiiPx = cornerRadiiPx,
+    outerSafeInsetsPx = outerSafeInsetsPx,
+    viewportWidthPx = viewportWidthPx,
+    viewportHeightPx = viewportHeightPx,
+    autoAvoidCorners = autoAvoidCorners,
+    headerManualHorizontalInsetDp = manualHorizontalInsetDp,
+    headerManualVerticalInsetDp = manualVerticalInsetDp,
+    footerManualHorizontalInsetDp = manualHorizontalInsetDp,
+    footerManualVerticalInsetDp = manualVerticalInsetDp,
+    layoutDirection = layoutDirection,
+)
 
 private fun clampHorizontalPairToViewport(
     leftPx: Float,
