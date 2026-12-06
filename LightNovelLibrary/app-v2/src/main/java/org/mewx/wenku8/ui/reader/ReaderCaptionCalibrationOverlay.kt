@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
@@ -72,6 +73,7 @@ import org.mewx.wenku8.reader.model.ReaderPaperPreset
 import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
+import kotlin.math.roundToInt
 
 /** Which running caption edge is currently targeted by the two sliders inside [ReaderCaptionCalibrationCard]. */
 enum class ReaderCaptionCalibrationTarget {
@@ -95,6 +97,7 @@ internal fun ReaderCaptionCalibrationCard(
     onSelectTarget: (ReaderCaptionCalibrationTarget) -> Unit,
     hasDetectedRoundedCorners: Boolean,
     isCornerApiSupported: Boolean,
+    maxHeaderCutoutLiftDp: Int = 0,
     maxHeightDp: Dp,
     onConfigChanged: (ReaderCaptionLayoutConfig) -> Unit,
     onCommitChanges: () -> Unit,
@@ -119,11 +122,30 @@ internal fun ReaderCaptionCalibrationCard(
         ReaderCaptionCalibrationTarget.FOOTER -> config.footerVerticalInsetDp
         ReaderCaptionCalibrationTarget.HEADER -> config.headerVerticalInsetDp
     }
+    val safeCutoutLiftCapDp = maxHeaderCutoutLiftDp.coerceIn(
+        0,
+        -Wenku8UserPreferences.MIN_READER_CAPTION_HEADER_VERTICAL_INSET_DP,
+    )
+    val headerVerticalMinDp = if (safeCutoutLiftCapDp > 0) {
+        minOf(-safeCutoutLiftCapDp, config.headerVerticalInsetDp)
+            .coerceAtLeast(Wenku8UserPreferences.MIN_READER_CAPTION_HEADER_VERTICAL_INSET_DP)
+    } else {
+        Wenku8UserPreferences.MIN_READER_CAPTION_HEADER_VERTICAL_INSET_DP
+    }
+    val verticalSliderRange = when (activeTarget) {
+        ReaderCaptionCalibrationTarget.FOOTER ->
+            Wenku8UserPreferences.MIN_READER_CAPTION_VERTICAL_INSET_DP..Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP
+        ReaderCaptionCalibrationTarget.HEADER ->
+            headerVerticalMinDp..Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP
+    }
     val verticalSliderLabel = when (activeTarget) {
         ReaderCaptionCalibrationTarget.FOOTER ->
             stringResource(R.string.reader_caption_footer_vertical_inset_format, activeVerticalDp)
         ReaderCaptionCalibrationTarget.HEADER ->
-            stringResource(R.string.reader_caption_header_vertical_inset_format, activeVerticalDp)
+            stringResource(
+                R.string.reader_caption_header_vertical_inset_format,
+                formatSignedCaptionDp(activeVerticalDp),
+            )
     }
 
     Surface(
@@ -230,7 +252,7 @@ internal fun ReaderCaptionCalibrationCard(
             TypographySliderRow(
                 label = verticalSliderLabel,
                 value = activeVerticalDp,
-                baseRange = Wenku8UserPreferences.MIN_READER_CAPTION_VERTICAL_INSET_DP..Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
+                baseRange = verticalSliderRange,
                 absoluteMax = Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
                 sliderTag = ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET,
                 isCapsuleMode = false,
@@ -243,6 +265,52 @@ internal fun ReaderCaptionCalibrationCard(
                 },
                 onValueChangeFinished = onCommitChanges,
             )
+
+            if (activeTarget == ReaderCaptionCalibrationTarget.HEADER) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(ReaderTestTags.CAPTION_HEADER_NEGATIVE_HINT),
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.reader_caption_header_negative_bound_format,
+                                headerVerticalMinDp,
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = "0 dp",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "+${Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP} dp",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        text = if (safeCutoutLiftCapDp > 0) {
+                            stringResource(
+                                R.string.reader_caption_header_negative_hint_active,
+                                safeCutoutLiftCapDp,
+                            )
+                        } else {
+                            stringResource(R.string.reader_caption_header_negative_hint_inactive)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
 
             Row(
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -403,6 +471,11 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
     val safeRightPx = readerSafeInsets.getRight(density, LayoutDirection.Ltr)
     val safeTopPx = readerSafeInsets.getTop(density)
     val safeBottomPx = readerSafeInsets.getBottom(density)
+    val maxHeaderTopCutoutLiftPx = if (isInMultiWindowMode.value) {
+        0f
+    } else {
+        WindowInsets.displayCutout.getTop(density).toFloat()
+    }
     val displayCornerRadiiPx = rememberReaderDisplayCornerRadiiPx()
     val clockLabel = rememberSystemClockText()
 
@@ -456,6 +529,7 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
             safeTopPx,
             safeRightPx,
             safeBottomPx,
+            maxHeaderTopCutoutLiftPx,
             viewportWidthPx,
             viewportHeightPx,
             liveConfig,
@@ -470,6 +544,7 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
                     rightPx = safeRightPx.toFloat(),
                     bottomPx = safeBottomPx.toFloat(),
                 ),
+                maxHeaderTopCutoutLiftPx = maxHeaderTopCutoutLiftPx,
                 viewportWidthPx = viewportWidthPx,
                 viewportHeightPx = viewportHeightPx,
                 captionLayout = liveConfig,
@@ -532,6 +607,7 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
+                    .offset(y = -captionGeometry.headerLiftIntoCutoutDp)
                     .fillMaxWidth()
                     .testTag(ReaderTestTags.READER_HEADER_CAPTION)
                     .padding(
@@ -596,7 +672,8 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
         }
         val calibrationMaxHeightDp = (paneMaxHeightDp - captionReserveTotalDp - 32.dp)
             .coerceAtLeast(180.dp)
-            .coerceAtMost(450.dp)
+            .coerceAtMost(480.dp)
+        val maxHeaderCutoutLiftDp = with(density) { maxHeaderTopCutoutLiftPx.toDp().value.roundToInt() }
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -609,6 +686,7 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
                 onSelectTarget = { activeTarget = it },
                 hasDetectedRoundedCorners = displayCornerRadiiPx.hasAnyRoundedCorner,
                 isCornerApiSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
+                maxHeaderCutoutLiftDp = maxHeaderCutoutLiftDp,
                 maxHeightDp = calibrationMaxHeightDp,
                 onConfigChanged = { liveConfig = it },
                 onCommitChanges = commitCurrent,

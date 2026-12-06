@@ -407,7 +407,10 @@
     <string name="reader_caption_auto_avoid_desc_none">目前視窗無實體圓角遮擋，維持緊湊邊距</string>
     <string name="reader_caption_auto_avoid_desc_unsupported">Android 12 以下不支援自動偵測圓角，可使用下方微調</string>
     <string name="reader_caption_horizontal_inset_format">左右縮排 (+%1$d dp)</string>
-    <string name="reader_caption_header_vertical_inset_format">距頂邊留白 (+%1$d dp)</string>
+    <string name="reader_caption_header_vertical_inset_format">距頂邊留白 (%1$s dp)</string>
+    <string name="reader_caption_header_negative_bound_format">%1$d dp（進挖孔）</string>
+    <string name="reader_caption_header_negative_hint_active">支援負值：可上移至頂部挖孔區（最多 -%1$d dp），內文仍避讓前鏡頭</string>
+    <string name="reader_caption_header_negative_hint_inactive">支援負值上移至頂部挖孔區（目前無頂部挖孔，直向挖孔螢幕生效）</string>
     <string name="reader_caption_footer_vertical_inset_format">距底邊留白 (+%1$d dp)</string>
     <string name="reader_caption_calibration_reset">恢復預設</string>
     <string name="reader_caption_calibration_done">完成</string>

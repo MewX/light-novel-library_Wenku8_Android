@@ -2287,6 +2287,7 @@ private fun ReaderCanvasPage(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
+                        .offset(y = -captionGeometry.headerLiftIntoCutoutDp)
                         .fillMaxWidth()
                         .then(headerTagModifier)
                         .padding(
@@ -2398,6 +2399,7 @@ private fun ReaderCanvasPage(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
+                        .offset(y = -captionGeometry.headerLiftIntoCutoutDp)
                         .fillMaxWidth()
                         .then(headerTagModifier)
                         .padding(
@@ -3167,6 +3169,7 @@ private fun ContinuousScrollReaderDelegate(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .align(Alignment.TopCenter)
+                .offset(y = -captionGeometry.headerLiftIntoCutoutDp)
                 .background(palette.backgroundColor.copy(alpha = 0.86f))
                 .fillMaxWidth()
                 .testTag(ReaderTestTags.READER_HEADER_CAPTION),

@@ -297,6 +297,7 @@ object ReaderTestTags {
     const val CAPTION_AUTO_AVOID_CORNERS_SWITCH = "reader_caption_auto_avoid_corners_switch"
     const val SLIDER_CAPTION_HORIZONTAL_INSET = "reader_slider_caption_horizontal_inset"
     const val SLIDER_CAPTION_VERTICAL_INSET = "reader_slider_caption_vertical_inset"
+    const val CAPTION_HEADER_NEGATIVE_HINT = "reader_caption_header_negative_hint"
     const val CAPTION_CALIBRATION_RESET_BUTTON = "reader_caption_calibration_reset_button"
     const val CAPTION_CALIBRATION_DONE_BUTTON = "reader_caption_calibration_done_button"
     const val HUD_SEARCH_BUTTON = "reader_hud_search_button"
@@ -1559,6 +1560,11 @@ fun UnifiedReaderScreen(
     val safeRightPx = readerSafeInsets.getRight(density, androidx.compose.ui.unit.LayoutDirection.Ltr)
     val safeTopPx = readerSafeInsets.getTop(density)
     val safeBottomPx = readerSafeInsets.getBottom(density)
+    val maxHeaderTopCutoutLiftPx = if (isInMultiWindowMode.value) {
+        0f
+    } else {
+        WindowInsets.displayCutout.getTop(density).toFloat()
+    }
     val displayCornerRadiiPx = rememberReaderDisplayCornerRadiiPx()
 
     val verticalHingeBounds by produceState<ReaderVerticalHingeBounds?>(
@@ -1651,6 +1657,7 @@ fun UnifiedReaderScreen(
             safeTopPx,
             safeRightPx,
             safeBottomPx,
+            maxHeaderTopCutoutLiftPx,
             viewportWidthPx,
             viewportHeightPx,
             liveCaptionLayoutConfig,
@@ -1665,6 +1672,7 @@ fun UnifiedReaderScreen(
                     rightPx = safeRightPx.toFloat(),
                     bottomPx = safeBottomPx.toFloat(),
                 ),
+                maxHeaderTopCutoutLiftPx = maxHeaderTopCutoutLiftPx,
                 viewportWidthPx = viewportWidthPx,
                 viewportHeightPx = viewportHeightPx,
                 captionLayout = liveCaptionLayoutConfig,
@@ -3869,7 +3877,8 @@ fun UnifiedReaderScreen(
             }
             val calibrationMaxHeightDp = (paneMaxHeightDp - captionReserveTotalDp - 32.dp)
                 .coerceAtLeast(180.dp)
-                .coerceAtMost(450.dp)
+                .coerceAtMost(480.dp)
+            val maxHeaderCutoutLiftDp = with(density) { maxHeaderTopCutoutLiftPx.toDp().value.roundToInt() }
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -3882,6 +3891,7 @@ fun UnifiedReaderScreen(
                     onSelectTarget = { activeCaptionCalibrationTarget = it },
                     hasDetectedRoundedCorners = displayCornerRadiiPx.hasAnyRoundedCorner,
                     isCornerApiSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
+                    maxHeaderCutoutLiftDp = maxHeaderCutoutLiftDp,
                     maxHeightDp = calibrationMaxHeightDp,
                     onConfigChanged = { liveCaptionLayoutConfig = it },
                     onCommitChanges = {
