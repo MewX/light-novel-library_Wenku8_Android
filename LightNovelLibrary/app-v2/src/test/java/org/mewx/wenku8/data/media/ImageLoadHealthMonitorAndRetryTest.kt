@@ -502,4 +502,62 @@ class ImageLoadHealthMonitorAndRetryTest {
         }
         assertEquals(ImageAssetCategory.ILLUSTRATION, monitor.activePrompt.value?.category)
     }
+
+    @Test
+    fun captivePortalWifi_suppressesOptimizationPrompt_andTransitionsCleanlyAfterPortalSignIn() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val activeNetwork = cm.activeNetwork
+        assertNotNull(activeNetwork)
+
+        val captiveCaps = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+        val shadowCaps = org.robolectric.Shadows.shadowOf(captiveCaps)
+        shadowCaps.addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+        shadowCaps.addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        shadowCaps.addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+        org.robolectric.Shadows.shadowOf(cm).setNetworkCapabilities(activeNetwork, captiveCaps)
+
+        val networkMonitor = org.mewx.wenku8.data.remote.diagnostics.DiagnosticsNetworkMonitor(context)
+        val captiveSnapshot = networkMonitor.currentSnapshot()
+        assertTrue(captiveSnapshot.isConnected)
+        assertTrue(captiveSnapshot.isCaptivePortal)
+        assertFalse(
+            "Captive portal Wi-Fi must not be treated as usable for Cloudflare route optimization",
+            captiveSnapshot.isUsableForOptimizationPrompt,
+        )
+
+        val healthMonitor = ImageLoadHealthMonitor(
+            isOnlineProvider = { networkMonitor.currentSnapshot().isUsableForOptimizationPrompt },
+            isAutoOptimizeEnabledProvider = { false },
+            monoClockMs = { 120_000L },
+        )
+
+        // While stuck behind captive portal login page, cover failures must NOT prompt Cloudflare optimization!
+        for (aid in 1..4) {
+            healthMonitor.onLoadFailed(
+                "https://img.wenku8.com/image/0/$aid/${aid}s.jpg",
+                ImageLoadFailureKind.FAST_TRANSPORT_FAILURE,
+            )
+        }
+        assertNull("Captive portal failures must not suggest network optimization", healthMonitor.activePrompt.value)
+
+        // User signs into Wi-Fi portal -> NET_CAPABILITY_CAPTIVE_PORTAL clears -> genuine transition detected!
+        shadowCaps.removeCapability(android.net.NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+        val signedInSnapshot = networkMonitor.currentSnapshot()
+        assertFalse(signedInSnapshot.isCaptivePortal)
+        assertTrue(signedInSnapshot.isUsableForOptimizationPrompt)
+        assertTrue(
+            "Clearing NET_CAPABILITY_CAPTIVE_PORTAL must register as a network transition",
+            signedInSnapshot.hasTransitionedFrom(captiveSnapshot),
+        )
+
+        healthMonitor.onNetworkTransition()
+        for (aid in 10..12) {
+            healthMonitor.onLoadFailed(
+                "https://img.wenku8.com/image/0/$aid/${aid}s.jpg",
+                ImageLoadFailureKind.FAST_TRANSPORT_FAILURE,
+            )
+        }
+        assertNotNull("After portal login, real route blockage should prompt normally", healthMonitor.activePrompt.value)
+    }
 }

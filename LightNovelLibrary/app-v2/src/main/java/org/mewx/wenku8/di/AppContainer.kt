@@ -205,7 +205,7 @@ class AppContainer(context: Context) {
 
     val imageLoadHealthMonitor: ImageLoadHealthMonitor by lazy {
         ImageLoadHealthMonitor(
-            isOnlineProvider = { diagnosticsNetworkMonitor.currentSnapshot().isConnected },
+            isOnlineProvider = { diagnosticsNetworkMonitor.currentSnapshot().isUsableForOptimizationPrompt },
             isAutoOptimizeEnabledProvider = {
                 val state = relayRouteController.uiState.value
                 state !is org.mewx.wenku8.data.remote.diagnostics.AutoRoutingModeState.DisabledByUser &&
