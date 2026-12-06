@@ -184,6 +184,7 @@ import org.mewx.wenku8.data.local.db.entity.BookmarkNoteEntity
 import org.mewx.wenku8.data.local.db.entity.NovelEntity
 import org.mewx.wenku8.data.local.db.entity.ReadingProgressEntity
 import org.mewx.wenku8.data.local.db.entity.ReadingSessionEntity
+import org.mewx.wenku8.util.launchSafSafely
 import org.mewx.wenku8.widget.ContinueReadingWidgetUpdater
 import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
@@ -1281,6 +1282,7 @@ fun UnifiedReaderScreen(
     }
 
     // SAF custom `.ttf/.otf` font & custom day wallpaper pickers inside Typography Studio.
+    val noFilePickerMessage = stringResource(R.string.saf_file_picker_unavailable)
     val customFontPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -3403,11 +3405,17 @@ fun UnifiedReaderScreen(
                         onReaderCustomFontPathChanged(Wenku8UserPreferences.BUILTIN_SERIF_FONT_TOKEN)
                     },
                     onPickCustomFont = {
-                        customFontPicker.launch(arrayOf("font/*", "application/octet-stream", "*/*"))
+                        customFontPicker.launchSafSafely(
+                            arrayOf("font/*", "application/octet-stream", "*/*"),
+                        ) {
+                            coroutineScope.launch { snackbarHostState.showSnackbar(noFilePickerMessage) }
+                        }
                     },
                     onResetCustomFont = { onReaderCustomFontPathChanged("") },
                     onPickCustomBackground = {
-                        customBackgroundPicker.launch(arrayOf("image/*"))
+                        customBackgroundPicker.launchSafSafely(arrayOf("image/*")) {
+                            coroutineScope.launch { snackbarHostState.showSnackbar(noFilePickerMessage) }
+                        }
                     },
                     onResetCustomBackground = { onReaderCustomBackgroundPathChanged("") },
                     onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,

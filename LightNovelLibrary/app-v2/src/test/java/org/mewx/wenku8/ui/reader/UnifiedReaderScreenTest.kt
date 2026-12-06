@@ -1,8 +1,14 @@
 package org.mewx.wenku8.ui.reader
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ContextWrapper
 import android.content.Intent
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.core.app.ActivityOptionsCompat
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.view.View
@@ -80,6 +86,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mewx.wenku8.R
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.data.local.db.Wenku8Database
 import org.mewx.wenku8.data.local.db.dao.OrderedChapterWithVolume
@@ -97,6 +104,7 @@ import org.mewx.wenku8.data.remote.parser.ParsedNovelListPage
 import org.mewx.wenku8.data.repository.NovelTocSyncRepository
 import org.mewx.wenku8.data.repository.ParsedChapterToc
 import org.mewx.wenku8.data.repository.ParsedVolumeToc
+import org.mewx.wenku8.data.repository.StorageAndCacheRepository
 import org.mewx.wenku8.reader.engine.ChapterWindowBuffer
 import org.mewx.wenku8.reader.engine.ChapterWindowSlot
 import org.mewx.wenku8.reader.engine.DeterministicCellLineBreaker
@@ -6400,6 +6408,95 @@ class UnifiedReaderScreenTest {
         assertEquals(0f..64f, sliderRangeOf(ReaderTestTags.SLIDER_LINE_DISTANCE))
         assertEquals(0f..96f, sliderRangeOf(ReaderTestTags.SLIDER_PARAGRAPH_DISTANCE))
         assertEquals(0f..96f, sliderRangeOf(ReaderTestTags.SLIDER_PAGE_EDGE))
+    }
+
+    @Test
+    fun typographyPanel_missingDocumentsUi_showsSnackbarInsteadOfCrashing() {
+        seedTwoChapterNovel()
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val launchAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val throwingRegistryOwner = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry: ActivityResultRegistry = object : ActivityResultRegistry() {
+                override fun <I : Any?, O : Any?> onLaunch(
+                    requestCode: Int,
+                    contract: ActivityResultContract<I, O>,
+                    input: I,
+                    options: ActivityOptionsCompat?,
+                ) {
+                    launchAttempts.incrementAndGet()
+                    throw ActivityNotFoundException("No DocumentsUI installed")
+                }
+            }
+        }
+        val storageRepo = StorageAndCacheRepository(
+            database = database,
+            cacheRootProvider = { context.cacheDir },
+            assetRootsProvider = { listOf(context.filesDir) },
+            ioDispatcher = Dispatchers.Main.immediate,
+        )
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides throwingRegistryOwner) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    UnifiedReaderScreen(
+                        launchRequest = ReaderLaunchRequest(
+                            aid = 1587,
+                            vid = 501,
+                            cid = 6001,
+                            novelTitle = "无职转生",
+                            volumeTitle = "第一卷",
+                            chapterTitle = "第一章 序章",
+                        ),
+                        database = database,
+                        catalogGateway = fakeGateway,
+                        novelTocSyncRepository = tocSyncRepository,
+                        storageAndCacheRepository = storageRepo,
+                        preferences = Wenku8UserPreferences(),
+                        onReaderTypographyChanged = { _, _, _, _ -> },
+                        onNavigateBack = {},
+                        lineBreaker = DeterministicCellLineBreaker,
+                        ioDispatcher = Dispatchers.Main.immediate,
+                        computeDispatcher = Dispatchers.Main.immediate,
+                    )
+                }
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        // Tap center to reveal HUD, then open Typography Studio.
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput { click(center) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.TYPOGRAPHY_PANEL).assertIsDisplayed()
+
+        val noPickerText = context.getString(R.string.saf_file_picker_unavailable)
+
+        // Scroll the outer verticalScroll of Typography Studio down to the asset pickers first
+        // (the font chip sits inside an inner horizontalScroll row).
+        composeTestRule.onNodeWithText("自定义日间背景").performScrollTo()
+        composeTestRule.waitForIdle()
+
+        // 1. Custom font picker inside Reader Typography Studio
+        composeTestRule.onNodeWithText(context.getString(R.string.profile_reader_font_pick))
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, launchAttempts.get())
+        composeTestRule.onNodeWithText(noPickerText).assertIsDisplayed()
+
+        // 2. Custom day background picker inside Reader Typography Studio
+        composeTestRule.onNodeWithText("自定义日间背景")
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(2, launchAttempts.get())
+        composeTestRule.onNodeWithText(noPickerText).assertIsDisplayed()
     }
 }
 

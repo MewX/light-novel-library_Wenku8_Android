@@ -1,6 +1,8 @@
 package org.mewx.wenku8.ui.profile
 
+import android.content.ContentResolver
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
@@ -104,6 +106,8 @@ import androidx.compose.ui.unit.sp
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -124,6 +128,8 @@ import org.mewx.wenku8.data.migration.LegacyMigrationMode
 import org.mewx.wenku8.data.migration.LegacyV1StorageMigrator
 import org.mewx.wenku8.data.repository.BackupArchiveMode
 import org.mewx.wenku8.data.repository.BackupArchiveRepository
+import org.mewx.wenku8.data.repository.BackupExportSummary
+import org.mewx.wenku8.data.repository.BackupImportSummary
 import org.mewx.wenku8.data.repository.CustomAssetSlot
 import org.mewx.wenku8.data.repository.DeepCleanProgress
 import org.mewx.wenku8.data.repository.StorageAndCacheRepository
@@ -139,7 +145,9 @@ import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
 import org.mewx.wenku8.ui.theme.findOrientationHostActivity
 import org.mewx.wenku8.ui.theme.isSystemIgnoringAppOrientationLock
+import org.mewx.wenku8.util.launchSafSafely
 import java.io.File
+import java.io.IOException
 import kotlin.math.roundToInt
 
 /**
@@ -847,6 +855,7 @@ private fun ReaderTypographySettingsBody(
     val coroutineScope = rememberCoroutineScope()
     var assetErrorText by rememberSaveable { mutableStateOf<String?>(null) }
     val fontInvalidMessage = stringResource(R.string.profile_reader_font_invalid)
+    val noFilePickerMessage = stringResource(R.string.saf_file_picker_unavailable)
 
     val customReaderFontLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -1251,7 +1260,12 @@ private fun ReaderTypographySettingsBody(
                                 )
                                 FilterChip(
                                     selected = hasCustomFontFile,
-                                    onClick = { customReaderFontLauncher.launch(arrayOf("*/*")) },
+                                    onClick = {
+                                        assetErrorText = null
+                                        customReaderFontLauncher.launchSafSafely(arrayOf("*/*")) {
+                                            assetErrorText = noFilePickerMessage
+                                        }
+                                    },
                                     label = {
                                         Text(
                                             stringResource(
@@ -1289,7 +1303,12 @@ private fun ReaderTypographySettingsBody(
                                 )
                                 FilterChip(
                                     selected = hasCustomBg,
-                                    onClick = { customReaderBgLauncher.launch(arrayOf("image/*")) },
+                                    onClick = {
+                                        assetErrorText = null
+                                        customReaderBgLauncher.launchSafSafely(arrayOf("image/*")) {
+                                            assetErrorText = noFilePickerMessage
+                                        }
+                                    },
                                     label = {
                                         Text(
                                             stringResource(
@@ -1449,6 +1468,8 @@ private fun StorageAndBackupSettingsBody(
     )
     val coroutineScope = rememberCoroutineScope()
     val backupFailedMessage = stringResource(R.string.profile_backup_failed)
+    val noFilePickerMessage = stringResource(R.string.saf_file_picker_unavailable)
+    val noFolderPickerMessage = stringResource(R.string.saf_folder_picker_unavailable)
 
     var storageStatusMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var deepCleanProgress by remember { mutableStateOf<DeepCleanProgress?>(null) }
@@ -1517,26 +1538,19 @@ private fun StorageAndBackupSettingsBody(
         if (uri != null && backupArchiveRepository != null) {
             val chosenMode = pendingExportMode
             coroutineScope.launch {
-                val outStream = withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)
-                }
-                if (outStream == null) {
+                exportBackupArchiveToContentUri(
+                    contentResolver = context.contentResolver,
+                    uri = uri,
+                    mode = chosenMode,
+                    backupArchiveRepository = backupArchiveRepository,
+                ).onSuccess { summary ->
+                    storageStatusMessage = context.getString(
+                        R.string.profile_backup_export_success_format,
+                        summary.suggestedFileName,
+                        summary.includedImageFiles,
+                    )
+                }.onFailure {
                     storageStatusMessage = backupFailedMessage
-                    return@launch
-                }
-                outStream.use { stream ->
-                    backupArchiveRepository.exportBackupArchive(
-                        mode = chosenMode,
-                        destinationStream = stream,
-                    ).onSuccess { summary ->
-                        storageStatusMessage = context.getString(
-                            R.string.profile_backup_export_success_format,
-                            summary.suggestedFileName,
-                            summary.includedImageFiles,
-                        )
-                    }.onFailure {
-                        storageStatusMessage = backupFailedMessage
-                    }
                 }
             }
         }
@@ -1547,27 +1561,20 @@ private fun StorageAndBackupSettingsBody(
     ) { uri ->
         if (uri != null && backupArchiveRepository != null) {
             coroutineScope.launch {
-                val inStream = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)
-                }
-                if (inStream == null) {
+                importBackupArchiveFromContentUri(
+                    contentResolver = context.contentResolver,
+                    uri = uri,
+                    backupArchiveRepository = backupArchiveRepository,
+                ).onSuccess { summary ->
+                    storageStatusMessage = context.getString(
+                        R.string.profile_backup_import_success_format,
+                        summary.mergedShelfNovels,
+                        summary.mergedReadingProgress,
+                        summary.mergedBookmarksNotes,
+                        summary.mergedOfflineChapters,
+                    )
+                }.onFailure {
                     storageStatusMessage = backupFailedMessage
-                    return@launch
-                }
-                inStream.use { stream ->
-                    backupArchiveRepository.importBackupArchiveSmartMerge(stream)
-                        .onSuccess { summary ->
-                            storageStatusMessage = context.getString(
-                                R.string.profile_backup_import_success_format,
-                                summary.mergedShelfNovels,
-                                summary.mergedReadingProgress,
-                                summary.mergedBookmarksNotes,
-                                summary.mergedOfflineChapters,
-                            )
-                        }
-                        .onFailure {
-                            storageStatusMessage = backupFailedMessage
-                        }
                 }
             }
         }
@@ -1789,9 +1796,11 @@ private fun StorageAndBackupSettingsBody(
                     subtitle = stringResource(R.string.profile_backup_import_desc),
                     enabled = backupArchiveRepository != null,
                     onClick = {
-                        importBackupLauncher.launch(
+                        importBackupLauncher.launchSafSafely(
                             arrayOf("application/zip", "application/octet-stream", "*/*"),
-                        )
+                        ) {
+                            storageStatusMessage = noFilePickerMessage
+                        }
                     },
                     modifier = Modifier.testTag(ProfileStudioTestTags.IMPORT_BACKUP_BUTTON),
                 )
@@ -1828,7 +1837,11 @@ private fun StorageAndBackupSettingsBody(
                     subtitle = stringResource(R.string.profile_legacy_saf_import_desc),
                     enabled = (legacyMigrationCoordinator != null || legacyV1StorageMigrator != null) &&
                         !isLegacyMigrationRunning,
-                    onClick = { importLegacyTreeLauncher.launch(null) },
+                    onClick = {
+                        importLegacyTreeLauncher.launchSafSafely(null) {
+                            storageStatusMessage = noFolderPickerMessage
+                        }
+                    },
                     modifier = Modifier.testTag(ProfileStudioTestTags.IMPORT_LEGACY_SAF_BUTTON),
                 )
             }
@@ -1883,7 +1896,11 @@ private fun StorageAndBackupSettingsBody(
             onSelectMode = { selectedMode ->
                 showBackupModePickerDialog = false
                 pendingExportMode = selectedMode
-                exportBackupLauncher.launch(BackupArchiveRepository.suggestedFileName(selectedMode))
+                exportBackupLauncher.launchSafSafely(
+                    BackupArchiveRepository.suggestedFileName(selectedMode),
+                ) {
+                    storageStatusMessage = noFilePickerMessage
+                }
             },
             onDismiss = { showBackupModePickerDialog = false },
         )
@@ -2365,5 +2382,45 @@ private fun ProfileAboutSectionCard(
             HorizontalDivider(modifier = Modifier.padding(bottom = 6.dp))
             content()
         }
+    }
+}
+
+internal suspend fun exportBackupArchiveToContentUri(
+    contentResolver: ContentResolver,
+    uri: Uri,
+    mode: BackupArchiveMode,
+    backupArchiveRepository: BackupArchiveRepository,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+): Result<BackupExportSummary> = withContext(ioDispatcher) {
+    try {
+        val outStream = contentResolver.openOutputStream(uri)
+            ?: return@withContext Result.failure(IOException("Unable to open output stream for $uri"))
+        outStream.use { stream ->
+            backupArchiveRepository.exportBackupArchive(
+                mode = mode,
+                destinationStream = stream,
+            )
+        }
+    } catch (t: Throwable) {
+        if (t is CancellationException) throw t
+        Result.failure(t)
+    }
+}
+
+internal suspend fun importBackupArchiveFromContentUri(
+    contentResolver: ContentResolver,
+    uri: Uri,
+    backupArchiveRepository: BackupArchiveRepository,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+): Result<BackupImportSummary> = withContext(ioDispatcher) {
+    try {
+        val inStream = contentResolver.openInputStream(uri)
+            ?: return@withContext Result.failure(IOException("Unable to open input stream for $uri"))
+        inStream.use { stream ->
+            backupArchiveRepository.importBackupArchiveSmartMerge(stream)
+        }
+    } catch (t: Throwable) {
+        if (t is CancellationException) throw t
+        Result.failure(t)
     }
 }

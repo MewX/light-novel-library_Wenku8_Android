@@ -4,10 +4,20 @@ import android.app.Activity
 import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
+import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ProviderInfo
+import android.database.Cursor
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.core.app.ActivityOptionsCompat
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
@@ -30,6 +40,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -56,6 +67,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.mewx.wenku8.BuildConfig
+import org.mewx.wenku8.R
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.api.Wenku8Error
 import org.mewx.wenku8.data.local.db.Wenku8Database
@@ -109,13 +121,17 @@ import org.mewx.wenku8.ui.reader.ReaderTestTags
 import org.mewx.wenku8.ui.theme.AppScreenOrientationMode
 import org.mewx.wenku8.ui.theme.Wenku8ExpressiveTheme
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
+import org.mewx.wenku8.util.SafPickerLaunchResult
+import org.mewx.wenku8.util.launchSafPickerSafely
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileNotFoundException
 import java.nio.charset.StandardCharsets
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -2793,6 +2809,268 @@ class ProfileAndBackupTest {
             assertEquals(2, recovered.charOffset)
         } finally {
             testScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            db.close()
+        }
+    }
+
+    @Test
+    fun safPickerHelper_handlesSuccess_activityNotFound_andGenericFailure() {
+        var received: String? = null
+        assertEquals(
+            SafPickerLaunchResult.LAUNCHED,
+            launchSafPickerSafely("backup.zip") { received = it },
+        )
+        assertEquals("backup.zip", received)
+
+        assertEquals(
+            SafPickerLaunchResult.NO_PICKER_ACTIVITY,
+            launchSafPickerSafely(null) {
+                throw ActivityNotFoundException("No Activity found to handle Intent { act=android.intent.action.OPEN_DOCUMENT_TREE }")
+            },
+        )
+        assertEquals(
+            SafPickerLaunchResult.FAILED,
+            launchSafPickerSafely(arrayOf("*/*")) {
+                throw SecurityException("Broken OEM DocumentsUI")
+            },
+        )
+    }
+
+    @Test
+    fun storageAndBackupSettings_missingDocumentsUi_showsStatusBannerInsteadOfCrashing() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = buildFileBackedDb("storage_saf_missing_ui")
+        val testScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Unconfined,
+        )
+        val launchAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val throwingRegistryOwner = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry: ActivityResultRegistry = object : ActivityResultRegistry() {
+                override fun <I : Any?, O : Any?> onLaunch(
+                    requestCode: Int,
+                    contract: ActivityResultContract<I, O>,
+                    input: I,
+                    options: ActivityOptionsCompat?,
+                ) {
+                    launchAttempts.incrementAndGet()
+                    throw ActivityNotFoundException("No DocumentsUI installed")
+                }
+            }
+        }
+        try {
+            val prefsRepo = UserPreferencesRepository(
+                PreferenceDataStoreFactory.create(scope = testScope) {
+                    tempFolder.newFile("saf_missing_prefs.preferences_pb")
+                },
+            )
+            val cacheDir = tempFolder.newFolder("saf_missing_cache")
+            val filesDir = tempFolder.newFolder("saf_missing_files")
+            val backupRepo = BackupArchiveRepository(
+                database = db,
+                userPreferencesRepository = prefsRepo,
+                cacheRootProvider = { cacheDir },
+                assetRootsProvider = { listOf(filesDir) },
+                ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+            )
+            val migrator = LegacyV1StorageMigrator(db, prefsRepo)
+
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides throwingRegistryOwner) {
+                    Wenku8ExpressiveTheme {
+                        ProfileSettingsSubscreen(
+                            section = ProfileSettingsSection.STORAGE_AND_BACKUP,
+                            preferences = Wenku8UserPreferences(),
+                            onNavigateBack = {},
+                            onThemeModeSelected = {},
+                            onDefaultHomeSelected = {},
+                            onAppLanguageSelected = {},
+                            onEinkModeChanged = {},
+                            onReaderTypographyChanged = { _, _, _, _ -> },
+                            onReaderCustomFontPathChanged = {},
+                            onReaderCustomBackgroundPathChanged = {},
+                            onVolumeKeyPagingChanged = {},
+                            backupArchiveRepository = backupRepo,
+                            legacyV1StorageMigrator = migrator,
+                        )
+                    }
+                }
+            }
+
+            // 1. Import Backup (ACTION_OPEN_DOCUMENT)
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.IMPORT_BACKUP_BUTTON))
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.IMPORT_BACKUP_BUTTON).performClick()
+            composeTestRule.waitForIdle()
+            assertEquals(1, launchAttempts.get())
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.STORAGE_STATUS_BANNER))
+            composeTestRule.onNodeWithText(context.getString(R.string.saf_file_picker_unavailable))
+                .assertIsDisplayed()
+
+            // 2. Import Legacy Folder (ACTION_OPEN_DOCUMENT_TREE)
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.IMPORT_LEGACY_SAF_BUTTON))
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.IMPORT_LEGACY_SAF_BUTTON).performClick()
+            composeTestRule.waitForIdle()
+            assertEquals(2, launchAttempts.get())
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.STORAGE_STATUS_BANNER))
+            composeTestRule.onNodeWithText(context.getString(R.string.saf_folder_picker_unavailable))
+                .assertIsDisplayed()
+
+            // 3. Export Backup (ACTION_CREATE_DOCUMENT)
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.EXPORT_BACKUP_BUTTON))
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.EXPORT_BACKUP_BUTTON).performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithText(context.getString(R.string.profile_backup_mode_light_title))
+                .performClick()
+            composeTestRule.waitForIdle()
+            assertEquals(3, launchAttempts.get())
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.STORAGE_STATUS_BANNER))
+            composeTestRule.onNodeWithText(context.getString(R.string.saf_file_picker_unavailable))
+                .assertIsDisplayed()
+        } finally {
+            testScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            db.close()
+        }
+    }
+
+    @Test
+    fun readerTypographySettings_missingDocumentsUi_showsInlineErrorInsteadOfCrashing() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val launchAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val throwingRegistryOwner = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry: ActivityResultRegistry = object : ActivityResultRegistry() {
+                override fun <I : Any?, O : Any?> onLaunch(
+                    requestCode: Int,
+                    contract: ActivityResultContract<I, O>,
+                    input: I,
+                    options: ActivityOptionsCompat?,
+                ) {
+                    launchAttempts.incrementAndGet()
+                    throw ActivityNotFoundException("No DocumentsUI installed")
+                }
+            }
+        }
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides throwingRegistryOwner) {
+                Wenku8ExpressiveTheme {
+                    ProfileSettingsSubscreen(
+                        section = ProfileSettingsSection.READER_TYPOGRAPHY,
+                        preferences = Wenku8UserPreferences(),
+                        onNavigateBack = {},
+                        onThemeModeSelected = {},
+                        onDefaultHomeSelected = {},
+                        onAppLanguageSelected = {},
+                        onEinkModeChanged = {},
+                        onReaderTypographyChanged = { _, _, _, _ -> },
+                        onReaderCustomFontPathChanged = {},
+                        onReaderCustomBackgroundPathChanged = {},
+                        onVolumeKeyPagingChanged = {},
+                    )
+                }
+            }
+        }
+
+        val noPickerText = context.getString(R.string.saf_file_picker_unavailable)
+        val fontPickText = context.getString(R.string.profile_reader_font_pick)
+        val fontDefaultText = context.getString(R.string.profile_reader_font_default)
+        val bgPickText = context.getString(R.string.profile_reader_bg_pick)
+
+        // 1. Custom font picker (ACTION_OPEN_DOCUMENT)
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasText(fontPickText))
+        composeTestRule.onNodeWithText(fontPickText).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, launchAttempts.get())
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasText(noPickerText))
+        composeTestRule.onNodeWithText(noPickerText).assertIsDisplayed()
+
+        // Clear inline error by selecting default font, then verify background picker sets it again.
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasText(fontDefaultText))
+        composeTestRule.onNodeWithText(fontDefaultText).performClick()
+        composeTestRule.waitForIdle()
+
+        // 2. Custom background picker (ACTION_OPEN_DOCUMENT)
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasText(bgPickText))
+        composeTestRule.onNodeWithText(bgPickText).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(2, launchAttempts.get())
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasText(noPickerText))
+        composeTestRule.onNodeWithText(noPickerText).assertIsDisplayed()
+    }
+
+    @Test
+    fun backupContentUriHelpers_catchFileNotFoundExceptionFromCloudSafProvider() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = buildFileBackedDb("saf_cloud_error")
+        val authority = "org.mewx.wenku8.test.broken_cloud_saf"
+        val failingProvider = object : ContentProvider() {
+            override fun onCreate(): Boolean = true
+            override fun query(
+                uri: Uri,
+                projection: Array<out String>?,
+                selection: String?,
+                selectionArgs: Array<out String>?,
+                sortOrder: String?,
+            ): Cursor? = null
+            override fun getType(uri: Uri): String? = "application/zip"
+            override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+            override fun update(
+                uri: Uri,
+                values: ContentValues?,
+                selection: String?,
+                selectionArgs: Array<out String>?,
+            ): Int = 0
+            override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                throw FileNotFoundException("tnh: Cello error 8.")
+            }
+        }
+        failingProvider.attachInfo(context, ProviderInfo().apply { this.authority = authority })
+        ShadowContentResolver.registerProviderInternal(authority, failingProvider)
+
+        try {
+            val prefsRepo = UserPreferencesRepository(
+                PreferenceDataStoreFactory.create(scope = backgroundScope) {
+                    tempFolder.newFile("cloud_saf_prefs.preferences_pb")
+                },
+            )
+            val backupRepo = BackupArchiveRepository(
+                database = db,
+                userPreferencesRepository = prefsRepo,
+                cacheRootProvider = { tempFolder.newFolder("cloud_saf_cache") },
+                assetRootsProvider = { listOf(tempFolder.newFolder("cloud_saf_files")) },
+                ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            )
+            val cloudUri = Uri.parse("content://$authority/document/backup.zip")
+
+            val importResult = importBackupArchiveFromContentUri(
+                contentResolver = context.contentResolver,
+                uri = cloudUri,
+                backupArchiveRepository = backupRepo,
+                ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            )
+            assertTrue("Cloud FileNotFoundException on import must fail cleanly", importResult.isFailure)
+            assertTrue(importResult.exceptionOrNull() is FileNotFoundException)
+
+            val exportResult = exportBackupArchiveToContentUri(
+                contentResolver = context.contentResolver,
+                uri = cloudUri,
+                mode = BackupArchiveMode.LIGHT_SAVE,
+                backupArchiveRepository = backupRepo,
+                ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            )
+            assertTrue("Cloud FileNotFoundException on export must fail cleanly", exportResult.isFailure)
+            assertTrue(exportResult.exceptionOrNull() is FileNotFoundException)
+        } finally {
             db.close()
         }
     }
