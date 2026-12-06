@@ -35,6 +35,7 @@ import org.mewx.wenku8.data.local.db.entity.SearchHistoryEntity
 import org.mewx.wenku8.data.local.db.entity.VolumeEntity
 import org.mewx.wenku8.data.local.preferences.UserPreferencesRepository
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
+import org.mewx.wenku8.reader.model.ReaderBackgroundScrimLevel
 import org.mewx.wenku8.reader.model.ReaderColumnMode
 import org.mewx.wenku8.reader.model.ReaderPageTurnMode
 import org.mewx.wenku8.reader.model.ReaderPaperPreset
@@ -878,9 +879,16 @@ class BackupArchiveRepository(
             put("readerCaptionFooterVerticalInsetDp", prefs.readerCaptionFooterVerticalInsetDp)
             put("readerCustomFontToken", portableCustomToken(prefs.readerCustomFontPath, CustomAssetSlot.READER_FONT))
             put("readerCustomBgToken", portableCustomToken(prefs.readerCustomBackgroundPath, CustomAssetSlot.READER_BACKGROUND))
+            put("readerCustomBackgroundEnabled", prefs.readerCustomBackgroundEnabled)
+            put("readerCustomBackgroundIsDark", prefs.readerCustomBackgroundIsDark)
+            put("readerCustomBackgroundScrimLevel", prefs.readerCustomBackgroundScrimLevel.name)
+            put("readerDayTextColorArgb", prefs.readerDayTextColorArgb)
+            put("readerNightTextColorArgb", prefs.readerNightTextColorArgb)
             put("readerPageTurnMode", prefs.readerPageTurnMode.name)
             put("readerColumnMode", prefs.readerColumnMode.name)
             put("readerPaperPreset", prefs.readerPaperPreset.name)
+            put("lastDayPaperPreset", prefs.lastDayPaperPreset.name)
+            put("lastNightPaperPreset", prefs.lastNightPaperPreset.name)
             put("readerKeepScreenOn", prefs.readerKeepScreenOn)
             put("readerEdgeBrightnessDragEnabled", prefs.readerEdgeBrightnessDragEnabled)
             put("volumeKeyPagingEnabled", prefs.volumeKeyPagingEnabled)
@@ -936,6 +944,26 @@ class BackupArchiveRepository(
         val paperPreset = runCatching {
             ReaderPaperPreset.valueOf(obj.optString("readerPaperPreset", fallbackPrefs.readerPaperPreset.name))
         }.getOrDefault(fallbackPrefs.readerPaperPreset)
+        val lastDayPaperPreset = runCatching {
+            ReaderPaperPreset.valueOf(obj.optString("lastDayPaperPreset", fallbackPrefs.lastDayPaperPreset.name))
+        }.getOrDefault(fallbackPrefs.lastDayPaperPreset).takeIf { !it.isDark } ?: ReaderPaperPreset.PARCHMENT
+        val lastNightPaperPreset = runCatching {
+            ReaderPaperPreset.valueOf(obj.optString("lastNightPaperPreset", fallbackPrefs.lastNightPaperPreset.name))
+        }.getOrDefault(fallbackPrefs.lastNightPaperPreset).takeIf { it.isDark } ?: ReaderPaperPreset.CARBON_NIGHT
+        val customBgScrimLevel = runCatching {
+            ReaderBackgroundScrimLevel.valueOf(
+                obj.optString("readerCustomBackgroundScrimLevel", fallbackPrefs.readerCustomBackgroundScrimLevel.name),
+            )
+        }.getOrDefault(fallbackPrefs.readerCustomBackgroundScrimLevel)
+        val resolvedCustomBgPath = resolveCustomToken(
+            obj.optString("readerCustomBgToken", ""),
+            CustomAssetSlot.READER_BACKGROUND,
+        )
+        val resolvedCustomBgEnabled = if (obj.has("readerCustomBackgroundEnabled")) {
+            obj.optBoolean("readerCustomBackgroundEnabled", false) && resolvedCustomBgPath.isNotBlank()
+        } else {
+            resolvedCustomBgPath.isNotBlank()
+        }
 
         return Wenku8UserPreferences(
             appLanguage = lang,
@@ -974,10 +1002,22 @@ class BackupArchiveRepository(
                 obj.optInt("readerCaptionVerticalInsetDp", fallbackPrefs.readerCaptionFooterVerticalInsetDp)
             },
             readerCustomFontPath = resolveCustomToken(obj.optString("readerCustomFontToken", ""), CustomAssetSlot.READER_FONT),
-            readerCustomBackgroundPath = resolveCustomToken(obj.optString("readerCustomBgToken", ""), CustomAssetSlot.READER_BACKGROUND),
+            readerCustomBackgroundPath = resolvedCustomBgPath,
+            readerCustomBackgroundEnabled = resolvedCustomBgEnabled,
+            readerCustomBackgroundIsDark = obj.optBoolean(
+                "readerCustomBackgroundIsDark",
+                fallbackPrefs.readerCustomBackgroundIsDark,
+            ),
+            readerCustomBackgroundScrimLevel = customBgScrimLevel,
+            readerDayTextColorArgb = org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig
+                .normalizeOpaqueArgbOrZero(obj.optLong("readerDayTextColorArgb", fallbackPrefs.readerDayTextColorArgb)),
+            readerNightTextColorArgb = org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig
+                .normalizeOpaqueArgbOrZero(obj.optLong("readerNightTextColorArgb", fallbackPrefs.readerNightTextColorArgb)),
             readerPageTurnMode = pageTurnMode,
             readerColumnMode = columnMode,
             readerPaperPreset = paperPreset,
+            lastDayPaperPreset = lastDayPaperPreset,
+            lastNightPaperPreset = lastNightPaperPreset,
             readerKeepScreenOn = obj.optBoolean("readerKeepScreenOn", fallbackPrefs.readerKeepScreenOn),
             readerEdgeBrightnessDragEnabled = obj.optBoolean("readerEdgeBrightnessDragEnabled", fallbackPrefs.readerEdgeBrightnessDragEnabled),
             volumeKeyPagingEnabled = obj.optBoolean("volumeKeyPagingEnabled", fallbackPrefs.volumeKeyPagingEnabled),

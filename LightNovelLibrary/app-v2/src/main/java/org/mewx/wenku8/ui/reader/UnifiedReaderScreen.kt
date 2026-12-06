@@ -88,6 +88,7 @@ import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -186,11 +187,13 @@ import org.mewx.wenku8.data.local.db.entity.ReadingProgressEntity
 import org.mewx.wenku8.data.local.db.entity.ReadingSessionEntity
 import org.mewx.wenku8.util.launchSafSafely
 import org.mewx.wenku8.widget.ContinueReadingWidgetUpdater
+import org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig
 import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
+import org.mewx.wenku8.data.local.preferences.computeToggledReaderDayNightPreferences
 import org.mewx.wenku8.data.local.preferences.resolveEffectiveTypographySliderRange
 import org.mewx.wenku8.data.local.preferences.resolveReaderTypographyBounds
-import org.mewx.wenku8.data.local.preferences.resolveSyncedThemeForPaperPreset
+import org.mewx.wenku8.reader.model.ReaderBackgroundScrimLevel
 import org.mewx.wenku8.data.remote.api.WenkuCatalogGateway
 import org.mewx.wenku8.data.repository.CustomAssetSlot
 import org.mewx.wenku8.data.repository.NovelTocSyncRepository
@@ -277,6 +280,28 @@ object ReaderTestTags {
     const val SLIDER_PAGE_EDGE = "reader_slider_page_edge"
     const val PAGE_MODE_ITEM_PREFIX = "reader_page_mode_item_"
     const val PAPER_PRESET_CHIP_PREFIX = "reader_paper_preset_"
+    const val PAPER_CUSTOM_BG_CHIP = "reader_paper_custom_bg_chip"
+    const val OPEN_APPEARANCE_STUDIO_BUTTON = "reader_open_appearance_studio_button"
+    const val APPEARANCE_FULLSCREEN_PREVIEW = "reader_appearance_fullscreen_preview"
+    const val APPEARANCE_STUDIO_CARD = "reader_appearance_studio_card"
+    const val APPEARANCE_TAB_ROW = "reader_appearance_tab_row"
+    const val APPEARANCE_TAB_PAPER = "reader_appearance_tab_paper"
+    const val APPEARANCE_TAB_INK = "reader_appearance_tab_ink"
+    const val APPEARANCE_TAB_PAPER_MODIFIED_DOT = "reader_appearance_tab_paper_modified_dot"
+    const val APPEARANCE_TAB_INK_MODIFIED_DOT = "reader_appearance_tab_ink_modified_dot"
+    const val APPEARANCE_PICK_BG_BUTTON = "reader_appearance_pick_bg_button"
+    const val APPEARANCE_CLEAR_BG_BUTTON = "reader_appearance_clear_bg_button"
+    const val APPEARANCE_BG_POLARITY_LIGHT = "reader_appearance_bg_polarity_light"
+    const val APPEARANCE_BG_POLARITY_DARK = "reader_appearance_bg_polarity_dark"
+    const val APPEARANCE_SCRIM_CHIP_PREFIX = "reader_appearance_scrim_"
+    const val APPEARANCE_INK_FOLLOW_PRESET = "reader_appearance_ink_follow_preset"
+    const val APPEARANCE_INK_CUSTOM_BUTTON = "reader_appearance_ink_custom_button"
+    const val APPEARANCE_INK_SWATCH_PREFIX = "reader_appearance_ink_swatch_"
+    const val APPEARANCE_LOW_CONTRAST_WARNING = "reader_appearance_low_contrast_warning"
+    const val APPEARANCE_CUSTOM_COLOR_HEX_INPUT = "reader_appearance_custom_color_hex_input"
+    const val APPEARANCE_CUSTOM_COLOR_CONFIRM_BUTTON = "reader_appearance_custom_color_confirm_button"
+    const val APPEARANCE_STUDIO_RESET_BUTTON = "reader_appearance_studio_reset_button"
+    const val APPEARANCE_STUDIO_DONE_BUTTON = "reader_appearance_studio_done_button"
     const val COLUMN_MODE_CHIP_PREFIX = "reader_column_mode_chip_"
     const val ORIENTATION_MODE_CHIP_PREFIX = "reader_orientation_mode_chip_"
     const val ORIENTATION_SYSTEM_MANAGED_NOTE = "reader_orientation_system_managed_note"
@@ -886,6 +911,9 @@ fun UnifiedReaderScreen(
     onReaderColumnModeChanged: (ReaderColumnMode) -> Unit = {},
     onScreenOrientationModeSelected: (AppScreenOrientationMode) -> Unit = {},
     onReaderPaperPresetChanged: (ReaderPaperPreset) -> Unit = {},
+    onReaderAppearanceChanged: ((ReaderAppearanceConfig) -> Unit)? = null,
+    onToggleReaderDayNight: (() -> Unit)? = null,
+    @Suppress("UNUSED_PARAMETER")
     onThemeModeSelected: (Wenku8ThemeMode) -> Unit = {},
     onReaderKeepScreenOnChanged: (Boolean) -> Unit = {},
     onReaderEdgeBrightnessDragChanged: (Boolean) -> Unit = {},
@@ -952,11 +980,18 @@ fun UnifiedReaderScreen(
     var liveCaptionLayoutConfig by remember(preferences.readerCaptionLayoutConfig) {
         mutableStateOf(preferences.readerCaptionLayoutConfig)
     }
+    var liveAppearanceConfig by remember(preferences.readerAppearanceConfig) {
+        mutableStateOf(preferences.readerAppearanceConfig)
+    }
 
     // HUD & overlay panel states.
     var isHudVisible by rememberSaveable { mutableStateOf(false) }
     var isTypographyPanelOpen by rememberSaveable { mutableStateOf(false) }
     var isCaptionCalibrationOpen by rememberSaveable { mutableStateOf(false) }
+    var isAppearanceStudioOpen by rememberSaveable { mutableStateOf(false) }
+    var activeAppearanceStudioTab by rememberSaveable {
+        mutableStateOf(ReaderAppearanceStudioTab.PAPER_AND_BACKGROUND)
+    }
     var activeCaptionCalibrationTarget by rememberSaveable {
         mutableStateOf(ReaderCaptionCalibrationTarget.FOOTER)
     }
@@ -1019,15 +1054,58 @@ fun UnifiedReaderScreen(
         mutableStateOf<ActiveFocalHighlightState?>(null)
     }
 
-    val applyPaperPresetAndSyncGlobalTheme: (ReaderPaperPreset) -> Unit = { nextPreset ->
-        val syncedTheme = resolveSyncedThemeForPaperPreset(
-            preset = nextPreset,
-            currentThemeMode = preferences.themeMode,
-            lastDayThemeMode = preferences.lastDayThemeMode,
+    val applyReaderAppearanceConfig: (ReaderAppearanceConfig) -> Unit = { updated ->
+        val sanitized = updated.sanitized()
+        val previous = liveAppearanceConfig
+        liveAppearanceConfig = sanitized
+        if (onReaderAppearanceChanged != null) {
+            onReaderAppearanceChanged(sanitized)
+        } else {
+            if (sanitized.customBackgroundPath != previous.customBackgroundPath) {
+                onReaderCustomBackgroundPathChanged(sanitized.customBackgroundPath)
+            }
+            if (!sanitized.isUsingCustomBackground &&
+                (sanitized.paperPreset != previous.paperPreset || previous.isUsingCustomBackground)
+            ) {
+                onReaderPaperPresetChanged(sanitized.paperPreset)
+            }
+        }
+    }
+
+    val selectBuiltInPaperPreset: (ReaderPaperPreset) -> Unit = { nextPreset ->
+        val updated = liveAppearanceConfig.copy(
+            paperPreset = nextPreset,
+            customBackgroundEnabled = false,
         )
-        onReaderPaperPresetChanged(nextPreset)
-        if (syncedTheme != preferences.themeMode) {
-            onThemeModeSelected(syncedTheme)
+        liveAppearanceConfig = updated
+        if (onReaderAppearanceChanged != null) {
+            onReaderAppearanceChanged(updated)
+        } else {
+            onReaderPaperPresetChanged(nextPreset)
+        }
+    }
+
+    val performReaderDayNightToggle: () -> Unit = {
+        if (onToggleReaderDayNight != null) {
+            onToggleReaderDayNight()
+        } else {
+            val basePrefs = preferences.copy(
+                readerPaperPreset = liveAppearanceConfig.paperPreset,
+                readerCustomBackgroundPath = liveAppearanceConfig.customBackgroundPath,
+                readerCustomBackgroundEnabled = liveAppearanceConfig.customBackgroundEnabled,
+                readerCustomBackgroundIsDark = liveAppearanceConfig.customBackgroundIsDark,
+                readerCustomBackgroundScrimLevel = liveAppearanceConfig.customBackgroundScrimLevel,
+                readerDayTextColorArgb = liveAppearanceConfig.dayTextColorArgb,
+                readerNightTextColorArgb = liveAppearanceConfig.nightTextColorArgb,
+            )
+            val toggled = computeToggledReaderDayNightPreferences(basePrefs)
+            val toggledAppearance = toggled.readerAppearanceConfig
+            liveAppearanceConfig = toggledAppearance
+            if (onReaderAppearanceChanged != null) {
+                onReaderAppearanceChanged(toggledAppearance)
+            } else {
+                onReaderPaperPresetChanged(toggledAppearance.paperPreset)
+            }
         }
     }
 
@@ -1058,30 +1136,28 @@ fun UnifiedReaderScreen(
     }
 
     val systemDarkTheme = isSystemInDarkTheme()
-    val effectivePaperPreset = when {
-        preferences.themeMode != Wenku8ThemeMode.SYSTEM -> preferences.readerPaperPreset
-        systemDarkTheme && !preferences.readerPaperPreset.isDark -> ReaderPaperPreset.CARBON_NIGHT
-        !systemDarkTheme && preferences.readerPaperPreset.isDark -> {
-            preferences.lastDayPaperPreset.takeIf { !it.isDark } ?: ReaderPaperPreset.PARCHMENT
-        }
-        else -> preferences.readerPaperPreset
-    }
-
     val palette = remember(
-        effectivePaperPreset,
+        liveAppearanceConfig,
         isEinkMode,
-        preferences.readerCustomBackgroundPath,
         preferences.readerCustomFontPath,
     ) {
         resolveReaderVisualPalette(
-            paperPreset = effectivePaperPreset,
+            appearance = liveAppearanceConfig,
             isEinkMode = isEinkMode,
-            customBackgroundPath = preferences.readerCustomBackgroundPath,
             customFontPath = preferences.readerCustomFontPath,
         )
     }
     val parchmentAssets = rememberReaderParchmentAssets(
         enabled = palette.useSimulatedParchmentTexture,
+    )
+    val isGlobalThemeDark = !isEinkMode && preferences.themeMode.isDarkEffective(systemDarkTheme)
+    val readerChromeColorScheme = resolveReaderChromeColorScheme(
+        globalColorScheme = MaterialTheme.colorScheme,
+        isGlobalThemeDark = isGlobalThemeDark,
+        isEinkMode = isEinkMode,
+        isCanvasDark = palette.isDarkPalette,
+        usePureAmoledChrome = !liveAppearanceConfig.isUsingCustomBackground &&
+            liveAppearanceConfig.paperPreset == ReaderPaperPreset.PURE_AMOLED,
     )
 
     val windowBuffer = remember(launchRequest.aid) {
@@ -1302,6 +1378,10 @@ fun UnifiedReaderScreen(
         }
     }
 
+    val bgImportedDarkMessage = stringResource(R.string.reader_appearance_bg_imported_dark)
+    val bgImportedLightMessage = stringResource(R.string.reader_appearance_bg_imported_light)
+    val bgImportFailedMessage = stringResource(R.string.reader_appearance_bg_import_failed)
+
     val customBackgroundPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -1312,10 +1392,21 @@ fun UnifiedReaderScreen(
                     sourceUri = uri,
                     slot = CustomAssetSlot.READER_BACKGROUND,
                 ).onSuccess { file ->
-                    onReaderCustomBackgroundPathChanged(file.absolutePath)
-                    snackbarHostState.showSnackbar("已更新日间阅读背景图")
+                    val detectedDark = withContext(ioDispatcher) {
+                        analyzeCustomBackgroundIsDark(file)
+                    }
+                    applyReaderAppearanceConfig(
+                        liveAppearanceConfig.copy(
+                            customBackgroundPath = file.absolutePath,
+                            customBackgroundEnabled = true,
+                            customBackgroundIsDark = detectedDark,
+                        ),
+                    )
+                    snackbarHostState.showSnackbar(
+                        if (detectedDark) bgImportedDarkMessage else bgImportedLightMessage,
+                    )
                 }.onFailure {
-                    snackbarHostState.showSnackbar("背景图片导入失败")
+                    snackbarHostState.showSnackbar(bgImportFailedMessage)
                 }
             }
         }
@@ -1404,6 +1495,9 @@ fun UnifiedReaderScreen(
 
     BackHandler(enabled = activeArtbookState == null) {
         when {
+            isAppearanceStudioOpen -> {
+                isAppearanceStudioOpen = false
+            }
             isCaptionCalibrationOpen -> {
                 isCaptionCalibrationOpen = false
             }
@@ -1426,7 +1520,8 @@ fun UnifiedReaderScreen(
     // Bypass volume-key page turning while any modal/artbook is open OR while TTS is actively
     // speaking so hardware volume keys naturally adjust speech audio volume!
     val latestIsModalOrStudioOpen by rememberUpdatedState(
-        isAnyModalOpen || isTypographyPanelOpen || isCaptionCalibrationOpen || ttsUiState.isSpeaking,
+        isAnyModalOpen || isTypographyPanelOpen || isCaptionCalibrationOpen ||
+            isAppearanceStudioOpen || ttsUiState.isSpeaking,
     )
     val latestSnapshotForKey by rememberUpdatedState(snapshot)
     val latestPageTurnMode by rememberUpdatedState(preferences.readerPageTurnMode)
@@ -1500,9 +1595,9 @@ fun UnifiedReaderScreen(
 
     val view = LocalView.current
     val surfaceBgLuminance = (
-        0.299f * MaterialTheme.colorScheme.surfaceContainer.red +
-            0.587f * MaterialTheme.colorScheme.surfaceContainer.green +
-            0.114f * MaterialTheme.colorScheme.surfaceContainer.blue
+        0.299f * readerChromeColorScheme.surfaceContainer.red +
+            0.587f * readerChromeColorScheme.surfaceContainer.green +
+            0.114f * readerChromeColorScheme.surfaceContainer.blue
         )
     val shouldUseLightBarAppearance = when {
         activeArtbookState != null -> false
@@ -1595,6 +1690,12 @@ fun UnifiedReaderScreen(
         }
     }
 
+    MaterialExpressiveTheme(
+        colorScheme = readerChromeColorScheme,
+        motionScheme = MaterialTheme.motionScheme,
+        shapes = MaterialTheme.shapes,
+        typography = MaterialTheme.typography,
+    ) {
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -2607,7 +2708,9 @@ fun UnifiedReaderScreen(
             novelTitle = launchRequest.novelTitle,
             onTapZoneAction = { action ->
                 sessionTracker.onUserActivity(latestMonotonicClock())
-                if (isCaptionCalibrationOpen) {
+                if (isAppearanceStudioOpen) {
+                    isAppearanceStudioOpen = false
+                } else if (isCaptionCalibrationOpen) {
                     isCaptionCalibrationOpen = false
                 } else if (isTypographyPanelOpen) {
                     interruptedStepRef[0] = null
@@ -3204,7 +3307,7 @@ fun UnifiedReaderScreen(
                 modifier = Modifier.padding(bottom = 8.dp),
             )
 
-            if (ttsUiState.isSessionOpen && activeDraggingSlider == null && !isTypographyPanelOpen && !isCaptionCalibrationOpen) {
+            if (ttsUiState.isSessionOpen && activeDraggingSlider == null && !isTypographyPanelOpen && !isCaptionCalibrationOpen && !isAppearanceStudioOpen) {
                 ReaderTtsFloatingBar(
                     state = ttsUiState,
                     onTogglePlayPause = { ttsController.togglePlayPause(latestAppLang) },
@@ -3357,7 +3460,7 @@ fun UnifiedReaderScreen(
                     paragraphDistanceDp = liveParagraphDistanceDp,
                     pageEdgeDistanceDp = livePageEdgeDistanceDp,
                     activeDraggingSlider = activeDraggingSlider,
-                    selectedPaperPreset = effectivePaperPreset,
+                    appearanceConfig = liveAppearanceConfig,
                     selectedColumnMode = preferences.readerColumnMode,
                     selectedScreenOrientationMode = preferences.screenOrientationMode,
                     panelMaxHeightDp = panelMaxHeightDp,
@@ -3365,7 +3468,6 @@ fun UnifiedReaderScreen(
                     isContinuousScrollMode = isContinuousScrollMode,
                     isBuiltinSerifFont = preferences.isBuiltinSerifFont,
                     hasCustomFont = preferences.hasCustomFontFile,
-                    hasCustomDayBackground = preferences.readerCustomBackgroundPath.isNotBlank(),
                     volumeKeyPagingEnabled = preferences.volumeKeyPagingEnabled,
                     keepScreenOnEnabled = preferences.readerKeepScreenOn,
                     edgeBrightnessDragEnabled = preferences.readerEdgeBrightnessDragEnabled,
@@ -3398,7 +3500,12 @@ fun UnifiedReaderScreen(
                             livePageEdgeDistanceDp,
                         )
                     },
-                    onSelectPaperPreset = applyPaperPresetAndSyncGlobalTheme,
+                    onSelectPaperPreset = selectBuiltInPaperPreset,
+                    onSelectCustomBackground = {
+                        applyReaderAppearanceConfig(
+                            liveAppearanceConfig.copy(customBackgroundEnabled = true),
+                        )
+                    },
                     onSelectColumnMode = onReaderColumnModeChanged,
                     onSelectScreenOrientationMode = onScreenOrientationModeSelected,
                     onSelectBuiltinSerifFont = {
@@ -3412,12 +3519,14 @@ fun UnifiedReaderScreen(
                         }
                     },
                     onResetCustomFont = { onReaderCustomFontPathChanged("") },
-                    onPickCustomBackground = {
-                        customBackgroundPicker.launchSafSafely(arrayOf("image/*")) {
-                            coroutineScope.launch { snackbarHostState.showSnackbar(noFilePickerMessage) }
-                        }
+                    onOpenAppearanceStudio = {
+                        activeDraggingSlider = null
+                        dragLockedAnchor = null
+                        isTypographyPanelOpen = false
+                        isHudVisible = false
+                        activeAppearanceStudioTab = ReaderAppearanceStudioTab.PAPER_AND_BACKGROUND
+                        isAppearanceStudioOpen = true
                     },
-                    onResetCustomBackground = { onReaderCustomBackgroundPathChanged("") },
                     onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
                     onKeepScreenOnChanged = onReaderKeepScreenOnChanged,
                     onEdgeBrightnessDragChanged = onReaderEdgeBrightnessDragChanged,
@@ -3428,6 +3537,32 @@ fun UnifiedReaderScreen(
                         isHudVisible = false
                         activeCaptionCalibrationTarget = ReaderCaptionCalibrationTarget.FOOTER
                         isCaptionCalibrationOpen = true
+                    },
+                )
+            } else if (isAppearanceStudioOpen) {
+                val studioMaxHeightDp = (paneMaxHeightDp * 0.58f)
+                    .coerceIn(220.dp, 460.dp)
+                ReaderAppearanceStudioCard(
+                    config = liveAppearanceConfig,
+                    activeTab = activeAppearanceStudioTab,
+                    onSelectTab = { activeAppearanceStudioTab = it },
+                    maxHeightDp = studioMaxHeightDp,
+                    canImportCustomAssets = storageAndCacheRepository != null,
+                    onConfigChanged = applyReaderAppearanceConfig,
+                    onPickCustomBackground = {
+                        customBackgroundPicker.launchSafSafely(arrayOf("image/*")) {
+                            coroutineScope.launch { snackbarHostState.showSnackbar(noFilePickerMessage) }
+                        }
+                    },
+                    onResetDefaults = {
+                        applyReaderAppearanceConfig(
+                            liveAppearanceConfig
+                                .withActiveTextColorOverride(0L)
+                                .copy(customBackgroundScrimLevel = ReaderBackgroundScrimLevel.SOFT),
+                        )
+                    },
+                    onDone = {
+                        isAppearanceStudioOpen = false
                     },
                 )
             } else if (isHudVisible) {
@@ -3708,16 +3843,8 @@ fun UnifiedReaderScreen(
                         }
                     }
                 }
-                val isCurrentlyNight = effectivePaperPreset.isDark
-                val onToggleDayNight = {
-                    val nextPreset = if (isCurrentlyNight) {
-                        preferences.lastDayPaperPreset.takeIf { !it.isDark }
-                            ?: ReaderPaperPreset.PARCHMENT
-                    } else {
-                        ReaderPaperPreset.CARBON_NIGHT
-                    }
-                    applyPaperPresetAndSyncGlobalTheme(nextPreset)
-                }
+                val isCurrentlyNight = liveAppearanceConfig.isDarkCanvas
+                val onToggleDayNight = performReaderDayNightToggle
                 val ttsLabel = if (ttsUiState.isSpeaking) "朗读中" else "朗读"
                 val dayNightIcon = if (isCurrentlyNight) Icons.Outlined.LightMode else Icons.Outlined.DarkMode
                 val dayNightLabel = if (isCurrentlyNight) "日间" else "夜间"
@@ -4461,6 +4588,7 @@ fun UnifiedReaderScreen(
             )
         }
     }
+    }
 }
 
 /**
@@ -4533,7 +4661,7 @@ private fun ReaderTypographyReflowOverlay(
     paragraphDistanceDp: Int,
     pageEdgeDistanceDp: Int,
     activeDraggingSlider: ReaderTypographySliderField?,
-    selectedPaperPreset: ReaderPaperPreset,
+    appearanceConfig: ReaderAppearanceConfig,
     selectedColumnMode: ReaderColumnMode,
     selectedScreenOrientationMode: AppScreenOrientationMode,
     panelMaxHeightDp: Dp,
@@ -4541,7 +4669,6 @@ private fun ReaderTypographyReflowOverlay(
     isContinuousScrollMode: Boolean,
     isBuiltinSerifFont: Boolean,
     hasCustomFont: Boolean,
-    hasCustomDayBackground: Boolean,
     volumeKeyPagingEnabled: Boolean,
     keepScreenOnEnabled: Boolean,
     edgeBrightnessDragEnabled: Boolean,
@@ -4550,13 +4677,13 @@ private fun ReaderTypographyReflowOverlay(
     onSliderDragValueChanged: (ReaderTypographySliderField, Int) -> Unit,
     onSliderDragFinished: () -> Unit,
     onSelectPaperPreset: (ReaderPaperPreset) -> Unit,
+    onSelectCustomBackground: () -> Unit,
     onSelectColumnMode: (ReaderColumnMode) -> Unit,
     onSelectScreenOrientationMode: (AppScreenOrientationMode) -> Unit,
     onSelectBuiltinSerifFont: () -> Unit,
     onPickCustomFont: () -> Unit,
     onResetCustomFont: () -> Unit,
-    onPickCustomBackground: () -> Unit,
-    onResetCustomBackground: () -> Unit,
+    onOpenAppearanceStudio: () -> Unit,
     onVolumeKeyPagingChanged: (Boolean) -> Unit,
     onKeepScreenOnChanged: (Boolean) -> Unit,
     onEdgeBrightnessDragChanged: (Boolean) -> Unit,
@@ -4655,33 +4782,25 @@ private fun ReaderTypographyReflowOverlay(
         ) {
             if (!isCapsuleMode) {
                 Text(
-                    text = "排版与纸张工作室",
+                    text = stringResource(R.string.reader_typography_studio_title),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                 )
 
-                // Paper preset swatches
-                val paperScrollState = rememberScrollState()
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScrollFadeEdge(
-                            scrollState = paperScrollState,
-                            fadeColor = containerColor,
-                            isEink = isEinkMode,
-                            einkIndicatorColor = MaterialTheme.colorScheme.outlineVariant,
-                        )
-                        .horizontalScroll(paperScrollState),
-                ) {
-                    ReaderPaperPreset.entries.forEach { preset ->
-                        FilterChip(
-                            selected = selectedPaperPreset == preset,
-                            onClick = { onSelectPaperPreset(preset) },
-                            label = { Text(preset.displayTitle, maxLines = 1, softWrap = false) },
-                            modifier = Modifier.testTag("${ReaderTestTags.PAPER_PRESET_CHIP_PREFIX}${preset.name}"),
-                        )
-                    }
+                // Paper preset swatches (+ optional saved custom-image chip, decoupled from global theme)
+                ReaderPaperPresetChipRow(
+                    config = appearanceConfig,
+                    fadeColor = containerColor,
+                    onSelectPaperPreset = onSelectPaperPreset,
+                    onSelectCustomBackground = onSelectCustomBackground,
+                )
+
+                if (isEinkMode) {
+                    Text(
+                        text = stringResource(R.string.reader_appearance_eink_override_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
 
                 // 3-way column layout selector (Auto Dual / Single / Dual)
@@ -4816,30 +4935,43 @@ private fun ReaderTypographyReflowOverlay(
                     )
                 }
 
+                // Quiet progressive-disclosure entry for custom background image & text color (#254, #122)
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenAppearanceStudio)
+                        .padding(vertical = 4.dp),
                 ) {
-                    OutlinedButton(
-                        enabled = canImportCustomAssets,
-                        onClick = onPickCustomBackground,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(
-                            text = if (hasCustomDayBackground) "更换日间背景图" else "自定义日间背景",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            text = stringResource(R.string.reader_appearance_entry_title),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = resolveReaderAppearanceSummaryText(
+                                config = appearanceConfig,
+                                isEinkMode = isEinkMode,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    if (hasCustomDayBackground) {
-                        TextButton(
-                            onClick = onResetCustomBackground,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        ) {
-                            Text("清除背景", maxLines = 1, softWrap = false)
-                        }
+                    OutlinedButton(
+                        onClick = onOpenAppearanceStudio,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag(ReaderTestTags.OPEN_APPEARANCE_STUDIO_BUTTON),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.reader_appearance_entry_action),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
 

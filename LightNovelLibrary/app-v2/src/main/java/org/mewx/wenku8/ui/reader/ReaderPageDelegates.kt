@@ -142,6 +142,7 @@ import coil3.BitmapImage
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.mewx.wenku8.R
+import org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig
 import org.mewx.wenku8.data.media.WenkuImageRequests
 import org.mewx.wenku8.reader.engine.ChapterBlock
 import org.mewx.wenku8.reader.engine.ChapterLoadErrorKind
@@ -152,6 +153,7 @@ import org.mewx.wenku8.reader.engine.ReaderWindowSnapshot
 import org.mewx.wenku8.reader.engine.ReadingAnchor
 import org.mewx.wenku8.reader.engine.StaticLayoutPaginator
 import org.mewx.wenku8.reader.engine.VirtualPageResolution
+import org.mewx.wenku8.reader.model.ReaderBackgroundScrimLevel
 import org.mewx.wenku8.reader.model.ReaderPageTurnMode
 import org.mewx.wenku8.reader.model.ReaderPaperPreset
 import org.mewx.wenku8.ui.theme.LocalEinkMode
@@ -710,7 +712,7 @@ enum class ReaderTapZoneAction {
 }
 
 /**
- * Resolved ink & paper colors + optional custom font / day background file for the reader canvas.
+ * Resolved ink & paper colors + optional custom font / custom background file for the reader canvas.
  */
 data class ReaderVisualPalette(
     val backgroundColor: Color,
@@ -721,7 +723,13 @@ data class ReaderVisualPalette(
     val customDayBackgroundFile: File?,
     val customTypeface: Typeface?,
     val useSimulatedParchmentTexture: Boolean = false,
+    val customBackgroundScrimColor: Color = backgroundColor,
+    val customBackgroundScrimAlpha: Float = ReaderBackgroundScrimLevel.SOFT.scrimAlpha,
+    val customBackgroundCacheKey: String = "",
 ) {
+    /** Alias clarifying that custom background images work on both light and dark canvases (`#122`). */
+    val customBackgroundFile: File?
+        get() = customDayBackgroundFile
     val ttsParagraphBgColor: Color
         get() = when {
             isEinkMonochrome -> Color(0xFFEAEAEA)
@@ -944,15 +952,46 @@ fun isWithinPredictiveBackSafeBrightnessStrip(
 }
 
 /**
- * Builds the active [ReaderVisualPalette], ensuring custom day backgrounds never blind night or
- * E-Ink readers, and activating the reused app-v1 simulated parchment paper texture for
- * [ReaderPaperPreset.PARCHMENT] whenever E-Ink mode and custom wallpapers are off.
+ * Builds the active [ReaderVisualPalette] from a [ReaderAppearanceConfig], supporting both light
+ * and dark custom background images, 3-level readability scrims, per-polarity custom ink colors
+ * (`#122`), E-Ink monochrome override, and the reused app-v1 simulated parchment paper texture.
+ */
+fun resolveReaderVisualPalette(
+    appearance: ReaderAppearanceConfig,
+    isEinkMode: Boolean,
+    customFontPath: String,
+): ReaderVisualPalette = resolveReaderVisualPalette(
+    paperPreset = appearance.paperPreset,
+    isEinkMode = isEinkMode,
+    customBackgroundPath = appearance.customBackgroundPath,
+    customFontPath = customFontPath,
+    customBackgroundEnabled = appearance.customBackgroundEnabled,
+    customBackgroundIsDark = appearance.customBackgroundIsDark,
+    customBackgroundScrimLevel = appearance.customBackgroundScrimLevel,
+    dayTextColorArgb = appearance.dayTextColorArgb,
+    nightTextColorArgb = appearance.nightTextColorArgb,
+)
+
+/**
+ * Builds the active [ReaderVisualPalette], supporting:
+ * - E-Ink high-contrast monochrome override when [isEinkMode] is active.
+ * - Custom background images on BOTH light and dark canvases when [customBackgroundEnabled] is
+ *   `true` (`#122`), using [customBackgroundIsDark] and [customBackgroundScrimLevel].
+ * - Per-polarity custom primary text color overrides ([dayTextColorArgb] / [nightTextColorArgb])
+ *   with automatic legible secondary ink derivation.
+ * - Reused app-v1 simulated parchment paper texture for [ReaderPaperPreset.PARCHMENT] when E-Ink
+ *   mode and custom wallpapers are inactive.
  */
 fun resolveReaderVisualPalette(
     paperPreset: ReaderPaperPreset,
     isEinkMode: Boolean,
     customBackgroundPath: String,
     customFontPath: String,
+    customBackgroundEnabled: Boolean = customBackgroundPath.isNotBlank() && !paperPreset.isDark,
+    customBackgroundIsDark: Boolean = false,
+    customBackgroundScrimLevel: ReaderBackgroundScrimLevel = ReaderBackgroundScrimLevel.SOFT,
+    dayTextColorArgb: Long = 0L,
+    nightTextColorArgb: Long = 0L,
 ): ReaderVisualPalette {
     val typeface = when {
         customFontPath == org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences.BUILTIN_SERIF_FONT_TOKEN -> Typeface.SERIF
@@ -977,24 +1016,82 @@ fun resolveReaderVisualPalette(
             customDayBackgroundFile = null,
             customTypeface = typeface,
             useSimulatedParchmentTexture = false,
+            customBackgroundScrimColor = Color(0xFFFFFFFF),
+            customBackgroundScrimAlpha = 0f,
+            customBackgroundCacheKey = "",
         )
     }
 
-    val customBgFile = if (!paperPreset.isDark && customBackgroundPath.isNotBlank()) {
+    val customBgFile = if (customBackgroundEnabled && customBackgroundPath.isNotBlank()) {
         File(customBackgroundPath).takeIf { it.isFile && it.length() > 0L }
     } else {
         null
     }
 
+    val normalizedDayInk = ReaderAppearanceConfig.normalizeOpaqueArgbOrZero(dayTextColorArgb)
+    val normalizedNightInk = ReaderAppearanceConfig.normalizeOpaqueArgbOrZero(nightTextColorArgb)
+
+    if (customBgFile != null) {
+        val baseColor = if (customBackgroundIsDark) {
+            CUSTOM_DARK_BACKGROUND_BASE_COLOR
+        } else {
+            CUSTOM_LIGHT_BACKGROUND_BASE_COLOR
+        }
+        val activeInkOverride = if (customBackgroundIsDark) normalizedNightInk else normalizedDayInk
+        val primaryInk = if (activeInkOverride != 0L) {
+            Color(activeInkOverride)
+        } else if (customBackgroundIsDark) {
+            CUSTOM_DARK_DEFAULT_PRIMARY_INK
+        } else {
+            CUSTOM_LIGHT_DEFAULT_PRIMARY_INK
+        }
+        val secondaryInk = if (activeInkOverride != 0L) {
+            deriveSecondaryInkColor(primaryInk)
+        } else if (customBackgroundIsDark) {
+            CUSTOM_DARK_DEFAULT_SECONDARY_INK
+        } else {
+            CUSTOM_LIGHT_DEFAULT_SECONDARY_INK
+        }
+        val cacheKey = "${customBgFile.absolutePath}@${customBgFile.lastModified()}_${customBgFile.length()}"
+        return ReaderVisualPalette(
+            backgroundColor = baseColor,
+            primaryInkColor = primaryInk,
+            secondaryInkColor = secondaryInk,
+            isDarkPalette = customBackgroundIsDark,
+            isEinkMonochrome = false,
+            customDayBackgroundFile = customBgFile,
+            customTypeface = typeface,
+            useSimulatedParchmentTexture = false,
+            customBackgroundScrimColor = baseColor,
+            customBackgroundScrimAlpha = customBackgroundScrimLevel.scrimAlpha,
+            customBackgroundCacheKey = cacheKey,
+        )
+    }
+
+    val activeInkOverride = if (paperPreset.isDark) normalizedNightInk else normalizedDayInk
+    val primaryInk = if (activeInkOverride != 0L) {
+        Color(activeInkOverride)
+    } else {
+        Color(paperPreset.primaryTextArgb)
+    }
+    val secondaryInk = if (activeInkOverride != 0L) {
+        deriveSecondaryInkColor(primaryInk)
+    } else {
+        Color(paperPreset.secondaryTextArgb)
+    }
+
     return ReaderVisualPalette(
         backgroundColor = Color(paperPreset.backgroundArgb),
-        primaryInkColor = Color(paperPreset.primaryTextArgb),
-        secondaryInkColor = Color(paperPreset.secondaryTextArgb),
+        primaryInkColor = primaryInk,
+        secondaryInkColor = secondaryInk,
         isDarkPalette = paperPreset.isDark,
         isEinkMonochrome = false,
-        customDayBackgroundFile = customBgFile,
+        customDayBackgroundFile = null,
         customTypeface = typeface,
-        useSimulatedParchmentTexture = paperPreset == ReaderPaperPreset.PARCHMENT && customBgFile == null,
+        useSimulatedParchmentTexture = paperPreset == ReaderPaperPreset.PARCHMENT,
+        customBackgroundScrimColor = Color(paperPreset.backgroundArgb),
+        customBackgroundScrimAlpha = 0f,
+        customBackgroundCacheKey = "",
     )
 }
 
@@ -1214,20 +1311,30 @@ fun ReaderViewportHost(
                 }
             },
     ) {
-        // Optional custom day-mode wallpaper rendered behind transparent page canvases.
-        if (palette.customDayBackgroundFile != null) {
+        // Optional custom background wallpaper (light or dark) rendered behind transparent page canvases.
+        val customBgFile = palette.customBackgroundFile
+        if (customBgFile != null) {
+            val bgRequest = rememberCustomBackgroundImageRequest(
+                file = customBgFile,
+                cacheKey = palette.customBackgroundCacheKey,
+            )
             AsyncImage(
-                model = palette.customDayBackgroundFile,
+                model = bgRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
-            // Subtle warm veil guarantees WCAG-compliant ink legibility on bright custom photos.
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(palette.backgroundColor.copy(alpha = 0.72f)),
-            )
+            if (palette.customBackgroundScrimAlpha > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            palette.customBackgroundScrimColor.copy(
+                                alpha = palette.customBackgroundScrimAlpha,
+                            ),
+                        ),
+                )
+            }
         }
 
         when (effectiveMode) {

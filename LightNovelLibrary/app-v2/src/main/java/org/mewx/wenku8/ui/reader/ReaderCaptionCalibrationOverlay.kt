@@ -31,10 +31,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.VerticalAlignBottom
 import androidx.compose.material.icons.rounded.VerticalAlignTop
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Surface
@@ -53,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -67,6 +70,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -80,7 +84,6 @@ import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.reader.model.ReaderPaperPreset
 import org.mewx.wenku8.ui.theme.LocalEinkMode
-import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
 import kotlin.math.roundToInt
 
@@ -438,6 +441,7 @@ private fun ReaderCaptionTargetTab(
  * calibrate running header/footer insets directly against their device's real physical rounded
  * corners and display cutouts without first opening a novel chapter (`Issue #257`).
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun ReaderCaptionFullscreenCalibrationOverlay(
     preferences: Wenku8UserPreferences,
@@ -468,28 +472,27 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
     val latestCommitAndDismiss by rememberUpdatedState(commitAndDismiss)
     BackHandler(onBack = commitAndDismiss)
 
-    val systemDarkTheme = isSystemInDarkTheme()
-    val effectivePaperPreset = when {
-        preferences.themeMode != Wenku8ThemeMode.SYSTEM -> preferences.readerPaperPreset
-        systemDarkTheme && !preferences.readerPaperPreset.isDark -> ReaderPaperPreset.CARBON_NIGHT
-        !systemDarkTheme && preferences.readerPaperPreset.isDark -> {
-            preferences.lastDayPaperPreset.takeIf { !it.isDark } ?: ReaderPaperPreset.PARCHMENT
-        }
-        else -> preferences.readerPaperPreset
-    }
+    val appearanceConfig = preferences.readerAppearanceConfig
     val palette = remember(
-        effectivePaperPreset,
+        appearanceConfig,
         isEinkMode,
-        preferences.readerCustomBackgroundPath,
         preferences.readerCustomFontPath,
     ) {
         resolveReaderVisualPalette(
-            paperPreset = effectivePaperPreset,
+            appearance = appearanceConfig,
             isEinkMode = isEinkMode,
-            customBackgroundPath = preferences.readerCustomBackgroundPath,
             customFontPath = preferences.readerCustomFontPath,
         )
     }
+    val isGlobalThemeDark = !isEinkMode && preferences.themeMode.isDarkEffective(isSystemInDarkTheme())
+    val readerChromeColorScheme = resolveReaderChromeColorScheme(
+        globalColorScheme = MaterialTheme.colorScheme,
+        isGlobalThemeDark = isGlobalThemeDark,
+        isEinkMode = isEinkMode,
+        isCanvasDark = palette.isDarkPalette,
+        usePureAmoledChrome = !appearanceConfig.isUsingCustomBackground &&
+            appearanceConfig.paperPreset == ReaderPaperPreset.PURE_AMOLED,
+    )
     val parchmentAssets = rememberReaderParchmentAssets(
         enabled = palette.useSimulatedParchmentTexture,
     )
@@ -570,16 +573,22 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
     val clockLabel = rememberSystemClockText()
 
     val previewHeaderTitle = stringResource(R.string.reader_caption_preview_header)
-    val previewSampleText = stringResource(R.string.profile_reader_preview_sample)
+    val previewSampleText = stringResource(R.string.reader_fullscreen_preview_sample)
     val previewParagraphs = remember(previewSampleText) {
         previewSampleText.lines().filter { it.isNotBlank() }
     }
 
+    MaterialExpressiveTheme(
+        colorScheme = readerChromeColorScheme,
+        motionScheme = MaterialTheme.motionScheme,
+        shapes = MaterialTheme.shapes,
+        typography = MaterialTheme.typography,
+    ) {
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .drawBehind {
-                if (palette.customDayBackgroundFile != null) {
+                if (palette.customBackgroundFile != null) {
                     drawRect(color = palette.backgroundColor)
                 } else {
                     drawReaderPaperBackground(
@@ -593,18 +602,29 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
             }
             .testTag(ReaderTestTags.CAPTION_FULLSCREEN_PREVIEW),
     ) {
-        if (palette.customDayBackgroundFile != null) {
+        val customBgFile = palette.customBackgroundFile
+        if (customBgFile != null) {
+            val bgRequest = rememberCustomBackgroundImageRequest(
+                file = customBgFile,
+                cacheKey = palette.customBackgroundCacheKey,
+            )
             AsyncImage(
-                model = palette.customDayBackgroundFile,
+                model = bgRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(palette.backgroundColor.copy(alpha = 0.72f)),
-            )
+            if (palette.customBackgroundScrimAlpha > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            palette.customBackgroundScrimColor.copy(
+                                alpha = palette.customBackgroundScrimAlpha,
+                            ),
+                        ),
+                )
+            }
         }
 
         val viewportWidthPx = (constraints.maxWidth - safeLeftPx - safeRightPx).coerceAtLeast(0)
@@ -682,13 +702,16 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
                 verticalArrangement = Arrangement.spacedBy(preferences.readerParagraphDistanceDp.coerceAtLeast(0).dp),
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(prosePadding),
+                    .padding(prosePadding)
+                    .clipToBounds(),
             ) {
                 previewParagraphs.forEach { paragraph ->
                     Text(
                         text = paragraph,
                         color = palette.primaryInkColor.copy(alpha = 0.72f),
                         style = bodyStyle,
+                        textAlign = TextAlign.Justify,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
@@ -787,5 +810,6 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
                 onDone = commitAndDismiss,
             )
         }
+    }
     }
 }

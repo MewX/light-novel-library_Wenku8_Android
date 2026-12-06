@@ -82,6 +82,21 @@ enum class ReaderPaperPreset(
 }
 
 /**
+ * Readability scrim intensity overlaid on top of a custom reader background image (`Issue #122`).
+ *
+ * - [NONE]: Raw background image (`0%` scrim), ideal for solid dark/textured backgrounds.
+ * - [SOFT]: Subtle scrim (`36%`), balancing image visibility with legible prose contrast (default).
+ * - [HIGH_CONTRAST]: Strong scrim (`68%`), keeping prose crisp over busy or colorful illustrations.
+ */
+enum class ReaderBackgroundScrimLevel(
+    val scrimAlpha: Float,
+) {
+    NONE(scrimAlpha = 0f),
+    SOFT(scrimAlpha = 0.36f),
+    HIGH_CONTRAST(scrimAlpha = 0.68f),
+}
+
+/**
  * Multi-column book-spread layout preference for paged reading modes (`Issue #204`).
  *
  * - [AUTO]: Dual-column book spread on large screens (tablets & unfolded foldables), single-column
