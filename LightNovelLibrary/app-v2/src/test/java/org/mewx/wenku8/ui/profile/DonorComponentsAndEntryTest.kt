@@ -370,8 +370,11 @@ class DonorComponentsAndEntryTest {
         // Entering an email enables the help email launcher with real email & neutral body
         composeRule.onNodeWithTag(DonorProfileTestTags.OTP_EMAIL_INPUT).performTextInput("i@mewx.org")
         composeRule.onNodeWithTag(DonorProfileTestTags.OTP_HELP_EMAIL_BUTTON).performClick()
-        assertEquals("[Wenku8] 测试邮箱验证协助", capturedHelpSubject)
-        assertTrue(capturedHelpBody.orEmpty().contains("i@mewx.org"))
+        assertEquals("[Wenku8] Test email verification support", capturedHelpSubject)
+        assertTrue(capturedHelpBody.orEmpty().startsWith("Verification email: i@mewx.org"))
+        assertTrue(capturedHelpBody.orEmpty().contains("App version:"))
+        assertTrue(capturedHelpBody.orEmpty().contains("Channel:"))
+        assertTrue(capturedHelpBody.orEmpty().contains("Device:"))
         assertFalse(capturedHelpBody.orEmpty().contains("Buy Me a Coffee"))
         assertFalse(capturedHelpBody.orEmpty().contains("赞助"))
 
@@ -422,8 +425,11 @@ class DonorComponentsAndEntryTest {
         composeRule.onNodeWithTag(DonorProfileTestTags.OTP_SEND_BUTTON).performClick()
         composeRule.onNodeWithTag(DonorProfileTestTags.OTP_HELP_EMAIL_BUTTON).assertIsDisplayed().performClick()
 
-        assertEquals("[Wenku8] 赞助者邮箱验证协助", capturedHelpSubject)
-        assertTrue(capturedHelpBody.orEmpty().contains("donor@example.com"))
+        assertEquals("[Wenku8] Donor email verification support", capturedHelpSubject)
+        assertTrue(capturedHelpBody.orEmpty().startsWith("Verification email: donor@example.com"))
+        assertTrue(capturedHelpBody.orEmpty().contains("App version:"))
+        assertTrue(capturedHelpBody.orEmpty().contains("Channel:"))
+        assertTrue(capturedHelpBody.orEmpty().contains("Device:"))
         assertTrue(capturedHelpBody.orEmpty().contains("Buy Me a Coffee"))
     }
 
