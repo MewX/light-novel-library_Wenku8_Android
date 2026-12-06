@@ -101,6 +101,7 @@ data class ResolvedReaderCaptionGeometry(
     val headerEndPaddingDp: Dp,
     val headerTopPaddingDp: Dp,
     val headerBottomPaddingDp: Dp,
+    val headerLiftIntoCutoutDp: Dp = 0.dp,
     val footerStartPaddingDp: Dp,
     val footerEndPaddingDp: Dp,
     val footerTopPaddingDp: Dp,
@@ -249,6 +250,7 @@ internal fun resolveReaderCaptionGeometry(
     density: Density,
     cornerRadiiPx: ReaderDisplayCornerRadiiPx = ReaderDisplayCornerRadiiPx.Zero,
     outerSafeInsetsPx: ReaderOuterSafeInsetsPx = ReaderOuterSafeInsetsPx.Zero,
+    maxHeaderTopCutoutLiftPx: Float = 0f,
     viewportWidthPx: Int = 0,
     viewportHeightPx: Int = 0,
     captionLayout: ReaderCaptionLayoutConfig,
@@ -257,6 +259,7 @@ internal fun resolveReaderCaptionGeometry(
     density = density,
     cornerRadiiPx = cornerRadiiPx,
     outerSafeInsetsPx = outerSafeInsetsPx,
+    maxHeaderTopCutoutLiftPx = maxHeaderTopCutoutLiftPx,
     viewportWidthPx = viewportWidthPx,
     viewportHeightPx = viewportHeightPx,
     autoAvoidCorners = captionLayout.autoAvoidCorners,
@@ -271,6 +274,7 @@ internal fun resolveReaderCaptionGeometry(
     density: Density,
     cornerRadiiPx: ReaderDisplayCornerRadiiPx = ReaderDisplayCornerRadiiPx.Zero,
     outerSafeInsetsPx: ReaderOuterSafeInsetsPx = ReaderOuterSafeInsetsPx.Zero,
+    maxHeaderTopCutoutLiftPx: Float = 0f,
     viewportWidthPx: Int = 0,
     viewportHeightPx: Int = 0,
     autoAvoidCorners: Boolean = Wenku8UserPreferences.DEFAULT_READER_CAPTION_AUTO_AVOID_CORNERS,
@@ -290,7 +294,7 @@ internal fun resolveReaderCaptionGeometry(
         Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
     )
     val clampedHeaderVerticalDp = headerManualVerticalInsetDp.coerceIn(
-        Wenku8UserPreferences.MIN_READER_CAPTION_VERTICAL_INSET_DP,
+        Wenku8UserPreferences.MIN_READER_CAPTION_HEADER_VERTICAL_INSET_DP,
         Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
     )
     val clampedFooterHorizontalDp = footerManualHorizontalInsetDp.coerceIn(
@@ -302,43 +306,61 @@ internal fun resolveReaderCaptionGeometry(
         Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
     )
 
-    val requestedHeaderHorizontalPx = clampedHeaderHorizontalDp.dp.toPx()
-    val requestedHeaderVerticalPx = clampedHeaderVerticalDp.dp.toPx()
-    val requestedFooterHorizontalPx = clampedFooterHorizontalDp.dp.toPx()
-    val requestedFooterVerticalPx = clampedFooterVerticalDp.dp.toPx()
-
-    // Defensively cap combined manual vertical expansion on very short split-screen / freeform
-    // panes while preserving header/footer asymmetry and keeping reserves 1:1 with rendered bounds.
-    val (effectiveHeaderVerticalPx, effectiveFooterVerticalPx) = if (viewportHeightPx > 0) {
-        val minProseHeightPx = maxOf(
-            ReaderLayoutConfig.MIN_CONTENT_DIMENSION_PX.toFloat(),
-            baseReservePx * 2f,
-        )
-        val maxCombinedExtraPx = (viewportHeightPx.toFloat() - baseReservePx * 2f - minProseHeightPx)
-            .coerceAtLeast(0f)
-        val combinedRequested = requestedHeaderVerticalPx + requestedFooterVerticalPx
-        if (combinedRequested > maxCombinedExtraPx && combinedRequested > 0f) {
-            val scale = maxCombinedExtraPx / combinedRequested
-            (requestedHeaderVerticalPx * scale) to (requestedFooterVerticalPx * scale)
-        } else {
-            requestedHeaderVerticalPx to requestedFooterVerticalPx
-        }
-    } else {
-        requestedHeaderVerticalPx to requestedFooterVerticalPx
-    }
-
-    val headerTopPaddingPx = baseVerticalPx + effectiveHeaderVerticalPx
-    val footerBottomPaddingPx = baseVerticalPx + effectiveFooterVerticalPx
-    val headerReservePx = baseReservePx + effectiveHeaderVerticalPx
-    val footerReservePx = baseReservePx + effectiveFooterVerticalPx
-
     val safeLeftPx = sanitizeNonNegativePx(outerSafeInsetsPx.leftPx)
     val safeTopPx = sanitizeNonNegativePx(outerSafeInsetsPx.topPx)
     val safeRightPx = sanitizeNonNegativePx(outerSafeInsetsPx.rightPx)
     val safeBottomPx = sanitizeNonNegativePx(outerSafeInsetsPx.bottomPx)
 
+    val requestedHeaderHorizontalPx = clampedHeaderHorizontalDp.dp.toPx()
+    val requestedFooterHorizontalPx = clampedFooterHorizontalDp.dp.toPx()
+    val requestedFooterVerticalPx = clampedFooterVerticalDp.dp.toPx()
+
+    // Negative header vertical inset lifts ONLY the running header upward into the fullscreen
+    // `displayCutout.top` strip (strictly clamped to available cutout height so the header never
+    // leaves the physical display or overlaps multi-window system bars), while prose stays below
+    // `displayCutout.top` and reclaims vertical height as `headerReservePx` shrinks down to `0f`.
+    val maxAllowedHeaderLiftPx = minOf(safeTopPx, sanitizeNonNegativePx(maxHeaderTopCutoutLiftPx))
+    val headerLiftIntoCutoutPx = if (clampedHeaderVerticalDp < 0) {
+        minOf((-clampedHeaderVerticalDp).dp.toPx(), maxAllowedHeaderLiftPx)
+    } else {
+        0f
+    }
+    val requestedHeaderPositiveVerticalPx = if (clampedHeaderVerticalDp > 0) {
+        clampedHeaderVerticalDp.dp.toPx()
+    } else {
+        0f
+    }
+
+    // Defensively cap combined positive vertical expansion on very short split-screen / freeform
+    // panes while preserving header/footer asymmetry and keeping reserves 1:1 with rendered bounds.
+    val (effectiveHeaderPositiveVerticalPx, effectiveFooterVerticalPx) = if (viewportHeightPx > 0) {
+        val minProseHeightPx = maxOf(
+            ReaderLayoutConfig.MIN_CONTENT_DIMENSION_PX.toFloat(),
+            baseReservePx * 2f,
+        )
+        val effectiveBaseHeaderReserve = (baseReservePx - headerLiftIntoCutoutPx).coerceAtLeast(0f)
+        val maxCombinedExtraPx = (viewportHeightPx.toFloat() - effectiveBaseHeaderReserve - baseReservePx - minProseHeightPx)
+            .coerceAtLeast(0f)
+        val combinedRequested = requestedHeaderPositiveVerticalPx + requestedFooterVerticalPx
+        if (combinedRequested > maxCombinedExtraPx && combinedRequested > 0f) {
+            val scale = maxCombinedExtraPx / combinedRequested
+            (requestedHeaderPositiveVerticalPx * scale) to (requestedFooterVerticalPx * scale)
+        } else {
+            requestedHeaderPositiveVerticalPx to requestedFooterVerticalPx
+        }
+    } else {
+        requestedHeaderPositiveVerticalPx to requestedFooterVerticalPx
+    }
+
+    val headerTopPaddingPx = baseVerticalPx + effectiveHeaderPositiveVerticalPx
+    val footerBottomPaddingPx = baseVerticalPx + effectiveFooterVerticalPx
+    val headerReservePx = (baseReservePx - headerLiftIntoCutoutPx + effectiveHeaderPositiveVerticalPx).coerceAtLeast(0f)
+    val footerReservePx = baseReservePx + effectiveFooterVerticalPx
+
     // Physical distances from window top/bottom edges to the outermost caption text edges.
-    val headerDistanceFromWindowTopPx = safeTopPx + headerTopPaddingPx
+    // As a negative inset lifts the header into `displayCutout.top`, its physical distance to the
+    // top bezel shrinks, so Option A automatically engages top rounded-corner indentation if needed!
+    val headerDistanceFromWindowTopPx = (safeTopPx - headerLiftIntoCutoutPx).coerceAtLeast(0f) + headerTopPaddingPx
     val footerDistanceFromWindowBottomPx = safeBottomPx + footerBottomPaddingPx
 
     fun resolveHorizontalPaddingForCorner(
@@ -409,6 +431,7 @@ internal fun resolveReaderCaptionGeometry(
         headerEndPaddingDp = headerEndPx.toDp(),
         headerTopPaddingDp = headerTopPaddingPx.toDp(),
         headerBottomPaddingDp = baseVerticalPx.toDp(),
+        headerLiftIntoCutoutDp = headerLiftIntoCutoutPx.toDp(),
         footerStartPaddingDp = footerStartPx.toDp(),
         footerEndPaddingDp = footerEndPx.toDp(),
         footerTopPaddingDp = baseVerticalPx.toDp(),
@@ -439,6 +462,12 @@ private fun clampHorizontalPairToViewport(
 private fun sanitizeNonNegativePx(value: Float): Float =
     if (value.isFinite() && value > 0f) value else 0f
 
+/** Formats an integer dp offset with explicit sign (`+6`, `0`, `-16`) — never producing `+-16`. */
+internal fun formatSignedCaptionDp(value: Int): String = when {
+    value > 0 -> "+$value"
+    else -> value.toString()
+}
+
 /**
  * Concise localized summary describing the current reader caption corner-avoidance & per-edge
  * offset state, shared between the in-reader Typography panel and Profile Settings (`Issue #257`).
@@ -455,14 +484,14 @@ internal fun resolveReaderCaptionLayoutSummaryText(
         config.autoAvoidCorners && hasFooter && !hasHeader ->
             stringResource(
                 R.string.reader_caption_layout_summary_auto_footer,
-                config.footerHorizontalInsetDp,
-                config.footerVerticalInsetDp,
+                formatSignedCaptionDp(config.footerHorizontalInsetDp),
+                formatSignedCaptionDp(config.footerVerticalInsetDp),
             )
         config.autoAvoidCorners && hasHeader && !hasFooter ->
             stringResource(
                 R.string.reader_caption_layout_summary_auto_header,
-                config.headerHorizontalInsetDp,
-                config.headerVerticalInsetDp,
+                formatSignedCaptionDp(config.headerHorizontalInsetDp),
+                formatSignedCaptionDp(config.headerVerticalInsetDp),
             )
         config.autoAvoidCorners ->
             stringResource(R.string.reader_caption_layout_summary_auto_both)
@@ -471,14 +500,14 @@ internal fun resolveReaderCaptionLayoutSummaryText(
         hasFooter && !hasHeader ->
             stringResource(
                 R.string.reader_caption_layout_summary_manual_footer,
-                config.footerHorizontalInsetDp,
-                config.footerVerticalInsetDp,
+                formatSignedCaptionDp(config.footerHorizontalInsetDp),
+                formatSignedCaptionDp(config.footerVerticalInsetDp),
             )
         hasHeader && !hasFooter ->
             stringResource(
                 R.string.reader_caption_layout_summary_manual_header,
-                config.headerHorizontalInsetDp,
-                config.headerVerticalInsetDp,
+                formatSignedCaptionDp(config.headerHorizontalInsetDp),
+                formatSignedCaptionDp(config.headerVerticalInsetDp),
             )
         else ->
             stringResource(R.string.reader_caption_layout_summary_manual_both)

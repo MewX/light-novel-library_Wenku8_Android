@@ -391,12 +391,12 @@
     <string name="reader_caption_layout_title">信息栏边距与圆角适配</string>
     <string name="reader_caption_layout_adjust_action">调整</string>
     <string name="reader_caption_layout_summary_auto">自动避让屏幕圆角</string>
-    <string name="reader_caption_layout_summary_auto_footer">自动避让 · 页脚 +%1$d/+%2$ddp</string>
-    <string name="reader_caption_layout_summary_auto_header">自动避让 · 页眉 +%1$d/+%2$ddp</string>
+    <string name="reader_caption_layout_summary_auto_footer">自动避让 · 页脚 %1$s/%2$sdp</string>
+    <string name="reader_caption_layout_summary_auto_header">自动避让 · 页眉 %1$s/%2$sdp</string>
     <string name="reader_caption_layout_summary_auto_both">自动避让 · 页眉/页脚已微调</string>
     <string name="reader_caption_layout_summary_manual_default">手动 · 紧凑默认边距</string>
-    <string name="reader_caption_layout_summary_manual_footer">手动 · 页脚 +%1$d/+%2$ddp</string>
-    <string name="reader_caption_layout_summary_manual_header">手动 · 页眉 +%1$d/+%2$ddp</string>
+    <string name="reader_caption_layout_summary_manual_footer">手动 · 页脚 %1$s/%2$sdp</string>
+    <string name="reader_caption_layout_summary_manual_header">手动 · 页眉 %1$s/%2$sdp</string>
     <string name="reader_caption_layout_summary_manual_both">手动 · 页眉/页脚已微调</string>
     <string name="reader_caption_calibration_title">信息栏位置校准</string>
     <string name="reader_caption_calibration_hint">调整时可直接观察屏幕四角的页眉与页脚</string>

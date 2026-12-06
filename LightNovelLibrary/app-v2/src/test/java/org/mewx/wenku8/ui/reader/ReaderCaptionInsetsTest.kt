@@ -440,4 +440,79 @@ class ReaderCaptionInsetsTest {
         assertEquals(16f, resolved.footerBottomPaddingDp.value, 0.01f)
         assertEquals(baseReservePx + with(density3x) { 12.dp.toPx() }, resolved.footerEdgeReservePx, 0.05f)
     }
+
+    @Test
+    fun negativeHeaderVerticalInset_liftsHeaderIntoDisplayCutout_reclaimsProseReserve_andEngagesTopCornerAvoidance() {
+        // Portrait punch-hole phone with 44dp rounded corners and 38dp top cutout.
+        val rPx = with(density3x) { 44.dp.toPx() }
+        val topCutoutPx = with(density3x) { 38.dp.toPx() }
+        val baseReservePx = resolveReaderCaptionEdgeReservePx(density3x)
+
+        // 1. Partial lift (-14dp): header lifts 14dp into cutout, prose reserve shrinks by 14dp.
+        val partialLift = resolveReaderCaptionGeometry(
+            density = density3x,
+            cornerRadiiPx = ReaderDisplayCornerRadiiPx(topLeftPx = rPx, topRightPx = rPx),
+            outerSafeInsetsPx = ReaderOuterSafeInsetsPx(topPx = topCutoutPx),
+            maxHeaderTopCutoutLiftPx = topCutoutPx,
+            viewportWidthPx = 1200,
+            viewportHeightPx = 2600,
+            captionLayout = ReaderCaptionLayoutConfig(
+                autoAvoidCorners = true,
+                headerVerticalInsetDp = -14,
+            ),
+        )
+        assertEquals(14f, partialLift.headerLiftIntoCutoutDp.value, 0.01f)
+        assertEquals(4f, partialLift.headerTopPaddingDp.value, 0.01f)
+        assertEquals(
+            (baseReservePx - with(density3x) { 14.dp.toPx() }).coerceAtLeast(0f),
+            partialLift.headerEdgeReservePx,
+            0.05f,
+        )
+
+        // 2. Deep lift (-48dp requested on 38dp cutout): clamped strictly to 38dp (header sits at y = 4dp
+        // from top physical bezel), prose reserve shrinks to 0f (prose starts right below cutout!), AND
+        // Option A top rounded-corner indentation AUTOMATICALLY engages (> 30dp)!
+        val fullLift = resolveReaderCaptionGeometry(
+            density = density3x,
+            cornerRadiiPx = ReaderDisplayCornerRadiiPx(topLeftPx = rPx, topRightPx = rPx),
+            outerSafeInsetsPx = ReaderOuterSafeInsetsPx(topPx = topCutoutPx),
+            maxHeaderTopCutoutLiftPx = topCutoutPx,
+            viewportWidthPx = 1200,
+            viewportHeightPx = 2600,
+            captionLayout = ReaderCaptionLayoutConfig(
+                autoAvoidCorners = true,
+                headerVerticalInsetDp = -48,
+            ),
+        )
+        assertEquals(38f, fullLift.headerLiftIntoCutoutDp.value, 0.01f)
+        assertEquals(0f, fullLift.headerEdgeReservePx, 0.01f)
+        assertTrue(
+            "Header lifted to y=4dp on 44dp top corners must auto-indent > 30dp; got ${fullLift.headerStartPaddingDp.value}dp",
+            fullLift.headerStartPaddingDp.value > 30f,
+        )
+        assertEquals(fullLift.headerStartPaddingDp.value, fullLift.headerEndPaddingDp.value, 0.01f)
+    }
+
+    @Test
+    fun negativeHeaderVerticalInset_withoutTopCutoutOrInMultiWindow_clampsLiftToZeroSafely() {
+        val baseReservePx = resolveReaderCaptionEdgeReservePx(density3x)
+        // Landscape / tablet / multi-window: `maxHeaderTopCutoutLiftPx == 0f` even if `safeTopPx > 0` (status bar).
+        val multiWindow = resolveReaderCaptionGeometry(
+            density = density3x,
+            cornerRadiiPx = ReaderDisplayCornerRadiiPx.Zero,
+            outerSafeInsetsPx = ReaderOuterSafeInsetsPx(topPx = 96f),
+            maxHeaderTopCutoutLiftPx = 0f,
+            viewportWidthPx = 1200,
+            viewportHeightPx = 1600,
+            captionLayout = ReaderCaptionLayoutConfig(headerVerticalInsetDp = -30),
+        )
+        assertEquals(0f, multiWindow.headerLiftIntoCutoutDp.value, 0.01f)
+        assertEquals(4f, multiWindow.headerTopPaddingDp.value, 0.01f)
+        assertEquals(baseReservePx, multiWindow.headerEdgeReservePx, 0.05f)
+
+        // Signed dp formatter sanity check (never produces `+-`).
+        assertEquals("+8", formatSignedCaptionDp(8))
+        assertEquals("0", formatSignedCaptionDp(0))
+        assertEquals("-16", formatSignedCaptionDp(-16))
+    }
 }
