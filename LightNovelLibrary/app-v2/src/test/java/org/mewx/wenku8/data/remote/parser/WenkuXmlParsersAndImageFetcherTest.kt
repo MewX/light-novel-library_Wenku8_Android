@@ -23,7 +23,9 @@ import org.mewx.wenku8.data.media.WenkuHttpsRedirectUpgradeInterceptor
 import org.mewx.wenku8.data.media.WenkuImageRequests
 import org.mewx.wenku8.data.media.WenkuImageUrlPolicy
 import org.mewx.wenku8.data.media.WenkuImageValidator
+import org.mewx.wenku8.data.media.WenkuImmutableImageCacheInterceptor
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -1049,5 +1051,112 @@ class WenkuXmlParsersAndImageFetcherTest {
             "Connection reset",
             WenkuImageUrlPolicy.sanitizeIoExceptionReason(SocketException("Connection reset")),
         )
+    }
+
+    @Test
+    fun wenkuImmutableImageCacheInterceptor_guardsAgainstHtmlZeroByteAndMislabeledBodiesWhileCachingValidImages() {
+        val validJpegBytes = byteArrayOf(
+            0xFF.toByte(),
+            0xD8.toByte(),
+            0xFF.toByte(),
+            0xE0.toByte(),
+            0x00,
+            0x10,
+            0xFF.toByte(),
+            0xD9.toByte(),
+        )
+        assertTrue(WenkuImageValidator.hasValidImageHeaderPrefix(validJpegBytes))
+        assertFalse(WenkuImageValidator.hasValidImageHeaderPrefix("<html>Blocked</html>".toByteArray()))
+        assertFalse(WenkuImageValidator.hasValidImageHeaderPrefix(ByteArray(0)))
+
+        fun executeWithMockUpstream(
+            url: String,
+            code: Int = 200,
+            contentType: String? = "image/jpeg",
+            bodyBytes: ByteArray,
+        ): Response {
+            val client = OkHttpClient.Builder()
+                .addInterceptor(WenkuImmutableImageCacheInterceptor)
+                .addInterceptor { chain ->
+                    val builder = Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_2)
+                        .code(code)
+                        .message("OK")
+                        .header("ETag", "\"v1\"")
+                        .header("Last-Modified", "Wed, 21 Oct 2026 07:28:00 GMT")
+                        .header("Expires", "Wed, 21 Oct 2027 07:28:00 GMT")
+                        .header("Pragma", "cache")
+                        .body(bodyBytes.toResponseBody(contentType?.toMediaType()))
+                    if (contentType != null) {
+                        builder.header("Content-Type", contentType)
+                    }
+                    builder.build()
+                }
+                .build()
+            return client.newCall(Request.Builder().url(url).get().build()).execute()
+        }
+
+        // 1. Valid JPEG cover/illustration receives immutable 1-year cache header & unconsumed body
+        executeWithMockUpstream(
+            url = "https://img.wenku8.com/image/1/1306/1306s.jpg",
+            contentType = "image/jpeg",
+            bodyBytes = validJpegBytes,
+        ).use { resp ->
+            assertEquals(WenkuImageRequests.IMMUTABLE_CACHE_CONTROL_HEADER, resp.header("Cache-Control"))
+            assertNull(resp.header("Pragma"))
+            assertNull(resp.header("Expires"))
+            assertTrue(resp.body.bytes().contentEquals(validJpegBytes))
+        }
+        executeWithMockUpstream(
+            url = "https://pic.777743.xyz/3/3770/141001/1.jpg",
+            contentType = "image/jpeg",
+            bodyBytes = validJpegBytes,
+        ).use { resp ->
+            assertEquals(WenkuImageRequests.IMMUTABLE_CACHE_CONTROL_HEADER, resp.header("Cache-Control"))
+            assertTrue(resp.body.bytes().contentEquals(validJpegBytes))
+        }
+
+        // 2. HTTP 200 text/html captive portal MUST get Cache-Control: no-store & stripped validators
+        executeWithMockUpstream(
+            url = "https://img.wenku8.com/image/1/1306/1306s.jpg",
+            contentType = "text/html; charset=utf-8",
+            bodyBytes = "<html><body>Captive Portal</body></html>".toByteArray(),
+        ).use { resp ->
+            assertEquals(WenkuImageRequests.NO_STORE_CACHE_CONTROL_HEADER, resp.header("Cache-Control"))
+            assertNull(resp.header("ETag"))
+            assertNull(resp.header("Last-Modified"))
+            assertNull(resp.header("Expires"))
+            assertNull(resp.header("Pragma"))
+        }
+
+        // 3. HTTP 200 0-byte body MUST NOT be cached
+        executeWithMockUpstream(
+            url = "https://img.wenku8.com/image/1/1306/1306s.jpg",
+            contentType = "image/jpeg",
+            bodyBytes = ByteArray(0),
+        ).use { resp ->
+            assertEquals(WenkuImageRequests.NO_STORE_CACHE_CONTROL_HEADER, resp.header("Cache-Control"))
+            assertNull(resp.header("ETag"))
+        }
+
+        // 4. HTTP 200 application/octet-stream or omitted Content-Type with HTML body MUST NOT be cached
+        executeWithMockUpstream(
+            url = "https://pic.wenku8.com/pictures/3/3770/141001/1.jpg",
+            contentType = "application/octet-stream",
+            bodyBytes = "<html><body>Blocked</body></html>".toByteArray(),
+        ).use { resp ->
+            assertEquals(WenkuImageRequests.NO_STORE_CACHE_CONTROL_HEADER, resp.header("Cache-Control"))
+        }
+
+        // 5. Non-Wenku URLs remain untouched
+        executeWithMockUpstream(
+            url = "https://example.com/photo.jpg",
+            contentType = "image/jpeg",
+            bodyBytes = validJpegBytes,
+        ).use { resp ->
+            assertNull(resp.header("Cache-Control"))
+            assertEquals("\"v1\"", resp.header("ETag"))
+        }
     }
 }

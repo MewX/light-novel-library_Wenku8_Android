@@ -121,6 +121,7 @@ class NovelDownloadRepository(
     private val appContext: Context? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val wallClockMs: () -> Long = { System.currentTimeMillis() },
+    private val coilDiskCacheProvider: (() -> coil3.disk.DiskCache?)? = null,
 ) {
     private val novelDao = database.novelDao()
     private val tocDao = database.tocDao()
@@ -642,11 +643,13 @@ class NovelDownloadRepository(
             if (copied) return true
         }
 
-        if (ctx != null) {
-            val diskCache = runCatching { SingletonImageLoader.get(ctx).diskCache }.getOrNull()
+        val diskCache = coilDiskCacheProvider?.invoke()
+            ?: ctx?.let { runCatching { SingletonImageLoader.get(it).diskCache }.getOrNull() }
+        if (diskCache != null) {
             val candidateKeys = listOfNotNull(canonicalDiskKey, imageUrl.trim()).distinct()
             for (key in candidateKeys) {
-                val snapshot = runCatching { diskCache?.openSnapshot(key) }.getOrNull() ?: continue
+                val snapshot = runCatching { diskCache.openSnapshot(key) }.getOrNull() ?: continue
+                var foundCorruptEntry = false
                 val copied = snapshot.use { snap ->
                     val cachedDataFile = snap.data.toFile()
                     if (cachedDataFile.isFile && WenkuImageValidator.hasValidImageStructure(cachedDataFile)) {
@@ -654,8 +657,13 @@ class NovelDownloadRepository(
                             writeBytesAtomically(targetFile, cachedDataFile.readBytes())
                         }.getOrDefault(false)
                     } else {
+                        foundCorruptEntry = true
                         false
                     }
+                }
+                if (foundCorruptEntry) {
+                    // Self-heal corrupt/non-image Coil DiskCache entries so future loads fetch cleanly.
+                    runCatching { diskCache.remove(key) }
                 }
                 if (copied) return true
             }

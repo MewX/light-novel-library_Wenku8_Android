@@ -611,6 +611,7 @@
     <string name="download_partial_snackbar_format">已缓存 %1$d 章，%2$d 章下载未成功（可稍后用「仅下载未缓存章节」补齐）</string>
     <string name="download_partial_images_snackbar_format">已缓存 %1$d 章，另有 %2$d 张插图未下载成功（可稍后用「智能更新」自动补齐）</string>
     <string name="download_cancelled_snackbar">已取消离线缓存任务</string>
+    <string name="download_failed_snackbar">离线缓存失败，请检查网络或尝试优化连接</string>
 
     <!-- Reading Footprint, Heatmap, Bookmarks Hub & Home Widget (P5.4) -->
     <string name="profile_footprint_open_stats">热力图与历史</string>

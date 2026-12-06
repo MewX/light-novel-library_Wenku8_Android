@@ -35,6 +35,7 @@ object WenkuImageRequests {
     const val ARTBOOK_CACHE_DIR_NAME: String = "artbook_images"
     const val COIL_DISK_CACHE_MAX_BYTES: Long = 256L * 1024L * 1024L // 256 MiB
     const val IMMUTABLE_CACHE_CONTROL_HEADER: String = "public, max-age=31536000, immutable"
+    const val NO_STORE_CACHE_CONTROL_HEADER: String = "no-store"
 
     private val WENKU_COVER_URL_REGEX =
         Regex("/image/\\d+/(\\d+)/\\1s?\\.jpg", RegexOption.IGNORE_CASE)
@@ -214,12 +215,31 @@ object WenkuImmutableImageCacheInterceptor : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val response = chain.proceed(request)
-        if (!response.isSuccessful) {
+        if (!response.isSuccessful || !request.method.equals("GET", ignoreCase = true)) {
             return response
         }
         val urlString = request.url.toString()
         if (!WenkuImageRequests.isImmutableWenkuStaticAssetUrl(urlString)) {
             return response
+        }
+        val contentType = response.header("Content-Type")
+        val contentLength = response.body.contentLength()
+        val hasValidHeader = response.code == 200 &&
+            WenkuImageValidator.isValidImageContentType(contentType) &&
+            contentLength != 0L &&
+            runCatching {
+                WenkuImageValidator.hasValidImageHeaderPrefix(response.peekBody(16L).bytes())
+            }.getOrDefault(false)
+        if (!hasValidHeader) {
+            // Never let ISP captive portals (`HTTP 200 text/html`), mislabeled HTML error pages,
+            // or 0-byte responses poison Coil's DiskCache for a year.
+            return response.newBuilder()
+                .removeHeader("Pragma")
+                .removeHeader("Expires")
+                .removeHeader("ETag")
+                .removeHeader("Last-Modified")
+                .header("Cache-Control", WenkuImageRequests.NO_STORE_CACHE_CONTROL_HEADER)
+                .build()
         }
         return response.newBuilder()
             .removeHeader("Pragma")

@@ -1776,6 +1776,7 @@ fun AdaptiveMainScaffold(
                                                 onTagClicked = { tag ->
                                                     handleOpenSearchWithSeed(tag, UnifiedSearchMode.NOVEL_TITLE)
                                                 },
+                                                onOpenNetworkDiagnostics = handleOpenNetworkDiagnostics,
                                                 onOpenCoverLightbox = handleOpenCoverLightbox,
                                                 onOpenCoverLightboxWithAnchor = handleOpenCoverLightboxWithAnchor,
                                                 isExternalCoverLightboxHidingArtwork = activeCoverLightboxUrl.isNotBlank() &&
@@ -1916,6 +1917,7 @@ fun AdaptiveMainScaffold(
                                     onTagClicked = { tag ->
                                         handleOpenSearchWithSeed(tag, UnifiedSearchMode.NOVEL_TITLE)
                                     },
+                                    onOpenNetworkDiagnostics = handleOpenNetworkDiagnostics,
                                     onOpenCoverLightbox = handleOpenCoverLightbox,
                                     onOpenCoverLightboxWithAnchor = handleOpenCoverLightboxWithAnchor,
                                     isExternalCoverLightboxHidingArtwork = activeCoverLightboxUrl.isNotBlank() &&

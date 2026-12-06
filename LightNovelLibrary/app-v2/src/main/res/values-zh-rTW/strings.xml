@@ -611,6 +611,7 @@
     <string name="download_partial_snackbar_format">已快取 %1$d 章，%2$d 章下載未成功（可稍後用「僅下載未快取章節」補齊）</string>
     <string name="download_partial_images_snackbar_format">已快取 %1$d 章，另有 %2$d 張插圖未下載成功（可稍後用「智慧更新」自動補齊）</string>
     <string name="download_cancelled_snackbar">已取消離線快取任務</string>
+    <string name="download_failed_snackbar">離線快取失敗，請檢查網路或嘗試最佳化連線</string>
 
     <!-- Reading Footprint, Heatmap, Bookmarks Hub & Home Widget (P5.4) -->
     <string name="profile_footprint_open_stats">熱力圖與歷史</string>

@@ -92,8 +92,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SplitButtonDefaults
 import androidx.compose.material3.SplitButtonLayout
 import androidx.compose.material3.Surface
@@ -268,6 +270,7 @@ fun NovelDetailScreen(
     onOpenReviews: (aid: Int, novelTitle: String) -> Unit = { _, _ -> },
     onAuthorClicked: (String) -> Unit = {},
     onTagClicked: (String) -> Unit = {},
+    onOpenNetworkDiagnostics: (() -> Unit)? = null,
     onOpenCoverLightbox: ((title: String, coverUrl: String) -> Unit)? = null,
     onOpenCoverLightboxWithAnchor: (
         (
@@ -451,6 +454,8 @@ fun NovelDetailScreen(
     val partialFormat = stringResource(R.string.download_partial_snackbar_format)
     val partialImagesOnlyFormat = stringResource(R.string.download_partial_images_snackbar_format)
     val cancelledText = stringResource(R.string.download_cancelled_snackbar)
+    val failedText = stringResource(R.string.download_failed_snackbar)
+    val diagnosticsActionLabel = stringResource(R.string.action_network_diagnostics)
 
     LaunchedEffect(currentDownloadProgress?.state) {
         val dl = currentDownloadProgress ?: return@LaunchedEffect
@@ -485,7 +490,19 @@ fun NovelDetailScreen(
                 novelDownloadRepository.clearFinishedStatus(aid)
             }
             NovelDownloadRunState.FAILED -> {
-                novelDownloadRepository.clearFinishedStatus(aid)
+                try {
+                    val result = snackbarHostState.showSnackbar(
+                        message = failedText,
+                        actionLabel = if (onOpenNetworkDiagnostics != null) diagnosticsActionLabel else null,
+                        withDismissAction = true,
+                        duration = SnackbarDuration.Long,
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        onOpenNetworkDiagnostics?.invoke()
+                    }
+                } finally {
+                    novelDownloadRepository.clearFinishedStatus(aid)
+                }
             }
             NovelDownloadRunState.RUNNING -> Unit
         }

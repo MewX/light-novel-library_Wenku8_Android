@@ -1493,6 +1493,115 @@ class NovelDetailAndDownloadTest {
             useUnmergedTree = true,
         ).assertIsDisplayed()
     }
+
+    @Test
+    fun downloadRepository_evictsCorruptCoilDiskCacheEntryAndRecoversCleanImageFromNetwork() = runBlocking {
+        val coilCacheDir = File(tempAssetRoot, "coil_disk_cache").apply { mkdirs() }
+        val diskCache = coil3.disk.DiskCache.Builder()
+            .directory(okio.Path.Companion.run { coilCacheDir.toOkioPath() })
+            .maxSizeBytes(4L * 1024L * 1024L)
+            .build()
+        try {
+            val illustUrl = "http://pic.wenku8.cn/pictures/0/5/102/999.jpg"
+            val canonicalKey = org.mewx.wenku8.data.media.WenkuImageRequests.canonicalIllustrationCacheKey(illustUrl)!!
+            // Poison Coil DiskCache with an HTML page under the canonical illustration key
+            val editor = diskCache.openEditor(canonicalKey)!!
+            editor.data.toFile().writeText("<html>Poisoned Captive Portal</html>")
+            editor.commit()
+            assertNotNull("Poisoned entry should exist before download", diskCache.openSnapshot(canonicalKey)?.also { it.close() })
+
+            val repoWithDiskCache = NovelDownloadRepository(
+                database = database,
+                catalogGateway = fakeGateway,
+                novelTocSyncRepository = tocSyncRepository,
+                assetRootsProvider = { listOf(tempAssetRoot) },
+                applicationScope = testScope,
+                appContext = null,
+                ioDispatcher = Dispatchers.Unconfined,
+                coilDiskCacheProvider = { diskCache },
+            )
+            val validJpeg = byteArrayOf(
+                0xFF.toByte(),
+                0xD8.toByte(),
+                0xFF.toByte(),
+                0xE0.toByte(),
+                0xFF.toByte(),
+                0xD9.toByte(),
+            )
+            fakeGateway.customBinaryResponseProvider = { validJpeg }
+
+            val outcome = repoWithDiskCache.executeDownload(
+                NovelDownloadRequest(
+                    aid = 5,
+                    appLanguage = Wenku8API.AppLanguage.SC,
+                    mode = NovelDownloadMode.SELECT_VOLUMES,
+                    selectedVolumeIds = setOf(10),
+                    overwriteSelectedVolumes = false,
+                ),
+            )
+            assertEquals(NovelDownloadRunState.SUCCEEDED, outcome.state)
+            assertEquals(1, outcome.downloadedImages)
+            assertNull(
+                "Corrupt Coil DiskCache entry must be evicted during self-healing copy check",
+                diskCache.openSnapshot(canonicalKey)?.also { it.close() },
+            )
+            val savedFile = File(tempAssetRoot, "saves/imgs/pictures05102999.jpg")
+            assertTrue(savedFile.isFile)
+            assertTrue(WenkuImageValidator.hasValidImageStructure(savedFile))
+        } finally {
+            diskCache.shutdown()
+        }
+    }
+
+    @Test
+    fun novelDetailScreen_failedDownloadShowsDismissibleSnackbarWithDiagnosticsAction() {
+        var diagnosticsClicked = false
+        fakeGateway.simulateNetworkOffline = true
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val expectedMessage = app.getString(R.string.download_failed_snackbar)
+        val expectedAction = app.getString(R.string.action_network_diagnostics)
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                NovelDetailScreen(
+                    aid = 5,
+                    novelDetailRepository = detailRepository,
+                    bookshelfRepository = bookshelfRepository,
+                    novelDownloadRepository = downloadRepository,
+                    appLanguage = Wenku8API.AppLanguage.SC,
+                    onOpenNetworkDiagnostics = { diagnosticsClicked = true },
+                    enableLiveAdViewInflation = false,
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.mainClock.autoAdvance = false
+
+        // Trigger a download that fails at TOC refresh -> NovelDownloadRunState.FAILED
+        runBlocking {
+            val outcome = downloadRepository.executeDownload(
+                NovelDownloadRequest(
+                    aid = 5,
+                    appLanguage = Wenku8API.AppLanguage.SC,
+                    mode = NovelDownloadMode.SMART_UPDATE,
+                ),
+            )
+            assertEquals(NovelDownloadRunState.FAILED, outcome.state)
+        }
+        composeTestRule.mainClock.advanceTimeBy(300L)
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText(expectedMessage).assertIsDisplayed()
+        composeTestRule.onNodeWithText(expectedAction).assertIsDisplayed().performClick()
+        composeTestRule.mainClock.advanceTimeBy(500L)
+        composeTestRule.waitForIdle()
+
+        assertTrue("Clicking 网络检测 on failed download Snackbar must invoke callback", diagnosticsClicked)
+        assertNull(
+            "Terminal FAILED state must be cleared once Snackbar finishes",
+            downloadRepository.activeDownloadsFlow.value[5],
+        )
+    }
 }
 
 private class FakeDetailAndDownloadGateway : WenkuCatalogGateway {
