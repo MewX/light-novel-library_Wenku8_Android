@@ -3877,7 +3877,7 @@ fun UnifiedReaderScreen(
             }
             val calibrationMaxHeightDp = (paneMaxHeightDp - captionReserveTotalDp - 32.dp)
                 .coerceAtLeast(180.dp)
-                .coerceAtMost(480.dp)
+                .coerceAtMost(560.dp)
             val maxHeaderCutoutLiftDp = with(density) { maxHeaderTopCutoutLiftPx.toDp().value.roundToInt() }
             Box(
                 contentAlignment = Alignment.Center,

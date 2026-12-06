@@ -5,9 +5,7 @@ import android.os.Build
 import android.view.ViewTreeObserver
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -159,18 +157,17 @@ internal fun ReaderCaptionCalibrationCard(
             .fillMaxWidth()
             .heightIn(max = maxHeightDp)
             .einkHairlineBorder(cardShape)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) {}
+            .pointerInput(Unit) {
+                detectTapGestures { /* absorb taps on card background without merging descendant semantics */ }
+            }
             .testTag(ReaderTestTags.CAPTION_CALIBRATION_CARD),
     ) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 16.dp),
+                .padding(horizontal = 18.dp, vertical = 14.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
@@ -249,66 +246,71 @@ internal fun ReaderCaptionCalibrationCard(
                 onValueChangeFinished = onCommitChanges,
             )
 
-            TypographySliderRow(
-                label = verticalSliderLabel,
-                value = activeVerticalDp,
-                baseRange = verticalSliderRange,
-                absoluteMax = Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
-                sliderTag = ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET,
-                isCapsuleMode = false,
-                onValueChange = { newValue ->
-                    val updated = when (activeTarget) {
-                        ReaderCaptionCalibrationTarget.FOOTER -> config.copy(footerVerticalInsetDp = newValue)
-                        ReaderCaptionCalibrationTarget.HEADER -> config.copy(headerVerticalInsetDp = newValue)
-                    }
-                    onConfigChanged(updated)
-                },
-                onValueChangeFinished = onCommitChanges,
-            )
+            Column(
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                TypographySliderRow(
+                    label = verticalSliderLabel,
+                    value = activeVerticalDp,
+                    baseRange = verticalSliderRange,
+                    absoluteMax = Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
+                    sliderTag = ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET,
+                    isCapsuleMode = false,
+                    onValueChange = { newValue ->
+                        val updated = when (activeTarget) {
+                            ReaderCaptionCalibrationTarget.FOOTER -> config.copy(footerVerticalInsetDp = newValue)
+                            ReaderCaptionCalibrationTarget.HEADER -> config.copy(headerVerticalInsetDp = newValue)
+                        }
+                        onConfigChanged(updated)
+                    },
+                    onValueChangeFinished = onCommitChanges,
+                )
 
-            if (activeTarget == ReaderCaptionCalibrationTarget.HEADER) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag(ReaderTestTags.CAPTION_HEADER_NEGATIVE_HINT),
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth(),
+                if (activeTarget == ReaderCaptionCalibrationTarget.HEADER) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag(ReaderTestTags.CAPTION_HEADER_NEGATIVE_HINT),
                     ) {
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    R.string.reader_caption_header_negative_bound_format,
+                                    headerVerticalMinDp,
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = "0 dp",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "+${Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP} dp",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         Text(
-                            text = stringResource(
-                                R.string.reader_caption_header_negative_bound_format,
-                                headerVerticalMinDp,
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            text = "0 dp",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = "+${Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP} dp",
+                            text = if (safeCutoutLiftCapDp > 0) {
+                                stringResource(
+                                    R.string.reader_caption_header_negative_hint_active,
+                                    safeCutoutLiftCapDp,
+                                )
+                            } else {
+                                stringResource(R.string.reader_caption_header_negative_hint_inactive)
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Text(
-                        text = if (safeCutoutLiftCapDp > 0) {
-                            stringResource(
-                                R.string.reader_caption_header_negative_hint_active,
-                                safeCutoutLiftCapDp,
-                            )
-                        } else {
-                            stringResource(R.string.reader_caption_header_negative_hint_inactive)
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             }
 
@@ -672,7 +674,7 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
         }
         val calibrationMaxHeightDp = (paneMaxHeightDp - captionReserveTotalDp - 32.dp)
             .coerceAtLeast(180.dp)
-            .coerceAtMost(480.dp)
+            .coerceAtMost(560.dp)
         val maxHeaderCutoutLiftDp = with(density) { maxHeaderTopCutoutLiftPx.toDp().value.roundToInt() }
         Box(
             contentAlignment = Alignment.Center,
