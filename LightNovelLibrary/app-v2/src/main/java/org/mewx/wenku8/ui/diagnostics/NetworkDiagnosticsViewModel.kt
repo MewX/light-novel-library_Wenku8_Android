@@ -105,13 +105,16 @@ class NetworkDiagnosticsViewModel(
                 if (report.stopReason == DiagnosticsStopReason.COMPLETED &&
                     report.baselineNetwork.isConnected
                 ) {
+                    val attempted = report.summary.attemptedCount
+                    val succeeded = report.summary.succeededCount
+                    val activeRouteSeverelyDegraded = attempted > 0 && succeeded * 2 < attempted
                     if (activeCandidateAtStart == null) {
                         relayRouteController.discoverAndRecordPreferredCandidate(
                             applyIfEnabled = true,
                             invokedFromManualCheck = true,
                             userInitiated = true,
                         )
-                    } else if (report.summary.succeededCount == 0) {
+                    } else if (activeRouteSeverelyDegraded) {
                         val failedGen =
                             relayRouteController.currentRouteForHost(resolution.endpoint.relayHost).generationId
                         relayRouteController.fallbackRouteAfterCandidateFailure(

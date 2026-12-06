@@ -19,7 +19,9 @@ import okio.ForwardingSource
 import okio.Timeout
 import okio.buffer
 import org.mewx.wenku8.data.media.WenkuHttpsRedirectUpgradeInterceptor
+import org.mewx.wenku8.data.media.WenkuImageRequests
 import org.mewx.wenku8.data.media.WenkuImageUrlPolicy
+import org.mewx.wenku8.data.media.WenkuImageValidator
 import org.mewx.wenku8.data.remote.diagnostics.IpAddressFamily
 import org.mewx.wenku8.data.remote.diagnostics.IpLiteralParser
 import org.mewx.wenku8.data.remote.diagnostics.OkHttpProbeTransport
@@ -112,6 +114,9 @@ class CloudflareAcceleratedCallFactory(
     private val connectTimeoutMillis: Long = DEFAULT_CONNECT_TIMEOUT_MS,
     private val pinnedConnectTimeoutMillis: Long = DEFAULT_PINNED_CONNECT_TIMEOUT_MS,
     private val mirrorFailoverConnectTimeoutMillis: Long = DEFAULT_MIRROR_FAILOVER_CONNECT_TIMEOUT_MS,
+    private val mirrorFailoverReadTimeoutMillis: Long = DEFAULT_MIRROR_FAILOVER_READ_TIMEOUT_MS,
+    private val coverConnectTimeoutMillis: Long = DEFAULT_COVER_CONNECT_TIMEOUT_MS,
+    private val coverReadTimeoutMillis: Long = DEFAULT_COVER_READ_TIMEOUT_MS,
     private val readTimeoutMillis: Long = DEFAULT_READ_TIMEOUT_MS,
     private val writeTimeoutMillis: Long = DEFAULT_WRITE_TIMEOUT_MS,
     private val followRedirects: Boolean = true,
@@ -122,6 +127,7 @@ class CloudflareAcceleratedCallFactory(
     private val mirrorCooldownDurationMillis: Long = DEFAULT_MIRROR_COOLDOWN_MS,
     private val transientFailuresBeforeBypass: Int = DEFAULT_TRANSIENT_FAILURES_BEFORE_BYPASS,
     private val dynamicPictureMirrorsProvider: () -> List<WenkuImageUrlPolicy.PictureMirrorEndpoint> = { emptyList() },
+    private val onDirectMediaNetworkFailure: ((host: String) -> Unit)? = null,
     private val monotonicClockMillis: () -> Long = { SystemClock.elapsedRealtime() },
     private val fallbackExecutor: Executor = baseOkHttpClient.dispatcher.executorService,
 ) : Call.Factory {
@@ -130,6 +136,9 @@ class CloudflareAcceleratedCallFactory(
         const val DEFAULT_CONNECT_TIMEOUT_MS: Long = 12_000L
         const val DEFAULT_PINNED_CONNECT_TIMEOUT_MS: Long = 6_000L
         const val DEFAULT_MIRROR_FAILOVER_CONNECT_TIMEOUT_MS: Long = 5_000L
+        const val DEFAULT_MIRROR_FAILOVER_READ_TIMEOUT_MS: Long = 8_000L
+        const val DEFAULT_COVER_CONNECT_TIMEOUT_MS: Long = 10_000L
+        const val DEFAULT_COVER_READ_TIMEOUT_MS: Long = 12_000L
         const val DEFAULT_READ_TIMEOUT_MS: Long = 25_000L
         const val DEFAULT_STREAMING_READ_TIMEOUT_MS: Long = 30_000L
         const val DEFAULT_WRITE_TIMEOUT_MS: Long = 15_000L
@@ -140,6 +149,16 @@ class CloudflareAcceleratedCallFactory(
         const val DEFAULT_TRANSIENT_FAILURES_BEFORE_BYPASS: Int = 2
 
         private val SAFE_IDEMPOTENT_METHODS = setOf("GET", "HEAD")
+
+        // Known Cloudflare-fronted Wenku8 static hosts whose stale hard-bypass entries (e.g. from
+        // an SSL reset on a bad edge IP) should be cleared when switching to a brand-new edge IP.
+        private val BUILTIN_WENKU_CF_STATIC_HOSTS = setOf(
+            "img.wenku8.com",
+            "avatar.wenku8.com",
+            WenkuImageUrlPolicy.HOST_PIC_777743_XYZ,
+            WenkuImageUrlPolicy.HOST_PIC_WENKU8_COM,
+            WenkuImageUrlPolicy.HOST_PIC_WENKU8_CN,
+        )
 
         // Cloudflare edge errors that indicate the target host is not served on Cloudflare or
         // encountered an edge-origin routing failure (Error 1001/1016/52x/530).
@@ -276,15 +295,35 @@ class CloudflareAcceleratedCallFactory(
             .build()
     }
 
-    // Tighter connect timeout (default 5s) shared with `systemDnsClient`'s ConnectionPool &
-    // Dispatcher for non-final mirror attempts so silent-drop ISP blackholes fail over quickly!
+    // Tighter connect + idle read timeout (default 5s / 8s) shared with `systemDnsClient`'s
+    // ConnectionPool & Dispatcher for non-final mirror attempts so silent-drop SYN and TLS
+    // ClientHello blackholes fail over rapidly without hanging 25s per mirror, while still
+    // permitting steady slow-network image streaming (OkHttp readTimeout is per-packet idle gap).
     private val fastFailoverSystemDnsClient: OkHttpClient by lazy {
         val fastConnectMs = minOf(connectTimeoutMillis, mirrorFailoverConnectTimeoutMillis).coerceAtLeast(1_000L)
-        if (fastConnectMs >= connectTimeoutMillis) {
+        val fastReadMs = minOf(readTimeoutMillis, mirrorFailoverReadTimeoutMillis).coerceAtLeast(2_000L)
+        if (fastConnectMs >= connectTimeoutMillis && fastReadMs >= readTimeoutMillis) {
             systemDnsClient
         } else {
             systemDnsClient.newBuilder()
                 .connectTimeout(fastConnectMs, TimeUnit.MILLISECONDS)
+                .readTimeout(fastReadMs, TimeUnit.MILLISECONDS)
+                .build()
+        }
+    }
+
+    // Tighter connect + idle read timeout (default 10s / 12s) for compact cover thumbnails
+    // (`img.wenku8.com/image/...`, typically 10–35 KB) so silent TLS/SYN blackholes surface
+    // quickly instead of stalling for 25s.
+    private val coverSystemDnsClient: OkHttpClient by lazy {
+        val coverConnectMs = minOf(connectTimeoutMillis, coverConnectTimeoutMillis).coerceAtLeast(1_000L)
+        val coverReadMs = minOf(readTimeoutMillis, coverReadTimeoutMillis).coerceAtLeast(2_000L)
+        if (coverConnectMs >= connectTimeoutMillis && coverReadMs >= readTimeoutMillis) {
+            systemDnsClient
+        } else {
+            systemDnsClient.newBuilder()
+                .connectTimeout(coverConnectMs, TimeUnit.MILLISECONDS)
+                .readTimeout(coverReadMs, TimeUnit.MILLISECONDS)
                 .build()
         }
     }
@@ -342,12 +381,30 @@ class CloudflareAcceleratedCallFactory(
     private fun newSingleUrlCall(
         request: Request,
         useFastFailoverConnectTimeout: Boolean,
+        notifyMediaFailureOnSystemDns: Boolean = true,
     ): Call {
-        val fallbackClient = if (useFastFailoverConnectTimeout) fastFailoverSystemDnsClient else systemDnsClient
+        val isCoverAsset = WenkuImageRequests.extractCoverAidFromUrl(request.url.toString()) != null
+        val fallbackClient = when {
+            useFastFailoverConnectTimeout -> fastFailoverSystemDnsClient
+            isCoverAsset -> coverSystemDnsClient
+            else -> systemDnsClient
+        }
         val edgeRoute = edgeRouteProvider.currentActiveEdgeRouteOrNull()
         if (edgeRoute == null) {
             retireActivePinnedGenerationIfAny()
-            return fallbackClient.newCall(request)
+            val rawCall = fallbackClient.newCall(request)
+            val failureCallback = onDirectMediaNetworkFailure
+            return if (notifyMediaFailureOnSystemDns &&
+                failureCallback != null &&
+                WenkuImageRequests.isImmutableWenkuStaticAssetUrl(request.url.toString())
+            ) {
+                DirectFailureNotifyingCall(
+                    delegate = rawCall,
+                    onFailureNotified = { failureCallback(normalizeHost(request.url.host)) },
+                )
+            } else {
+                rawCall
+            }
         }
 
         val isIpv6Edge = edgeRoute.rawIpBytes.size == 16
@@ -356,16 +413,41 @@ class CloudflareAcceleratedCallFactory(
         }
 
         val initialHost = normalizeHost(request.url.host)
-        if (!shouldPinHost(initialHost)) {
+        if (!isPinningCandidateHostname(initialHost)) {
             return fallbackClient.newCall(request)
         }
 
         val pinnedGeneration = obtainPinnedGeneration(edgeRoute)
+        if (isHostCurrentlyBypassed(initialHost)) {
+            return fallbackClient.newCall(request)
+        }
+        val pinnedClientOverride = if (useFastFailoverConnectTimeout) {
+            val fastReadMs = minOf(readTimeoutMillis, mirrorFailoverReadTimeoutMillis).coerceAtLeast(2_000L)
+            if (fastReadMs < readTimeoutMillis) {
+                pinnedGeneration.client.newBuilder()
+                    .readTimeout(fastReadMs, TimeUnit.MILLISECONDS)
+                    .build()
+            } else {
+                null
+            }
+        } else if (isCoverAsset) {
+            val coverReadMs = minOf(readTimeoutMillis, coverReadTimeoutMillis).coerceAtLeast(2_000L)
+            if (coverReadMs < readTimeoutMillis) {
+                pinnedGeneration.client.newBuilder()
+                    .readTimeout(coverReadMs, TimeUnit.MILLISECONDS)
+                    .build()
+            } else {
+                null
+            }
+        } else {
+            null
+        }
         return FallbackDelegatingCall(
             factory = this,
             originalRequest = request,
             pinnedGeneration = pinnedGeneration,
             systemDnsClient = fallbackClient,
+            pinnedClientOverride = pinnedClientOverride,
         )
     }
 
@@ -418,10 +500,13 @@ class CloudflareAcceleratedCallFactory(
             return noRedirectSystemClient.newCall(request)
         }
         val initialHost = normalizeHost(request.url.host)
-        if (!shouldPinHost(initialHost)) {
+        if (!isPinningCandidateHostname(initialHost)) {
             return noRedirectSystemClient.newCall(request)
         }
         val pinnedGeneration = obtainPinnedGeneration(edgeRoute)
+        if (isHostCurrentlyBypassed(initialHost)) {
+            return noRedirectSystemClient.newCall(request)
+        }
         val noRedirectPinnedClient = pinnedGeneration.client.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
@@ -477,6 +562,36 @@ class CloudflareAcceleratedCallFactory(
         consecutiveTransientFailuresByHost.clear()
         preferredIllustrationMirror = null
         ipv6EdgeBypassedUntilMonoMs = 0L
+    }
+
+    private fun clearWenkuStaticHardBypasses() {
+        for (host in BUILTIN_WENKU_CF_STATIC_HOSTS) {
+            hardBypassedHostsUntilMonoMs.remove(host)
+        }
+        for (mirror in dynamicPictureMirrorsProvider()) {
+            hardBypassedHostsUntilMonoMs.remove(normalizeHost(mirror.host))
+        }
+    }
+
+    private fun shouldAttributePinnedFailureFromFallbackResponse(
+        request: Request,
+        fallbackResponse: Response,
+    ): Boolean {
+        if (!fallbackResponse.isSuccessful) return false
+        if (WenkuImageRequests.isImmutableWenkuStaticAssetUrl(request.url.toString())) {
+            val contentTypeOk = WenkuImageValidator.isValidImageContentType(fallbackResponse.header("Content-Type"))
+            if (!contentTypeOk || fallbackResponse.body.contentLength() == 0L) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun notifyDirectMediaFailureIfUnpinned(host: String) {
+        val callback = onDirectMediaNetworkFailure ?: return
+        if (edgeRouteProvider.currentActiveEdgeRouteOrNull() == null) {
+            runCatching { callback(normalizeHost(host)) }
+        }
     }
 
     internal fun currentPreferredIllustrationMirrorOrNull(): WenkuImageUrlPolicy.PictureMirrorEndpoint? {
@@ -582,7 +697,14 @@ class CloudflareAcceleratedCallFactory(
             }
 
             // A fresh Cloudflare IP generation gets a clean slate for transient timeouts, shared
-            // mirror choice, & IPv6 bulk cooldown while keeping hard non-CF host bypasses intact.
+            // mirror choice, & IPv6 bulk cooldown. When switching to a *different* candidate IP,
+            // also clear stale hard-bypasses for known Cloudflare-fronted Wenku8 static hosts
+            // (e.g. a TLS RST on the previous bad edge IP) while preserving hard-bypasses for
+            // unrelated non-Cloudflare third-party redirect hosts.
+            val switchedCandidateIp = current == null || current.candidateId != edgeRoute.candidateId
+            if (switchedCandidateIp) {
+                clearWenkuStaticHardBypasses()
+            }
             transientBypassedHostsUntilMonoMs.clear()
             consecutiveTransientFailuresByHost.clear()
             preferredIllustrationMirror = null
@@ -831,11 +953,13 @@ class CloudflareAcceleratedCallFactory(
                 throw IOException("Canceled")
             }
             val fallbackResponse = fallbackCall.execute()
-            // Only blame the pinned edge IP if System DNS actually succeeded; if BOTH pinned and
-            // System DNS fail (e.g. GFW RST against `pic.wenku8.com` or temporary loss of signal),
-            // avoid falsely poisoning the IPv6 edge for healthy hosts like `pic.777743.xyz`!
+            // Only blame the pinned edge IP if System DNS actually returned a valid 2xx response
+            // (and valid image headers for static assets). If System DNS returned 403/502 or an
+            // ISP captive-portal HTML page, do NOT poison the host into a 30-minute hard bypass!
             deferredPinnedIoFailure?.let { (failedHost, err) ->
-                recordIoFailure(failedHost, err)
+                if (factory.shouldAttributePinnedFailureFromFallbackResponse(originalRequest, fallbackResponse)) {
+                    recordIoFailure(failedHost, err)
+                }
             }
             return fallbackResponse
         }
@@ -925,7 +1049,9 @@ class CloudflareAcceleratedCallFactory(
                 object : Callback {
                     override fun onResponse(call: Call, response: Response) {
                         deferredPinnedIoFailure?.let { (failedHost, err) ->
-                            recordIoFailure(failedHost, err)
+                            if (factory.shouldAttributePinnedFailureFromFallbackResponse(originalRequest, response)) {
+                                recordIoFailure(failedHost, err)
+                            }
                         }
                         responseCallback.onResponse(this@FallbackDelegatingCall, response)
                     }
@@ -1104,7 +1230,11 @@ class CloudflareAcceleratedCallFactory(
                 val client = if (useFastConnect) factory.fastFailoverSystemDnsClient else factory.systemDnsClient
                 client.newCall(attemptRequest)
             } else {
-                factory.newSingleUrlCall(attemptRequest, useFastFailoverConnectTimeout = useFastConnect)
+                factory.newSingleUrlCall(
+                    request = attemptRequest,
+                    useFastFailoverConnectTimeout = useFastConnect,
+                    notifyMediaFailureOnSystemDns = false,
+                )
             }
         }
 
@@ -1120,8 +1250,19 @@ class CloudflareAcceleratedCallFactory(
             return true
         }
 
+        private fun isValidImageSuccessResponse(response: Response): Boolean {
+            if (!response.isSuccessful) return false
+            if (!WenkuImageValidator.isValidImageContentType(response.header("Content-Type"))) return false
+            if (response.body.contentLength() == 0L) return false
+            return true
+        }
+
         private fun shouldAdvanceToNextMirror(response: Response): Boolean {
             val code = response.code
+            if (response.isSuccessful) {
+                // Reached here only when Content-Type is non-image (e.g. ISP captive HTML page) or 0 B.
+                return true
+            }
             if (code in 500..599) return true
             if (code == 409 || code == 421) return true
             if (code == 403) {
@@ -1163,7 +1304,7 @@ class CloudflareAcceleratedCallFactory(
                 }
                 try {
                     val response = innerCall.execute()
-                    if (response.isSuccessful) {
+                    if (isValidImageSuccessResponse(response)) {
                         recordSuccessMirrorState(attemptHost)
                         return response
                     }
@@ -1176,6 +1317,9 @@ class CloudflareAcceleratedCallFactory(
                     if (canceled.get()) throw ioError
                     lastIoError = ioError
                     if (isFinalAttempt) {
+                        if (!directSystemDnsOnly) {
+                            factory.notifyDirectMediaFailureIfUnpinned(attemptHost)
+                        }
                         throw ioError
                     }
                 }
@@ -1214,7 +1358,7 @@ class CloudflareAcceleratedCallFactory(
                             responseCallback.onFailure(this@MirrorFallbackCall, IOException("Canceled"))
                             return
                         }
-                        if (response.isSuccessful) {
+                        if (isValidImageSuccessResponse(response)) {
                             recordSuccessMirrorState(attemptHost)
                             responseCallback.onResponse(this@MirrorFallbackCall, response)
                             return
@@ -1235,8 +1379,47 @@ class CloudflareAcceleratedCallFactory(
                         if (!isFinalAttempt) {
                             enqueueAttempt(index + 1, responseCallback)
                         } else {
+                            if (!directSystemDnsOnly) {
+                                factory.notifyDirectMediaFailureIfUnpinned(attemptHost)
+                            }
                             responseCallback.onFailure(this@MirrorFallbackCall, e)
                         }
+                    }
+                },
+            )
+        }
+    }
+
+    private class DirectFailureNotifyingCall(
+        private val delegate: Call,
+        private val onFailureNotified: () -> Unit,
+    ) : Call by delegate {
+
+        override fun clone(): Call = DirectFailureNotifyingCall(delegate.clone(), onFailureNotified)
+
+        override fun execute(): Response {
+            return try {
+                delegate.execute()
+            } catch (ioError: IOException) {
+                if (!delegate.isCanceled()) {
+                    onFailureNotified()
+                }
+                throw ioError
+            }
+        }
+
+        override fun enqueue(responseCallback: Callback) {
+            delegate.enqueue(
+                object : Callback {
+                    override fun onResponse(call: Call, response: Response) {
+                        responseCallback.onResponse(this@DirectFailureNotifyingCall, response)
+                    }
+
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (!delegate.isCanceled()) {
+                            onFailureNotified()
+                        }
+                        responseCallback.onFailure(this@DirectFailureNotifyingCall, e)
                     }
                 },
             )

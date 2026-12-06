@@ -104,6 +104,9 @@ class RelayRouteController(
     private val allowPassiveBackgroundProbing: Boolean = false,
     private val allowBootstrapRecoveryOnDefaultFailure: Boolean = false,
     private val allowAutoSelectOnEnable: Boolean = false,
+    private val networkTransitionDebounceMillis: Long = DEFAULT_NETWORK_TRANSITION_DEBOUNCE_MS,
+    private val directFailureRecoveryCooldownMillis: Long = DEFAULT_DIRECT_FAILURE_RECOVERY_COOLDOWN_MS,
+    private val onRouteBypassesShouldClear: () -> Unit = {},
     private val monotonicClockMillis: () -> Long = { SystemClock.elapsedRealtime() },
     private val wallClockEpochMillis: () -> Long = { System.currentTimeMillis() },
 ) : RelayRouteProvider, CloudflareEdgeRouteProvider {
@@ -112,6 +115,8 @@ class RelayRouteController(
         const val MAX_TOURNAMENT_PROBES: Int = 18
         const val MAX_TOURNAMENT_DURATION_MS: Long = 25_000L
         const val DEFAULT_AUTO_PROBE_GAP_MS: Long = 500L
+        const val DEFAULT_NETWORK_TRANSITION_DEBOUNCE_MS: Long = 350L
+        const val DEFAULT_DIRECT_FAILURE_RECOVERY_COOLDOWN_MS: Long = 45_000L
         const val MAX_LEASE_DURATION_MS: Long = 6L * 60L * 60L * 1_000L
         const val PROVISIONAL_RECOVERY_LEASE_MS: Long = 10L * 60L * 1_000L
         const val CANDIDATE_QUARANTINE_DURATION_MS: Long = 30L * 60L * 1_000L
@@ -119,8 +124,14 @@ class RelayRouteController(
         const val DIAGNOSTICS_DISABLED_COOLDOWN_MS: Long = 60L * 60L * 1_000L
         const val MAX_RECOVERY_CALLS: Int = 6
         const val MAX_RECOVERY_DURATION_MS: Long = 20_000L
-        const val MAX_DISCOVERY_SCREEN_CANDIDATES: Int = 4
+        const val MAX_DISCOVERY_SCREEN_CANDIDATES: Int = 6
+        const val MAX_DISCOVERY_SCREENING_DURATION_MS: Long = 12_000L
+        const val MAX_DISCOVERY_WARM_DURATION_MS: Long = 6_000L
         const val MAX_DISCOVERY_DURATION_MS: Long = 20_000L
+        const val DISCOVERY_PROBE_CONNECT_TIMEOUT_MS: Long = 2_500L
+        const val DISCOVERY_PROBE_READ_TIMEOUT_MS: Long = 4_000L
+        const val DISCOVERY_PROBE_CALL_TIMEOUT_MS: Long = 5_000L
+        const val MAX_OPT_IN_FOREGROUND_YIELD_MS: Long = 300L
         const val MIN_IMPROVEMENT_ABSOLUTE_MS: Long = 30L
     }
 
@@ -165,6 +176,7 @@ class RelayRouteController(
     @Volatile private var recordedCandidateRecord: RecordedCandidateRecord? = null
     @Volatile private var lastObservedNetwork: NetworkSnapshot? = null
     @Volatile private var lastFullTournamentAtMonotonicMs: Long? = null
+    @Volatile private var lastDirectFailureRecoveryAtMonotonicMs: Long? = null
     @Volatile private var diagnosticsPausedUntilMonotonicMs: Long? = null
     @Volatile private var activeBackgroundJob: Job? = null
 
@@ -176,6 +188,15 @@ class RelayRouteController(
 
     private val _recordedCandidateSummary = MutableStateFlow<RecordedCandidateSummary?>(null)
     val recordedCandidateSummary: StateFlow<RecordedCandidateSummary?> = _recordedCandidateSummary.asStateFlow()
+
+    /**
+     * Monotonically advancing generation counter that increments strictly whenever a verified
+     * preferred Cloudflare edge IP becomes active ([activeLease] set to non-null). Observed by
+     * viewport-scoped image loaders so visible failed covers/illustrations automatically recover
+     * without disturbing already-cached images or off-screen screens.
+     */
+    private val _activeEdgeRouteGeneration = MutableStateFlow(0L)
+    val activeEdgeRouteGeneration: StateFlow<Long> = _activeEdgeRouteGeneration.asStateFlow()
 
     init {
         // Observe live network transitions to revoke stale route leases immediately.
@@ -252,6 +273,7 @@ class RelayRouteController(
                     leaseExpiresAtMonotonicMs = validRecord.expiresAtMonotonicMs,
                     baselineSetupMs = validRecord.baselineSetupMs,
                 )
+                _activeEdgeRouteGeneration.value = nextGen
                 _uiState.value = AutoRoutingModeState.OptimizedRouteActive(
                     candidateId = validRecord.candidate.id,
                     manifestRevision = validRecord.manifestRevision,
@@ -281,6 +303,7 @@ class RelayRouteController(
                     applyIfEnabled = true,
                     invokedFromManualCheck = false,
                     userInitiated = triggeredByUser,
+                    optInRouteEstablishment = true,
                 )
             }
         }
@@ -370,12 +393,44 @@ class RelayRouteController(
     }
 
     /**
+     * Triggers bounded edge-route discovery when `"自动优化连接"` is enabled, no preferred IP
+     * lease is currently active, and direct media/cover/illustration traffic fails on System DNS.
+     * Rate-limited by [directFailureRecoveryCooldownMillis] and coalesced against in-flight jobs.
+     */
+    fun triggerRecoveryIfEnabledWithoutLease() {
+        if (!userAutoOptimizeEnabled) return
+        if (!allowAutoSelectOnEnable && !allowBootstrapRecoveryOnDefaultFailure) return
+        if (currentActiveEdgeRouteOrNull() != null) return
+        if (endpointResolutionProvider() !is DiagnosticsEndpointResolution.Available) return
+        if (manualDiagnosticsActiveCount.get() > 0) return
+        if (activeBackgroundJob?.isActive == true) return
+        val nowMono = monotonicClockMillis()
+        if (isDiagnosticsPausedAt(nowMono)) return
+        val lastAt = lastDirectFailureRecoveryAtMonotonicMs
+        if (lastAt != null && nowMono - lastAt < directFailureRecoveryCooldownMillis) return
+        val currentNet = networkObserver.currentSnapshot()
+        if (!currentNet.isConnected) return
+
+        lastDirectFailureRecoveryAtMonotonicMs = nowMono
+        _uiState.value = AutoRoutingModeState.ComparingConnections
+        activeBackgroundJob = applicationScope.launch {
+            discoverAndRecordPreferredCandidate(
+                applyIfEnabled = true,
+                invokedFromManualCheck = false,
+                userInitiated = false,
+                optInRouteEstablishment = true,
+            )
+        }
+    }
+
+    /**
      * Restores default system-DNS routing and clears recorded candidate overrides without consuming
      * relay quota unless [triggerTournamentNow] is explicitly requested.
      */
     fun resetToDefaultAndReevaluate(triggerTournamentNow: Boolean = false) {
         activeBackgroundJob?.cancel()
         quarantinedUntilMonotonicById.clear()
+        lastDirectFailureRecoveryAtMonotonicMs = null
         var poolToEvict: ConnectionPool? = null
         synchronized(routeStateLock) {
             activeLease = null
@@ -385,6 +440,7 @@ class RelayRouteController(
             generationCounter.incrementAndGet()
             refreshUiStateLocked()
         }
+        runCatching { onRouteBypassesShouldClear() }
         poolToEvict?.let { OkHttpProbeTransport.evictPoolSafely(it) }
         if (triggerTournamentNow) {
             activeBackgroundJob = applicationScope.launch {
@@ -392,6 +448,7 @@ class RelayRouteController(
                     applyIfEnabled = userAutoOptimizeEnabled,
                     invokedFromManualCheck = false,
                     userInitiated = true,
+                    optInRouteEstablishment = true,
                 )
             }
         }
@@ -492,6 +549,7 @@ class RelayRouteController(
                     applyIfEnabled = true,
                     invokedFromManualCheck = false,
                     userInitiated = false,
+                    optInRouteEstablishment = true,
                 )
             }
         }
@@ -917,6 +975,7 @@ class RelayRouteController(
                         leaseExpiresAtMonotonicMs = publishNowMono + leaseDurationMs,
                         baselineSetupMs = baselineSetupMs,
                     )
+                    _activeEdgeRouteGeneration.value = newGen
                     _uiState.value = AutoRoutingModeState.OptimizedRouteActive(
                         candidateId = bestChallenger.candidate.id,
                         manifestRevision = manifest.revision,
@@ -951,6 +1010,7 @@ class RelayRouteController(
         applyIfEnabled: Boolean = true,
         invokedFromManualCheck: Boolean = false,
         userInitiated: Boolean = false,
+        optInRouteEstablishment: Boolean = false,
     ): RecordedCandidateSummary? = controllerMutex.withLock {
         val resolution = endpointResolutionProvider()
         if (resolution !is DiagnosticsEndpointResolution.Available) {
@@ -970,7 +1030,12 @@ class RelayRouteController(
             refreshUiState()
             return@withLock null
         }
-        if (!userInitiated && (baselineNetwork.isPowerSaveMode || baselineNetwork.isDataSaverRestricted)) {
+        // Only suppress purely speculative passive probes on Power Save / Data Saver;
+        // explicit user-triggered or opted-in route establishment (cold start / network transition
+        // while the user has "自动优化连接" turned ON) must not silently abort to default DNS.
+        if (!userInitiated && !optInRouteEstablishment &&
+            (baselineNetwork.isPowerSaveMode || baselineNetwork.isDataSaverRestricted)
+        ) {
             refreshUiState()
             return@withLock null
         }
@@ -998,7 +1063,7 @@ class RelayRouteController(
             return@withLock null
         }
 
-        val eligibleCandidates = selectBalancedCandidatesForScreening(
+        val eligibleCandidates = selectDiscoveryCandidates(
             allCandidates = manifest.sampleCandidates(),
             nowMono = nowMono,
             maxCount = MAX_DISCOVERY_SCREEN_CANDIDATES,
@@ -1015,19 +1080,34 @@ class RelayRouteController(
         val startedAtMono = monotonicClockMillis()
         val poolsToEvict = mutableListOf<ConnectionPool>()
 
-        fun canContinueDiscovery(): Boolean {
+        fun canContinueWithin(phaseStartMono: Long, maxDurationMs: Long): Boolean {
             if (!invokedFromManualCheck && manualDiagnosticsActiveCount.get() > 0) return false
-            if (monotonicClockMillis() - startedAtMono >= MAX_DISCOVERY_DURATION_MS) return false
+            if (monotonicClockMillis() - phaseStartMono >= maxDurationMs) return false
             if (networkObserver.currentSnapshot().hasTransitionedFrom(baselineNetwork)) return false
             return true
         }
 
-        suspend fun runDiscoveryProbe(armConfig: ProbeArmConfig, sampleIndex: Int): ProbeSampleResult? {
-            while (!userInitiated && foregroundInFlightCount.get() > 0) {
-                if (!canContinueDiscovery()) return null
-                delay(50L)
+        suspend fun runDiscoveryProbe(
+            armConfig: ProbeArmConfig,
+            sampleIndex: Int,
+            phaseStartMono: Long,
+            phaseMaxDurationMs: Long,
+            skipGapDelay: Boolean = false,
+        ): ProbeSampleResult? {
+            if (!userInitiated && foregroundInFlightCount.get() > 0) {
+                val yieldStartMono = monotonicClockMillis()
+                val maxYieldMs = if (optInRouteEstablishment && activeLease == null) {
+                    MAX_OPT_IN_FOREGROUND_YIELD_MS
+                } else {
+                    phaseMaxDurationMs
+                }
+                while (foregroundInFlightCount.get() > 0) {
+                    if (!canContinueWithin(phaseStartMono, phaseMaxDurationMs)) return null
+                    if (monotonicClockMillis() - yieldStartMono >= maxYieldMs) break
+                    delay(50L)
+                }
             }
-            if (!canContinueDiscovery()) return null
+            if (!canContinueWithin(phaseStartMono, phaseMaxDurationMs)) return null
             if (!userInitiated) {
                 val budgetOk = routingLocalStore.tryConsumeAutomaticProbeBudget(
                     nowEpochMs = wallClockEpochMillis(),
@@ -1052,7 +1132,7 @@ class RelayRouteController(
             if (sample.observedProxyType != Proxy.Type.DIRECT) {
                 return null
             }
-            if (autoProbeGapMillis > 0L && canContinueDiscovery()) {
+            if (!skipGapDelay && autoProbeGapMillis > 0L && canContinueWithin(phaseStartMono, phaseMaxDurationMs)) {
                 delay(autoProbeGapMillis)
             }
             return sample
@@ -1067,7 +1147,15 @@ class RelayRouteController(
         var retainedWinnerPool: ConnectionPool? = null
         try {
             val screened = mutableListOf<ScreenedDiscoveryCandidate>()
+            var consecutiveFailuresAfterHit = 0
             for ((idx, candidate) in eligibleCandidates.withIndex()) {
+                if (screened.size >= 2) break
+                if (screened.isNotEmpty() && consecutiveFailuresAfterHit >= 2) break
+                if (screened.isNotEmpty() &&
+                    monotonicClockMillis() - startedAtMono >= MAX_DISCOVERY_SCREENING_DURATION_MS
+                ) {
+                    break
+                }
                 val pool = ConnectionPool(2, 60, TimeUnit.SECONDS).also { poolsToEvict.add(it) }
                 val sample = runDiscoveryProbe(
                     armConfig = ProbeArmConfig(
@@ -1079,12 +1167,20 @@ class RelayRouteController(
                         ),
                         fastFallback = false,
                         connectionPool = pool,
+                        connectTimeoutMillis = DISCOVERY_PROBE_CONNECT_TIMEOUT_MS,
+                        readTimeoutMillis = DISCOVERY_PROBE_READ_TIMEOUT_MS,
+                        callTimeoutMillis = DISCOVERY_PROBE_CALL_TIMEOUT_MS,
                     ),
                     sampleIndex = 100 + idx,
+                    phaseStartMono = startedAtMono,
+                    phaseMaxDurationMs = if (screened.isEmpty()) MAX_DISCOVERY_DURATION_MS else MAX_DISCOVERY_SCREENING_DURATION_MS,
                 ) ?: break
 
                 if (sample.isAuthenticatedCandidateProbeSuccess()) {
                     screened.add(ScreenedDiscoveryCandidate(candidate, sample, pool))
+                    consecutiveFailuresAfterHit = 0
+                } else if (screened.isNotEmpty()) {
+                    consecutiveFailuresAfterHit += 1
                 }
             }
 
@@ -1108,20 +1204,44 @@ class RelayRouteController(
                 fastestOverall
             }
 
-            // Verify warm HTTP/2 connection reuse on the winning candidate's pool before recording/promoting.
-            val warmSample = runDiscoveryProbe(
-                armConfig = ProbeArmConfig(
-                    armId = "discover_warm:${best.candidate.id}",
-                    dnsPolicy = ProbeDnsPolicy.PinnedCandidate(
-                        candidateId = best.candidate.id,
-                        relayHostname = endpoint.relayHost,
-                        rawIpBytes = best.candidate.rawIpBytes,
-                    ),
-                    fastFallback = false,
-                    connectionPool = best.pool,
+            // Verify warm HTTP/2 connection reuse on the winning candidate's pool using an
+            // independent budget so slow/dead peers screened later never starve the winner!
+            val warmPhaseStartedAtMono = monotonicClockMillis()
+            val warmArmConfig = ProbeArmConfig(
+                armId = "discover_warm:${best.candidate.id}",
+                dnsPolicy = ProbeDnsPolicy.PinnedCandidate(
+                    candidateId = best.candidate.id,
+                    relayHostname = endpoint.relayHost,
+                    rawIpBytes = best.candidate.rawIpBytes,
                 ),
-                sampleIndex = 110,
+                fastFallback = false,
+                connectionPool = best.pool,
+                connectTimeoutMillis = DISCOVERY_PROBE_CONNECT_TIMEOUT_MS,
+                readTimeoutMillis = DISCOVERY_PROBE_READ_TIMEOUT_MS,
+                callTimeoutMillis = DISCOVERY_PROBE_CALL_TIMEOUT_MS,
             )
+            var warmSample = runDiscoveryProbe(
+                armConfig = warmArmConfig,
+                sampleIndex = 110,
+                phaseStartMono = warmPhaseStartedAtMono,
+                phaseMaxDurationMs = MAX_DISCOVERY_WARM_DURATION_MS,
+                skipGapDelay = true,
+            )
+            // If carrier NAT or edge idle timeout closed `best.pool`'s initial socket while other
+            // candidates were screened, `warmSample` just established a fresh live socket on
+            // `best.pool` — issue one immediate back-to-back check to confirm genuine reuse.
+            if (warmSample != null &&
+                warmSample.isAuthenticatedCandidateProbeSuccess() &&
+                !warmSample.connectionReused
+            ) {
+                warmSample = runDiscoveryProbe(
+                    armConfig = warmArmConfig,
+                    sampleIndex = 111,
+                    phaseStartMono = warmPhaseStartedAtMono,
+                    phaseMaxDurationMs = MAX_DISCOVERY_WARM_DURATION_MS,
+                    skipGapDelay = true,
+                )
+            }
             if (warmSample == null ||
                 !warmSample.isAuthenticatedCandidateProbeSuccess() ||
                 !warmSample.connectionReused
@@ -1182,6 +1302,7 @@ class RelayRouteController(
                         leaseExpiresAtMonotonicMs = publishNowMono + leaseDurationMs,
                         baselineSetupMs = baselineSetupMs,
                     )
+                    _activeEdgeRouteGeneration.value = nextGen
                     _uiState.value = AutoRoutingModeState.OptimizedRouteActive(
                         candidateId = best.candidate.id,
                         manifestRevision = manifest.revision,
@@ -1309,6 +1430,7 @@ class RelayRouteController(
                             leaseExpiresAtMonotonicMs = provisionalMono + leaseMs,
                             baselineSetupMs = null,
                         )
+                        _activeEdgeRouteGeneration.value = nextGen
                         _uiState.value = AutoRoutingModeState.OptimizedRouteActive(
                             candidateId = candidate.id,
                             manifestRevision = manifest.revision,
@@ -1337,6 +1459,38 @@ class RelayRouteController(
 
     private fun ProbeSampleResult.isAuthenticatedCandidateProbeSuccess(): Boolean {
         return succeeded && serverPayload?.schema == OkHttpProbeTransport.PROBE_SCHEMA_V1
+    }
+
+    /**
+     * Selects up to [maxCount] non-quarantined candidates weighted 2:1 toward IPv4 (e.g. `4 IPv4 +
+     * 2 IPv6` for `maxCount = 6`, interleaved `v4, v4, v6, ...`) so cellular IPv6 blackholes cannot
+     * monopolize half of the discovery budget while still probing IPv6 when IPv4 is slow/blocked.
+     */
+    private fun selectDiscoveryCandidates(
+        allCandidates: List<CandidateIpEntry>,
+        nowMono: Long,
+        maxCount: Int,
+    ): List<CandidateIpEntry> {
+        val available = allCandidates.filter { entry ->
+            val quarantinedUntil = quarantinedUntilMonotonicById[entry.id] ?: 0L
+            nowMono >= quarantinedUntil
+        }
+        if (available.size <= maxCount) return available
+
+        val offset = (rotationCursor.getAndIncrement() and Int.MAX_VALUE) % available.size
+        val rotated = available.drop(offset) + available.take(offset)
+
+        val v4Queue = ArrayDeque(rotated.filter { it.family == IpAddressFamily.IPV4 })
+        val v6Queue = ArrayDeque(rotated.filter { it.family == IpAddressFamily.IPV6 })
+        val picked = ArrayList<CandidateIpEntry>(maxCount)
+
+        while (picked.size < maxCount && (v4Queue.isNotEmpty() || v6Queue.isNotEmpty())) {
+            repeat(2) {
+                if (v4Queue.isNotEmpty() && picked.size < maxCount) picked.add(v4Queue.removeFirst())
+            }
+            if (v6Queue.isNotEmpty() && picked.size < maxCount) picked.add(v6Queue.removeFirst())
+        }
+        return picked
     }
 
     private fun selectBalancedCandidatesForScreening(
@@ -1387,6 +1541,7 @@ class RelayRouteController(
     private fun revokeActiveOverrideOnNetworkTransition() {
         activeBackgroundJob?.cancel()
         quarantinedUntilMonotonicById.clear()
+        lastDirectFailureRecoveryAtMonotonicMs = null
         synchronized(recentPassiveSetupTimesMs) { recentPassiveSetupTimesMs.clear() }
         var poolToEvict: ConnectionPool? = null
         synchronized(routeStateLock) {
@@ -1399,6 +1554,7 @@ class RelayRouteController(
             _recordedCandidateSummary.value = null
             refreshUiStateLocked()
         }
+        runCatching { onRouteBypassesShouldClear() }
         poolToEvict?.let { OkHttpProbeTransport.evictPoolSafely(it) }
 
         val currentNet = networkObserver.currentSnapshot()
@@ -1410,10 +1566,14 @@ class RelayRouteController(
         ) {
             _uiState.value = AutoRoutingModeState.ComparingConnections
             activeBackgroundJob = applicationScope.launch {
+                if (networkTransitionDebounceMillis > 0L) {
+                    delay(networkTransitionDebounceMillis)
+                }
                 discoverAndRecordPreferredCandidate(
                     applyIfEnabled = true,
                     invokedFromManualCheck = false,
                     userInitiated = false,
+                    optInRouteEstablishment = true,
                 )
             }
         }

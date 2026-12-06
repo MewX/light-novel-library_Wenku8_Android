@@ -101,6 +101,9 @@ class AppContainer(context: Context) {
      * automatically ride that preferred Cloudflare Anycast IP on an isolated connection pool with
      * transparent per-host fallback to [Dns.SYSTEM] (never polluting the relay lease).
      */
+    @Volatile
+    private var initializedDirectGetCallFactory: CloudflareAcceleratedCallFactory? = null
+
     val sharedDirectGetCallFactory: CloudflareAcceleratedCallFactory by lazy {
         CloudflareAcceleratedCallFactory(
             baseOkHttpClient = sharedBaseOkHttpClient,
@@ -108,7 +111,10 @@ class AppContainer(context: Context) {
             systemDns = Dns.SYSTEM,
             networkInterceptors = listOf(WenkuImmutableImageCacheInterceptor),
             dynamicPictureMirrorsProvider = { manifestRepository.currentDynamicPictureMirrorsOrEmpty() },
-        )
+            onDirectMediaNetworkFailure = { relayRouteController.triggerRecoveryIfEnabledWithoutLease() },
+        ).also { factory ->
+            initializedDirectGetCallFactory = factory
+        }
     }
 
     // =========================================================================
@@ -178,6 +184,7 @@ class AppContainer(context: Context) {
             stalledDnsGuard = stalledDnsGuard,
             allowBootstrapRecoveryOnDefaultFailure = true,
             allowAutoSelectOnEnable = true,
+            onRouteBypassesShouldClear = { initializedDirectGetCallFactory?.clearHostBypasses() },
         ).also { controller ->
             applicationScope.launch {
                 userPreferencesRepository.preferencesFlow
@@ -188,6 +195,16 @@ class AppContainer(context: Context) {
                     }
             }
         }
+    }
+
+    /**
+     * Eagerly starts observing the persisted `"自动优化连接"` preference on cold start so route
+     * discovery begins immediately instead of racing lazily behind first-frame cover/API requests.
+     */
+    fun triggerStartupNetworkRoutingSync() {
+        // Touching `relayRouteController` starts its DataStore preference & network-transition
+        // collectors immediately on `applicationScope`.
+        relayRouteController
     }
 
     private val hasTriggeredSoftUpdateHintCheck = java.util.concurrent.atomic.AtomicBoolean(false)
