@@ -71,6 +71,7 @@ import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.data.donor.DonorEntitlementRepository
 import org.mewx.wenku8.data.donor.DonorEntitlementState
 import org.mewx.wenku8.data.donor.DonorEntryMode
+import org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig
 import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.data.migration.LegacyMigrationCoordinator
@@ -119,6 +120,7 @@ object ProfileStudioTestTags {
     const val EDGE_DIST_SLIDER = "profile_edge_dist_slider"
     const val RESET_TYPOGRAPHY_BUTTON = "profile_reset_typography_button"
     const val CAPTION_LAYOUT_CALIBRATE_BUTTON = "profile_caption_layout_calibrate_button"
+    const val APPEARANCE_STUDIO_OPEN_BUTTON = "profile_appearance_studio_open_button"
     const val VOLUME_PAGING_SWITCH = "profile_volume_paging_switch"
     const val FAST_CLEAN_BUTTON = "profile_fast_clean_button"
     const val DEEP_CLEAN_BUTTON = "profile_deep_clean_button"
@@ -207,6 +209,7 @@ fun ProfileAndStudioScreen(
         pageEdgeDistanceDp: Int,
     ) -> Unit = { _, _, _, _ -> },
     onReaderCaptionLayoutChanged: (ReaderCaptionLayoutConfig) -> Unit = {},
+    onReaderAppearanceChanged: (ReaderAppearanceConfig) -> Unit = {},
     onReaderCustomFontPathChanged: (String) -> Unit = {},
     onReaderCustomBackgroundPathChanged: (String) -> Unit = {},
     onVolumeKeyPagingChanged: (Boolean) -> Unit = {},
@@ -263,6 +266,7 @@ fun ProfileAndStudioScreen(
             onEinkModeChanged = onEinkModeChanged,
             onReaderTypographyChanged = onReaderTypographyChanged,
             onReaderCaptionLayoutChanged = onReaderCaptionLayoutChanged,
+            onReaderAppearanceChanged = onReaderAppearanceChanged,
             onReaderCustomFontPathChanged = onReaderCustomFontPathChanged,
             onReaderCustomBackgroundPathChanged = onReaderCustomBackgroundPathChanged,
             onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,

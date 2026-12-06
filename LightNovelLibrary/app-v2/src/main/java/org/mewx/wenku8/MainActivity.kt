@@ -341,6 +341,16 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
                                         preferencesRepository.setReaderPaperPreset(preset)
                                     }
                                 },
+                                onReaderAppearanceChanged = { appearance ->
+                                    coroutineScope.launch {
+                                        preferencesRepository.setReaderAppearanceConfig(appearance)
+                                    }
+                                },
+                                onToggleReaderDayNight = {
+                                    coroutineScope.launch {
+                                        preferencesRepository.toggleReaderDayNight()
+                                    }
+                                },
                                 onReaderKeepScreenOnChanged = { enabled ->
                                     coroutineScope.launch {
                                         preferencesRepository.setReaderKeepScreenOn(enabled)

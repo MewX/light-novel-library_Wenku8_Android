@@ -109,6 +109,7 @@ import org.mewx.wenku8.data.donor.DonorEntitlementRepository
 import org.mewx.wenku8.data.donor.DonorEntitlementState
 import org.mewx.wenku8.data.donor.DonorEntryMode
 import org.mewx.wenku8.data.local.db.Wenku8Database
+import org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig
 import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.data.migration.LegacyMigrationCoordinator
@@ -439,6 +440,8 @@ fun AdaptiveMainScaffold(
     onReaderPageTurnModeChanged: (ReaderPageTurnMode) -> Unit = {},
     onReaderColumnModeChanged: (ReaderColumnMode) -> Unit = {},
     onReaderPaperPresetChanged: (ReaderPaperPreset) -> Unit = {},
+    onReaderAppearanceChanged: (ReaderAppearanceConfig) -> Unit = {},
+    onToggleReaderDayNight: (() -> Unit)? = null,
     onReaderKeepScreenOnChanged: (Boolean) -> Unit = {},
     onReaderEdgeBrightnessDragChanged: (Boolean) -> Unit = {},
     onVolumeKeyPagingChanged: (Boolean) -> Unit = {},
@@ -1486,6 +1489,7 @@ fun AdaptiveMainScaffold(
                                                 onEinkModeChanged = onEinkModeChanged,
                                                 onReaderTypographyChanged = onReaderTypographyChanged,
                                                 onReaderCaptionLayoutChanged = onReaderCaptionLayoutChanged,
+                                                onReaderAppearanceChanged = onReaderAppearanceChanged,
                                                 onReaderCustomFontPathChanged = onReaderCustomFontPathChanged,
                                                 onReaderCustomBackgroundPathChanged = onReaderCustomBackgroundPathChanged,
                                                 onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
@@ -1662,6 +1666,7 @@ fun AdaptiveMainScaffold(
                                                     onEinkModeChanged = onEinkModeChanged,
                                                     onReaderTypographyChanged = onReaderTypographyChanged,
                                                     onReaderCaptionLayoutChanged = onReaderCaptionLayoutChanged,
+                                                    onReaderAppearanceChanged = onReaderAppearanceChanged,
                                                     onReaderCustomFontPathChanged = onReaderCustomFontPathChanged,
                                                     onReaderCustomBackgroundPathChanged = onReaderCustomBackgroundPathChanged,
                                                     onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
@@ -1855,6 +1860,7 @@ fun AdaptiveMainScaffold(
                                 onEinkModeChanged = onEinkModeChanged,
                                 onReaderTypographyChanged = onReaderTypographyChanged,
                                 onReaderCaptionLayoutChanged = onReaderCaptionLayoutChanged,
+                                onReaderAppearanceChanged = onReaderAppearanceChanged,
                                 onReaderCustomFontPathChanged = onReaderCustomFontPathChanged,
                                 onReaderCustomBackgroundPathChanged = onReaderCustomBackgroundPathChanged,
                                 onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
@@ -1979,6 +1985,8 @@ fun AdaptiveMainScaffold(
                                     onReaderColumnModeChanged = onReaderColumnModeChanged,
                                     onScreenOrientationModeSelected = onScreenOrientationModeSelected,
                                     onReaderPaperPresetChanged = onReaderPaperPresetChanged,
+                                    onReaderAppearanceChanged = onReaderAppearanceChanged,
+                                    onToggleReaderDayNight = onToggleReaderDayNight,
                                     onThemeModeSelected = onThemeModeSelected,
                                     onReaderKeepScreenOnChanged = onReaderKeepScreenOnChanged,
                                     onReaderEdgeBrightnessDragChanged = onReaderEdgeBrightnessDragChanged,
@@ -2328,6 +2336,7 @@ private fun MainDestinationBody(
         pageEdgeDistanceDp: Int,
     ) -> Unit,
     onReaderCaptionLayoutChanged: (ReaderCaptionLayoutConfig) -> Unit = {},
+    onReaderAppearanceChanged: (ReaderAppearanceConfig) -> Unit = {},
     onReaderCustomFontPathChanged: (String) -> Unit,
     onReaderCustomBackgroundPathChanged: (String) -> Unit,
     onVolumeKeyPagingChanged: (Boolean) -> Unit,
@@ -2512,6 +2521,7 @@ private fun MainDestinationBody(
             onEinkModeChanged = onEinkModeChanged,
             onReaderTypographyChanged = onReaderTypographyChanged,
             onReaderCaptionLayoutChanged = onReaderCaptionLayoutChanged,
+            onReaderAppearanceChanged = onReaderAppearanceChanged,
             onReaderCustomFontPathChanged = onReaderCustomFontPathChanged,
             onReaderCustomBackgroundPathChanged = onReaderCustomBackgroundPathChanged,
             onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,

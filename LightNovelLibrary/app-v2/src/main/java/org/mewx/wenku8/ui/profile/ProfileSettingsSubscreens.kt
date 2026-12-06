@@ -85,6 +85,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -115,6 +116,7 @@ import org.mewx.wenku8.BuildConfig
 import org.mewx.wenku8.R
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.data.donor.DonorEntryMode
+import org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig
 import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.data.local.preferences.resolveEffectiveTypographySliderRange
@@ -137,9 +139,15 @@ import org.mewx.wenku8.data.repository.StorageAndCacheRepository
 import org.mewx.wenku8.reader.model.ReaderColumnMode
 import org.mewx.wenku8.ui.components.TooltipIconButton
 import org.mewx.wenku8.ui.navigation.DefaultHomeDestination
+import org.mewx.wenku8.ui.reader.ReaderAppearanceFullscreenStudioOverlay
 import org.mewx.wenku8.ui.reader.ReaderCaptionFullscreenCalibrationOverlay
+import org.mewx.wenku8.ui.reader.drawReaderPaperBackground
+import org.mewx.wenku8.ui.reader.rememberCustomBackgroundImageRequest
+import org.mewx.wenku8.ui.reader.rememberReaderParchmentAssets
+import org.mewx.wenku8.ui.reader.resolveReaderAppearanceSummaryText
 import org.mewx.wenku8.ui.reader.resolveReaderCaptionLayoutSummaryText
 import org.mewx.wenku8.ui.reader.resolveReaderFlowBodyTextStyle
+import org.mewx.wenku8.ui.reader.resolveReaderVisualPalette
 import org.mewx.wenku8.ui.theme.AppScreenOrientationMode
 import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
@@ -476,8 +484,9 @@ fun ProfileSettingsSubscreen(
         pageEdgeDistanceDp: Int,
     ) -> Unit,
     onReaderCaptionLayoutChanged: (ReaderCaptionLayoutConfig) -> Unit = {},
+    onReaderAppearanceChanged: (ReaderAppearanceConfig) -> Unit = {},
     onReaderCustomFontPathChanged: (String) -> Unit,
-    onReaderCustomBackgroundPathChanged: (String) -> Unit,
+    onReaderCustomBackgroundPathChanged: (String) -> Unit = {},
     onVolumeKeyPagingChanged: (Boolean) -> Unit,
     onScreenOrientationModeSelected: (AppScreenOrientationMode) -> Unit = {},
     onReaderColumnModeChanged: (ReaderColumnMode) -> Unit = {},
@@ -496,8 +505,12 @@ fun ProfileSettingsSubscreen(
 ) {
     var isCustomCacheCleanOpen by rememberSaveable(section) { mutableStateOf(false) }
     var isCaptionCalibrationOpen by rememberSaveable(section) { mutableStateOf(false) }
+    var isAppearanceStudioOpen by rememberSaveable(section) { mutableStateOf(false) }
     val handleBack: () -> Unit = {
         when {
+            section == ProfileSettingsSection.READER_TYPOGRAPHY && isAppearanceStudioOpen -> {
+                isAppearanceStudioOpen = false
+            }
             section == ProfileSettingsSection.READER_TYPOGRAPHY && isCaptionCalibrationOpen -> {
                 isCaptionCalibrationOpen = false
             }
@@ -509,7 +522,7 @@ fun ProfileSettingsSubscreen(
             }
         }
     }
-    BackHandler(enabled = !isCaptionCalibrationOpen, onBack = handleBack)
+    BackHandler(enabled = !isCaptionCalibrationOpen && !isAppearanceStudioOpen, onBack = handleBack)
 
     val backLabel = stringResource(R.string.action_back)
     val topBarTitle = if (section == ProfileSettingsSection.STORAGE_AND_BACKUP && isCustomCacheCleanOpen) {
@@ -580,8 +593,8 @@ fun ProfileSettingsSubscreen(
                         storageAndCacheRepository = storageAndCacheRepository,
                         onTypographyChanged = onReaderTypographyChanged,
                         onOpenCaptionCalibration = { isCaptionCalibrationOpen = true },
+                        onOpenAppearanceStudio = { isAppearanceStudioOpen = true },
                         onCustomFontPathChanged = onReaderCustomFontPathChanged,
-                        onCustomBackgroundPathChanged = onReaderCustomBackgroundPathChanged,
                         onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
                         onReaderColumnModeChanged = onReaderColumnModeChanged,
                         modifier = containerModifier,
@@ -639,6 +652,21 @@ fun ProfileSettingsSubscreen(
                 preferences = preferences,
                 onCaptionLayoutChanged = onReaderCaptionLayoutChanged,
                 onDismiss = { isCaptionCalibrationOpen = false },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        if (section == ProfileSettingsSection.READER_TYPOGRAPHY && isAppearanceStudioOpen) {
+            ReaderAppearanceFullscreenStudioOverlay(
+                preferences = preferences,
+                storageAndCacheRepository = storageAndCacheRepository,
+                onAppearanceChanged = { updated ->
+                    onReaderAppearanceChanged(updated)
+                    if (updated.customBackgroundPath != preferences.readerCustomBackgroundPath) {
+                        onReaderCustomBackgroundPathChanged(updated.customBackgroundPath)
+                    }
+                },
+                onDismiss = { isAppearanceStudioOpen = false },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -794,6 +822,11 @@ private fun AppearanceSettingsBody(
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Text(
+                        text = stringResource(R.string.theme_section_reader_decoupled_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -839,14 +872,15 @@ private fun ReaderTypographySettingsBody(
         pageEdgeDistanceDp: Int,
     ) -> Unit,
     onOpenCaptionCalibration: () -> Unit = {},
+    onOpenAppearanceStudio: () -> Unit = {},
     onCustomFontPathChanged: (String) -> Unit,
-    onCustomBackgroundPathChanged: (String) -> Unit,
     onVolumeKeyPagingChanged: (Boolean) -> Unit,
     onReaderColumnModeChanged: (ReaderColumnMode) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
+    val isEinkMode = LocalEinkMode.current
     val typographyBounds = resolveReaderTypographyBounds(
         smallestScreenWidthDp = configuration.smallestScreenWidthDp,
         screenWidthDp = configuration.screenWidthDp,
@@ -876,42 +910,27 @@ private fun ReaderTypographySettingsBody(
         }
     }
 
-    val customReaderBgLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null && storageAndCacheRepository != null) {
-            coroutineScope.launch {
-                assetErrorText = null
-                storageAndCacheRepository.importCustomAsset(
-                    contentResolver = context.contentResolver,
-                    sourceUri = uri,
-                    slot = CustomAssetSlot.READER_BACKGROUND,
-                ).onSuccess { savedFile ->
-                    onCustomBackgroundPathChanged(savedFile.absolutePath)
-                }
-            }
-        }
+    val previewAppearance = preferences.readerAppearanceConfig
+    val previewPalette = remember(
+        previewAppearance,
+        isEinkMode,
+        preferences.readerCustomFontPath,
+    ) {
+        resolveReaderVisualPalette(
+            appearance = previewAppearance,
+            isEinkMode = isEinkMode,
+            customFontPath = preferences.readerCustomFontPath,
+        )
     }
-
-    val previewFontFamily = remember(preferences.readerCustomFontPath) {
-        when (val rawPath = preferences.readerCustomFontPath) {
-            "" -> FontFamily.SansSerif
-            Wenku8UserPreferences.BUILTIN_SERIF_FONT_TOKEN -> FontFamily.Serif
-            else -> runCatching {
-                val file = File(rawPath)
-                if (file.isFile && file.length() > 0L) {
-                    FontFamily(Typeface.createFromFile(file))
-                } else {
-                    FontFamily.SansSerif
-                }
-            }.getOrDefault(FontFamily.SansSerif)
+    val previewParchmentAssets = rememberReaderParchmentAssets(
+        enabled = previewPalette.useSimulatedParchmentTexture,
+    )
+    val previewFontFamily = remember(previewPalette.customTypeface) {
+        when {
+            previewPalette.customTypeface === Typeface.SERIF -> FontFamily.Serif
+            previewPalette.customTypeface != null -> FontFamily(previewPalette.customTypeface)
+            else -> FontFamily.SansSerif
         }
-    }
-    val customBgFile = remember(preferences.readerCustomBackgroundPath) {
-        preferences.readerCustomBackgroundPath
-            .takeIf { it.isNotBlank() }
-            ?.let(::File)
-            ?.takeIf { it.isFile }
     }
     val previewSampleText = stringResource(R.string.profile_reader_preview_sample)
     val previewParagraphs = remember(previewSampleText) {
@@ -920,7 +939,7 @@ private fun ReaderTypographySettingsBody(
 
     val renderPreviewBox: @Composable (Modifier) -> Unit = { boxModifier ->
         Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            color = previewPalette.backgroundColor,
             shape = MaterialTheme.shapes.large,
             modifier = boxModifier
                 .fillMaxWidth()
@@ -931,16 +950,41 @@ private fun ReaderTypographySettingsBody(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 220.dp)
+                    .drawBehind {
+                        if (previewPalette.customBackgroundFile != null) {
+                            drawRect(color = previewPalette.backgroundColor)
+                        } else {
+                            drawReaderPaperBackground(
+                                paperBackground = previewPalette.backgroundColor,
+                                parchmentAssets = previewParchmentAssets,
+                            )
+                        }
+                    }
                     .verticalScroll(rememberScrollState()),
             ) {
-                if (customBgFile != null) {
+                val previewCustomBg = previewPalette.customBackgroundFile
+                if (previewCustomBg != null) {
+                    val bgRequest = rememberCustomBackgroundImageRequest(
+                        file = previewCustomBg,
+                        cacheKey = previewPalette.customBackgroundCacheKey,
+                    )
                     AsyncImage(
-                        model = customBgFile,
+                        model = bgRequest,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        alpha = 0.28f,
                         modifier = Modifier.matchParentSize(),
                     )
+                    if (previewPalette.customBackgroundScrimAlpha > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .background(
+                                    previewPalette.customBackgroundScrimColor.copy(
+                                        alpha = previewPalette.customBackgroundScrimAlpha,
+                                    ),
+                                ),
+                        )
+                    }
                 }
                 val previewBodyStyle = resolveReaderFlowBodyTextStyle(
                     baseStyle = LocalTextStyle.current,
@@ -968,7 +1012,7 @@ private fun ReaderTypographySettingsBody(
                         Text(
                             text = paragraph,
                             style = previewBodyStyle,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = previewPalette.primaryInkColor,
                         )
                     }
                 }
@@ -1212,7 +1256,6 @@ private fun ReaderTypographySettingsBody(
                 val isSansDefault = preferences.readerCustomFontPath.isBlank()
                 val isBuiltinSerif = preferences.isBuiltinSerifFont
                 val hasCustomFontFile = preferences.hasCustomFontFile
-                val hasCustomBg = preferences.readerCustomBackgroundPath.isNotBlank()
 
                 Card(
                     colors = CardDefaults.cardColors(
@@ -1283,43 +1326,45 @@ private fun ReaderTypographySettingsBody(
 
                         HorizontalDivider()
 
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = stringResource(R.string.profile_reader_bg_title),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onOpenAppearanceStudio),
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.weight(1f),
                             ) {
-                                FilterChip(
-                                    selected = !hasCustomBg,
-                                    onClick = {
-                                        assetErrorText = null
-                                        onCustomBackgroundPathChanged("")
-                                    },
-                                    label = { Text(stringResource(R.string.profile_reader_bg_default)) },
+                                Text(
+                                    text = stringResource(R.string.profile_reader_appearance_title),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                FilterChip(
-                                    selected = hasCustomBg,
-                                    onClick = {
-                                        assetErrorText = null
-                                        customReaderBgLauncher.launchSafSafely(arrayOf("image/*")) {
-                                            assetErrorText = noFilePickerMessage
-                                        }
-                                    },
-                                    label = {
-                                        Text(
-                                            stringResource(
-                                                if (hasCustomBg) {
-                                                    R.string.profile_reader_bg_custom_active
-                                                } else {
-                                                    R.string.profile_reader_bg_pick
-                                                },
-                                            ),
-                                        )
-                                    },
+                                Text(
+                                    text = resolveReaderAppearanceSummaryText(
+                                        config = previewAppearance,
+                                        isEinkMode = isEinkMode,
+                                    ),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = stringResource(R.string.profile_reader_appearance_fullscreen_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onOpenAppearanceStudio,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier.testTag(ProfileStudioTestTags.APPEARANCE_STUDIO_OPEN_BUTTON),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.profile_reader_appearance_fullscreen_action),
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
