@@ -360,8 +360,9 @@
     <string name="profile_about_dialog_title">關於輕小說文庫</string>
     <string name="profile_report_bug_github_action">問題回饋 (GitHub)</string>
     <string name="profile_feedback_email_action">郵件回饋</string>
-    <string name="profile_feedback_email_subject_format">輕小說文庫 v%1$s (%2$d) 問題回饋</string>
-    <string name="profile_feedback_email_body_format">應用版本：%1$s (%2$d)\n發行管道：%3$s\n系統版本：Android %4$s (API %5$d)\n裝置型號：%6$s\n\n---\n請在此描述遇到的問題或建議：\n</string>
+    <!-- Keep the email subject and metadata labels ASCII: some Android mail clients misdecode percent-encoded non-ASCII text. -->
+    <string name="profile_feedback_email_subject_format">[Wenku8] Feedback v%1$s (%2$d)</string>
+    <string name="profile_feedback_email_body_format">App version: %1$s (%2$d)\nChannel: %3$s\nOS: Android %4$s (API %5$d)\nDevice: %6$s\n\n---\n請在此描述遇到的問題或建議：\n</string>
     <string name="profile_feedback_email_fallback_toast">未找到郵件應用程式，已複製信箱地址：%1$s</string>
     <string name="about_wenku8_title">輕小說文庫 (Wenku8.com)</string>
     <string name="about_version_format">版本：%1$s (%2$d)</string>
@@ -752,8 +753,8 @@
     <string name="donor_help_copy_email_button">複製郵箱 admin@wenku8.app</string>
     <string name="donor_help_email_copied_toast">已複製聯繫郵箱：%1$s</string>
     <string name="donor_help_email_button">發送郵件聯繫 admin@wenku8.app</string>
-    <string name="donor_help_email_subject">[Wenku8] 贊助者郵箱驗證協助</string>
-    <string name="donor_help_email_body_format">嘗試驗證的郵箱：%1$s\n應用版本：v%2$s (%3$d)\n發行管道：%4$s\n裝置型號：%5$s\n\n---\n請補充以下資訊以便核查：\n1. Buy Me a Coffee 付款郵箱與贊助日期（可附收據截圖）：\n2. 遇到的具體問題：\n</string>
+    <string name="donor_help_email_subject">[Wenku8] Donor email verification support</string>
+    <string name="donor_help_email_body_format">Verification email: %1$s\nApp version: v%2$s (%3$d)\nChannel: %4$s\nDevice: %5$s\n\n---\n請補充以下資訊以便核查：\n1. Buy Me a Coffee 付款郵箱與贊助日期（可附收據截圖）：\n2. 遇到的具體問題：\n</string>
     <string name="donor_activated_snackbar">驗證成功！已開啟純淨閱讀模式</string>
     <string name="donor_activated_evicted_snackbar">驗證成功！已自動替換最久未使用的舊裝置名額</string>
     <string name="donor_error_invalid_email">請輸入有效的電子郵件地址</string>
@@ -787,8 +788,8 @@
     <string name="donor_hidden_help_step1_toggle">需要驗證協助？</string>
     <string name="donor_hidden_help_step1_body">請先在上方輸入已登記的電子郵件地址取得驗證碼；如需協助，可複製下方聯繫郵箱。</string>
     <string name="donor_hidden_help_card_body">同步可能存在 1–5 分鐘延遲，請稍後重試；也請檢查垃圾信件匣（寄件人 admin@wenku8.app）並確認電子郵件地址無誤。</string>
-    <string name="donor_hidden_help_email_subject">[Wenku8] 測試電子郵件驗證協助</string>
-    <string name="donor_hidden_help_email_body_format">嘗試驗證的郵箱：%1$s\n應用版本：v%2$s (%3$d)\n發行管道：%4$s\n裝置型號：%5$s\n\n---\n請在此補充說明遇到的問題：\n</string>
+    <string name="donor_hidden_help_email_subject">[Wenku8] Test email verification support</string>
+    <string name="donor_hidden_help_email_body_format">Verification email: %1$s\nApp version: v%2$s (%3$d)\nChannel: %4$s\nDevice: %5$s\n\n---\n請在此補充說明遇到的問題：\n</string>
     <string name="donor_card_collapse_desc">收合卡片</string>
     <string name="donor_card_expand_desc">展開卡片</string>
 
