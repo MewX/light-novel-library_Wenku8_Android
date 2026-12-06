@@ -3,6 +3,7 @@ package org.mewx.wenku8.util
 import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -115,6 +116,32 @@ class TelemetryWrappersTest {
             crashBackend.logs,
         )
         assertEquals(listOf(boom), crashBackend.exceptions)
+    }
+
+    @Test
+    fun crashReporter_ignoresCancellationExceptions() {
+        CrashReporter.setTestBackend(crashBackend)
+
+        class CompositionLeftCancellation : CancellationException(
+            "The coroutine was canceled because it left the composition",
+        )
+
+        CrashReporter.recordException(
+            "ProfileSettings.importLegacySaf",
+            CancellationException("cancelled"),
+        )
+        CrashReporter.recordException(
+            "ProfileSettings.importLegacySaf",
+            CompositionLeftCancellation(),
+        )
+
+        assertTrue(crashBackend.logs.isEmpty())
+        assertTrue(crashBackend.exceptions.isEmpty())
+
+        val realError = IllegalStateException("storage I/O failure")
+        CrashReporter.recordException("ProfileSettings.importLegacySaf", realError)
+        assertEquals(listOf("ProfileSettings.importLegacySaf"), crashBackend.logs)
+        assertEquals(listOf(realError), crashBackend.exceptions)
     }
 
     @Test

@@ -111,7 +111,6 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.mewx.wenku8.BuildConfig
 import org.mewx.wenku8.R
 import org.mewx.wenku8.api.Wenku8API
@@ -126,7 +125,9 @@ import org.mewx.wenku8.data.migration.LegacyManualImportSource
 import org.mewx.wenku8.data.migration.LegacyMigrationCoordinator
 import org.mewx.wenku8.data.migration.LegacyMigrationMode
 import org.mewx.wenku8.data.migration.LegacyV1StorageMigrator
+import org.mewx.wenku8.data.repository.BackupArchiveActiveOperation
 import org.mewx.wenku8.data.repository.BackupArchiveMode
+import org.mewx.wenku8.data.repository.BackupArchiveOperationOutcome
 import org.mewx.wenku8.data.repository.BackupArchiveRepository
 import org.mewx.wenku8.data.repository.BackupExportSummary
 import org.mewx.wenku8.data.repository.BackupImportSummary
@@ -147,7 +148,6 @@ import org.mewx.wenku8.ui.theme.findOrientationHostActivity
 import org.mewx.wenku8.ui.theme.isSystemIgnoringAppOrientationLock
 import org.mewx.wenku8.util.launchSafSafely
 import java.io.File
-import java.io.IOException
 import kotlin.math.roundToInt
 
 /**
@@ -1498,6 +1498,46 @@ private fun StorageAndBackupSettingsBody(
     } else {
         null
     }
+    val activeBackupOperation = if (backupArchiveRepository != null) {
+        val state by backupArchiveRepository.activeOperationFlow.collectAsStateWithLifecycle()
+        state
+    } else {
+        null
+    }
+    val backupOperationOutcome = if (backupArchiveRepository != null) {
+        val state by backupArchiveRepository.operationOutcomeFlow.collectAsStateWithLifecycle()
+        state
+    } else {
+        null
+    }
+
+    LaunchedEffect(activeBackupOperation) {
+        if (activeBackupOperation != null) {
+            storageStatusMessage = null
+        }
+    }
+
+    LaunchedEffect(backupOperationOutcome) {
+        val outcome = backupOperationOutcome ?: return@LaunchedEffect
+        storageStatusMessage = when (outcome) {
+            is BackupArchiveOperationOutcome.ExportSucceeded -> context.getString(
+                R.string.profile_backup_export_success_format,
+                outcome.summary.suggestedFileName,
+                outcome.summary.includedImageFiles,
+            )
+
+            is BackupArchiveOperationOutcome.ImportSucceeded -> context.getString(
+                R.string.profile_backup_import_success_format,
+                outcome.summary.mergedShelfNovels,
+                outcome.summary.mergedReadingProgress,
+                outcome.summary.mergedBookmarksNotes,
+                outcome.summary.mergedOfflineChapters,
+            )
+
+            BackupArchiveOperationOutcome.Failed -> backupFailedMessage
+        }
+        backupArchiveRepository?.clearOperationOutcome()
+    }
 
     LaunchedEffect(manualLegacyImportOutcome) {
         val outcome = manualLegacyImportOutcome ?: return@LaunchedEffect
@@ -1537,20 +1577,28 @@ private fun StorageAndBackupSettingsBody(
     ) { uri ->
         if (uri != null && backupArchiveRepository != null) {
             val chosenMode = pendingExportMode
-            coroutineScope.launch {
-                exportBackupArchiveToContentUri(
+            if (backupArchiveRepository.hasApplicationScope) {
+                backupArchiveRepository.startExportToContentUri(
                     contentResolver = context.contentResolver,
                     uri = uri,
                     mode = chosenMode,
-                    backupArchiveRepository = backupArchiveRepository,
-                ).onSuccess { summary ->
-                    storageStatusMessage = context.getString(
-                        R.string.profile_backup_export_success_format,
-                        summary.suggestedFileName,
-                        summary.includedImageFiles,
-                    )
-                }.onFailure {
-                    storageStatusMessage = backupFailedMessage
+                )
+            } else {
+                coroutineScope.launch {
+                    exportBackupArchiveToContentUri(
+                        contentResolver = context.contentResolver,
+                        uri = uri,
+                        mode = chosenMode,
+                        backupArchiveRepository = backupArchiveRepository,
+                    ).onSuccess { summary ->
+                        storageStatusMessage = context.getString(
+                            R.string.profile_backup_export_success_format,
+                            summary.suggestedFileName,
+                            summary.includedImageFiles,
+                        )
+                    }.onFailure {
+                        storageStatusMessage = backupFailedMessage
+                    }
                 }
             }
         }
@@ -1560,21 +1608,28 @@ private fun StorageAndBackupSettingsBody(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null && backupArchiveRepository != null) {
-            coroutineScope.launch {
-                importBackupArchiveFromContentUri(
+            if (backupArchiveRepository.hasApplicationScope) {
+                backupArchiveRepository.startImportFromContentUri(
                     contentResolver = context.contentResolver,
                     uri = uri,
-                    backupArchiveRepository = backupArchiveRepository,
-                ).onSuccess { summary ->
-                    storageStatusMessage = context.getString(
-                        R.string.profile_backup_import_success_format,
-                        summary.mergedShelfNovels,
-                        summary.mergedReadingProgress,
-                        summary.mergedBookmarksNotes,
-                        summary.mergedOfflineChapters,
-                    )
-                }.onFailure {
-                    storageStatusMessage = backupFailedMessage
+                )
+            } else {
+                coroutineScope.launch {
+                    importBackupArchiveFromContentUri(
+                        contentResolver = context.contentResolver,
+                        uri = uri,
+                        backupArchiveRepository = backupArchiveRepository,
+                    ).onSuccess { summary ->
+                        storageStatusMessage = context.getString(
+                            R.string.profile_backup_import_success_format,
+                            summary.mergedShelfNovels,
+                            summary.mergedReadingProgress,
+                            summary.mergedBookmarksNotes,
+                            summary.mergedOfflineChapters,
+                        )
+                    }.onFailure {
+                        storageStatusMessage = backupFailedMessage
+                    }
                 }
             }
         }
@@ -1596,17 +1651,16 @@ private fun StorageAndBackupSettingsBody(
                     storageStatusMessage = backupFailedMessage
                     return@launch
                 }
-                runCatching {
+                try {
                     val source = DocumentTreeSaveSource(
                         context = context,
                         treeRoot = treeRoot,
                         internalFilesDir = context.filesDir,
                     )
-                    legacyV1StorageMigrator.migrateFromSource(
+                    val report = legacyV1StorageMigrator.migrateFromSource(
                         source = source,
                         mode = LegacyMigrationMode.MANUAL_IMPORT,
                     )
-                }.onSuccess { report ->
                     org.mewx.wenku8.util.AnalyticsTracker.logLegacyMigration(
                         source = "manual_saf",
                         status = "completed",
@@ -1621,7 +1675,9 @@ private fun StorageAndBackupSettingsBody(
                         report.migratedChaptersCount,
                         report.migratedReadingProgressCount,
                     )
-                }.onFailure { error ->
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
                     org.mewx.wenku8.util.CrashReporter.recordException(
                         "ProfileSettings.importLegacySaf",
                         error,
@@ -1683,6 +1739,38 @@ private fun StorageAndBackupSettingsBody(
                         } else {
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
+                    }
+                }
+            }
+        }
+
+        if (activeBackupOperation != null) {
+            item(key = "backup_operation_progress_banner") {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    shape = MaterialTheme.shapes.large,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(ProfileStudioTestTags.BACKUP_PROGRESS_BANNER)
+                        .einkHairlineBorder(MaterialTheme.shapes.large),
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        val text = when (activeBackupOperation) {
+                            BackupArchiveActiveOperation.EXPORTING ->
+                                stringResource(R.string.profile_backup_export_running)
+
+                            BackupArchiveActiveOperation.IMPORTING ->
+                                stringResource(R.string.profile_backup_import_running)
+                        }
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
                 }
             }
@@ -1776,6 +1864,7 @@ private fun StorageAndBackupSettingsBody(
             val showInternalLegacyRecoveryRow =
                 legacyMigrationCoordinator != null && internalGapReport?.hasAnyLegacyFiles == true
             val backupRowCount = if (showInternalLegacyRecoveryRow) 4 else 3
+            val isBackupOperationRunning = activeBackupOperation != null
             val isLegacyMigrationRunning = activeLegacyMigrationProgress != null
             ProfileSegmentedListSection(title = stringResource(R.string.profile_storage_backup_section)) {
                 ProfileSegmentedSettingRow(
@@ -1784,7 +1873,7 @@ private fun StorageAndBackupSettingsBody(
                     icon = Icons.Outlined.Archive,
                     title = stringResource(R.string.profile_backup_export_action),
                     subtitle = stringResource(R.string.profile_backup_export_desc),
-                    enabled = backupArchiveRepository != null,
+                    enabled = backupArchiveRepository != null && !isBackupOperationRunning,
                     onClick = { showBackupModePickerDialog = true },
                     modifier = Modifier.testTag(ProfileStudioTestTags.EXPORT_BACKUP_BUTTON),
                 )
@@ -1794,7 +1883,7 @@ private fun StorageAndBackupSettingsBody(
                     icon = Icons.Outlined.Unarchive,
                     title = stringResource(R.string.profile_backup_import_action),
                     subtitle = stringResource(R.string.profile_backup_import_desc),
-                    enabled = backupArchiveRepository != null,
+                    enabled = backupArchiveRepository != null && !isBackupOperationRunning,
                     onClick = {
                         importBackupLauncher.launchSafSafely(
                             arrayOf("application/zip", "application/octet-stream", "*/*"),
@@ -2391,36 +2480,20 @@ internal suspend fun exportBackupArchiveToContentUri(
     mode: BackupArchiveMode,
     backupArchiveRepository: BackupArchiveRepository,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-): Result<BackupExportSummary> = withContext(ioDispatcher) {
-    try {
-        val outStream = contentResolver.openOutputStream(uri)
-            ?: return@withContext Result.failure(IOException("Unable to open output stream for $uri"))
-        outStream.use { stream ->
-            backupArchiveRepository.exportBackupArchive(
-                mode = mode,
-                destinationStream = stream,
-            )
-        }
-    } catch (t: Throwable) {
-        if (t is CancellationException) throw t
-        Result.failure(t)
-    }
-}
+): Result<BackupExportSummary> = backupArchiveRepository.exportToContentUri(
+    contentResolver = contentResolver,
+    uri = uri,
+    mode = mode,
+    dispatcher = ioDispatcher,
+)
 
 internal suspend fun importBackupArchiveFromContentUri(
     contentResolver: ContentResolver,
     uri: Uri,
     backupArchiveRepository: BackupArchiveRepository,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-): Result<BackupImportSummary> = withContext(ioDispatcher) {
-    try {
-        val inStream = contentResolver.openInputStream(uri)
-            ?: return@withContext Result.failure(IOException("Unable to open input stream for $uri"))
-        inStream.use { stream ->
-            backupArchiveRepository.importBackupArchiveSmartMerge(stream)
-        }
-    } catch (t: Throwable) {
-        if (t is CancellationException) throw t
-        Result.failure(t)
-    }
-}
+): Result<BackupImportSummary> = backupArchiveRepository.importFromContentUri(
+    contentResolver = contentResolver,
+    uri = uri,
+    dispatcher = ioDispatcher,
+)

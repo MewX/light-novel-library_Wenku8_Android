@@ -336,6 +336,8 @@
     <string name="profile_backup_export_success_format">已匯出備份歸檔：%1$s（含 %2$d 張離線圖片）</string>
     <string name="profile_backup_import_success_format">智慧合併完成：書架 %1$d 部 · 進度 %2$d 筆 · 書籤 %3$d 筆 · 章節 %4$d 章</string>
     <string name="profile_backup_failed">備份或匯入操作未完成，請檢查所選歸檔檔案是否完整</string>
+    <string name="profile_backup_export_running">正在匯出備份歸檔，離開頁面不會中斷…</string>
+    <string name="profile_backup_import_running">正在匯入並智慧合併備份，離開頁面不會中斷…</string>
     <string name="saf_file_picker_unavailable">目前系統未找到可用的檔案選擇器，無法完成此操作</string>
     <string name="saf_folder_picker_unavailable">目前系統未找到可用的資料夾選擇器，無法完成此操作</string>
     <string name="profile_legacy_saf_import_action">從外部資料夾匯入舊版 v1.x 存檔</string>

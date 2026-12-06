@@ -94,7 +94,9 @@ import org.mewx.wenku8.data.remote.parser.ParsedNovelListPage
 import org.mewx.wenku8.data.remote.parser.WenkuXmlParsers
 import org.mewx.wenku8.data.remote.transport.WenkuTransport
 import org.mewx.wenku8.data.repository.AccountAuthGateway
+import org.mewx.wenku8.data.repository.BackupArchiveActiveOperation
 import org.mewx.wenku8.data.repository.BackupArchiveMode
+import org.mewx.wenku8.data.repository.BackupArchiveOperationOutcome
 import org.mewx.wenku8.data.repository.BackupArchiveRepository
 import org.mewx.wenku8.data.repository.BookshelfRepository
 import org.mewx.wenku8.data.repository.BookshelfSortMode
@@ -3071,6 +3073,244 @@ class ProfileAndBackupTest {
             assertTrue("Cloud FileNotFoundException on export must fail cleanly", exportResult.isFailure)
             assertTrue(exportResult.exceptionOrNull() is FileNotFoundException)
         } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun storageSettings_applicationScopedBackupExportAndImport_surviveLeavingCompositionAndReportOutcome() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = buildFileBackedDb("app_scoped_backup_lifecycle")
+        val backupFile = tempFolder.newFile("app_scoped_backup.wk8backup.zip")
+        val authority = "org.mewx.wenku8.test.gated_backup_saf"
+        val exportUri = Uri.parse("content://$authority/export/backup.zip")
+        val importUri = Uri.parse("content://$authority/import/backup.zip")
+
+        val exportEntered = java.util.concurrent.CountDownLatch(1)
+        val exportRelease = java.util.concurrent.CountDownLatch(1)
+        val importEntered = java.util.concurrent.CountDownLatch(1)
+        val importRelease = java.util.concurrent.CountDownLatch(1)
+
+        val gatedProvider = object : ContentProvider() {
+            override fun onCreate(): Boolean = true
+            override fun query(
+                uri: Uri,
+                projection: Array<out String>?,
+                selection: String?,
+                selectionArgs: Array<out String>?,
+                sortOrder: String?,
+            ): Cursor? = null
+            override fun getType(uri: Uri): String? = "application/zip"
+            override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+            override fun update(
+                uri: Uri,
+                values: ContentValues?,
+                selection: String?,
+                selectionArgs: Array<out String>?,
+            ): Int = 0
+            override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                return if (mode.contains("w")) {
+                    exportEntered.countDown()
+                    assertTrue(
+                        "Timed out waiting for exportRelease",
+                        exportRelease.await(10, java.util.concurrent.TimeUnit.SECONDS),
+                    )
+                    ParcelFileDescriptor.open(
+                        backupFile,
+                        ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE,
+                    )
+                } else {
+                    importEntered.countDown()
+                    assertTrue(
+                        "Timed out waiting for importRelease",
+                        importRelease.await(10, java.util.concurrent.TimeUnit.SECONDS),
+                    )
+                    ParcelFileDescriptor.open(backupFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                }
+            }
+        }
+        gatedProvider.attachInfo(context, ProviderInfo().apply { this.authority = authority })
+        ShadowContentResolver.registerProviderInternal(authority, gatedProvider)
+
+        val appScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+        )
+        try {
+            kotlinx.coroutines.runBlocking {
+                db.novelDao().upsertNovel(
+                    NovelEntity(aid = 1306, title = "奇诺之旅", inBookshelf = true, metaSyncedAtMs = 1_000L),
+                )
+                db.readingProgressDao().upsertProgress(
+                    ReadingProgressEntity(aid = 1306, vid = 10, cid = 101, progressPermille = 500, updatedAtMs = 5_000L),
+                )
+            }
+            val prefsRepo = UserPreferencesRepository(
+                PreferenceDataStoreFactory.create(scope = appScope) {
+                    tempFolder.newFile("app_scoped_backup_prefs.preferences_pb")
+                },
+            )
+            val cacheDir = tempFolder.newFolder("app_scoped_backup_cache")
+            val filesDir = tempFolder.newFolder("app_scoped_backup_files")
+            val backupRepo = BackupArchiveRepository(
+                database = db,
+                userPreferencesRepository = prefsRepo,
+                cacheRootProvider = { cacheDir },
+                assetRootsProvider = { listOf(filesDir) },
+                ioDispatcher = kotlinx.coroutines.Dispatchers.IO,
+                applicationScope = appScope,
+            )
+
+            val dispatchingRegistryOwner = object : ActivityResultRegistryOwner {
+                override val activityResultRegistry: ActivityResultRegistry = object : ActivityResultRegistry() {
+                    override fun <I : Any?, O : Any?> onLaunch(
+                        requestCode: Int,
+                        contract: ActivityResultContract<I, O>,
+                        input: I,
+                        options: ActivityOptionsCompat?,
+                    ) {
+                        when (contract) {
+                            is androidx.activity.result.contract.ActivityResultContracts.CreateDocument ->
+                                dispatchResult(requestCode, exportUri)
+
+                            is androidx.activity.result.contract.ActivityResultContracts.OpenDocument ->
+                                dispatchResult(requestCode, importUri)
+                        }
+                    }
+                }
+            }
+
+            var showStorageScreen by mutableStateOf(true)
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides dispatchingRegistryOwner) {
+                    Wenku8ExpressiveTheme {
+                        if (showStorageScreen) {
+                            ProfileSettingsSubscreen(
+                                section = ProfileSettingsSection.STORAGE_AND_BACKUP,
+                                preferences = Wenku8UserPreferences(),
+                                onNavigateBack = { showStorageScreen = false },
+                                onThemeModeSelected = {},
+                                onDefaultHomeSelected = {},
+                                onAppLanguageSelected = {},
+                                onEinkModeChanged = {},
+                                onReaderTypographyChanged = { _, _, _, _ -> },
+                                onReaderCustomFontPathChanged = {},
+                                onReaderCustomBackgroundPathChanged = {},
+                                onVolumeKeyPagingChanged = {},
+                                backupArchiveRepository = backupRepo,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 1. Trigger export and verify progress banner + disabled buttons + duplicate call rejection.
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.EXPORT_BACKUP_BUTTON))
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.EXPORT_BACKUP_BUTTON).performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithText(context.getString(R.string.profile_backup_mode_light_title))
+                .performClick()
+            assertTrue(
+                "Timed out waiting for export to enter ContentProvider",
+                exportEntered.await(5, java.util.concurrent.TimeUnit.SECONDS),
+            )
+            assertEquals(BackupArchiveActiveOperation.EXPORTING, backupRepo.activeOperationFlow.value)
+            assertNull(
+                "Duplicate export while active must be ignored",
+                backupRepo.startExportToContentUri(
+                    contentResolver = context.contentResolver,
+                    uri = exportUri,
+                    mode = BackupArchiveMode.LIGHT_SAVE,
+                ),
+            )
+
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.BACKUP_PROGRESS_BANNER))
+            composeTestRule.onNodeWithText(context.getString(R.string.profile_backup_export_running))
+                .assertIsDisplayed()
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.EXPORT_BACKUP_BUTTON))
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.EXPORT_BACKUP_BUTTON).assertIsNotEnabled()
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.IMPORT_BACKUP_BUTTON).assertIsNotEnabled()
+
+            // 2. Leave composition mid-export (simulating pressing Back): export must complete intact!
+            showStorageScreen = false
+            composeTestRule.waitForIdle()
+
+            exportRelease.countDown()
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                backupRepo.activeOperationFlow.value == null &&
+                    backupRepo.operationOutcomeFlow.value != null
+            }
+            assertTrue(
+                "Expected ExportSucceeded, got ${backupRepo.operationOutcomeFlow.value}",
+                backupRepo.operationOutcomeFlow.value is BackupArchiveOperationOutcome.ExportSucceeded,
+            )
+            val zipEntries = listZipEntryNames(backupFile.readBytes())
+            assertTrue(
+                "Exported backup archive must contain manifest.json after leaving composition",
+                BackupArchiveRepository.ENTRY_MANIFEST_JSON in zipEntries,
+            )
+
+            // 3. Re-enter Storage & Backup: outcome banner must be shown and consumed, buttons re-enabled.
+            showStorageScreen = true
+            composeTestRule.waitForIdle()
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                composeTestRule
+                    .onAllNodesWithTag(ProfileStudioTestTags.STORAGE_STATUS_BANNER)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty() &&
+                    backupRepo.operationOutcomeFlow.value == null
+            }
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.STORAGE_STATUS_BANNER))
+            composeTestRule.onNodeWithText("已导出备份归档", substring = true).assertIsDisplayed()
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.IMPORT_BACKUP_BUTTON))
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.IMPORT_BACKUP_BUTTON).assertIsEnabled()
+
+            // 4. Trigger import, leave composition mid-import, and verify smart merge completes and reports on return.
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.IMPORT_BACKUP_BUTTON).performClick()
+            assertTrue(
+                "Timed out waiting for import to enter ContentProvider",
+                importEntered.await(5, java.util.concurrent.TimeUnit.SECONDS),
+            )
+            assertEquals(BackupArchiveActiveOperation.IMPORTING, backupRepo.activeOperationFlow.value)
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.BACKUP_PROGRESS_BANNER))
+            composeTestRule.onNodeWithText(context.getString(R.string.profile_backup_import_running))
+                .assertIsDisplayed()
+
+            showStorageScreen = false
+            composeTestRule.waitForIdle()
+
+            importRelease.countDown()
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                backupRepo.activeOperationFlow.value == null &&
+                    backupRepo.operationOutcomeFlow.value != null
+            }
+            assertTrue(
+                "Expected ImportSucceeded, got ${backupRepo.operationOutcomeFlow.value}",
+                backupRepo.operationOutcomeFlow.value is BackupArchiveOperationOutcome.ImportSucceeded,
+            )
+
+            showStorageScreen = true
+            composeTestRule.waitForIdle()
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                composeTestRule
+                    .onAllNodesWithTag(ProfileStudioTestTags.STORAGE_STATUS_BANNER)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty() &&
+                    backupRepo.operationOutcomeFlow.value == null
+            }
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.STORAGE_STATUS_BANNER))
+            composeTestRule.onNodeWithText("智能合并完成", substring = true).assertIsDisplayed()
+        } finally {
+            exportRelease.countDown()
+            importRelease.countDown()
+            appScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
             db.close()
         }
     }

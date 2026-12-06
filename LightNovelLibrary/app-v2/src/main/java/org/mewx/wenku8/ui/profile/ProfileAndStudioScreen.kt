@@ -137,6 +137,7 @@ object ProfileStudioTestTags {
     const val CUSTOM_CLEAN_ACTION_BUTTON = "profile_custom_clean_action_button"
     const val CUSTOM_CLEAN_CONFIRM_DIALOG = "profile_custom_clean_confirm_dialog"
     const val CUSTOM_CLEAN_CONFIRM_BUTTON = "profile_custom_clean_confirm_button"
+    const val BACKUP_PROGRESS_BANNER = "profile_backup_progress_banner"
     const val STORAGE_STATUS_BANNER = "profile_storage_status_banner"
     const val EXPORT_BACKUP_BUTTON = "profile_export_backup_button"
     const val IMPORT_BACKUP_BUTTON = "profile_import_backup_button"

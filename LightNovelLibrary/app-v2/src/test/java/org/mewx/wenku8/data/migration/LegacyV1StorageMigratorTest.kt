@@ -1,6 +1,7 @@
 package org.mewx.wenku8.data.migration
 
 import android.content.Context
+import android.net.Uri
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -721,5 +722,71 @@ class LegacyV1StorageMigratorTest {
                 prefsRepo.preferencesFlow.first().legacyV1InternalMigrationVersion,
             )
             assertEquals(41001, database.readingProgressDao().getProgressForNovel(1306)!!.cid)
+        }
+
+    @Test
+    fun manualInternalRecovery_ignoresConcurrentDuplicateTriggerUntilFirstFinishes() =
+        runTest(UnconfinedTestDispatcher()) {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val internalFilesDir = tempFolder.newFolder("manual_mutex_files")
+            val savesDir = File(internalFilesDir, "saves").apply { mkdirs() }
+            File(savesDir, "read_saves_v1.wk8").writeText("1306:41000:41001:4:2")
+
+            val prefsRepo = UserPreferencesRepository(
+                PreferenceDataStoreFactory.create(scope = backgroundScope) {
+                    tempFolder.newFile("manual_mutex_prefs.preferences_pb")
+                },
+            )
+
+            val enteredLatch = java.util.concurrent.CountDownLatch(1)
+            val releaseLatch = java.util.concurrent.CountDownLatch(1)
+            val realSource = InternalFileSaveSource(internalFilesDir)
+            val gatedSource = object : LegacyV1SaveSource by realSource {
+                override fun listSavesSubfolderFileNames(subFolder: String): List<String> {
+                    enteredLatch.countDown()
+                    assertTrue("Timed out waiting for releaseLatch", releaseLatch.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    return realSource.listSavesSubfolderFileNames(subFolder)
+                }
+            }
+
+            val appScope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+            )
+            try {
+                val coordinator = LegacyMigrationCoordinator(
+                    appContext = context,
+                    applicationScope = appScope,
+                    migrator = LegacyV1StorageMigrator(database, prefsRepo),
+                    userPreferencesRepository = prefsRepo,
+                    assetRootsProvider = { listOf(internalFilesDir) },
+                    customInternalSourceProvider = { gatedSource },
+                )
+
+                val firstJob = coordinator.startManualInternalRecovery()
+                assertTrue("First manual recovery trigger should launch a Job", firstJob != null)
+                assertTrue(
+                    "Timed out waiting for migration to enter source read",
+                    enteredLatch.await(5, java.util.concurrent.TimeUnit.SECONDS),
+                )
+
+                // Concurrent duplicate triggers must be ignored while the first run holds manualOperationMutex.
+                assertNull(coordinator.startManualInternalRecovery())
+                assertNull(coordinator.startManualSafImport(Uri.parse("content://example.test/tree/wenku8")))
+
+                releaseLatch.countDown()
+                firstJob!!.join()
+
+                assertTrue(coordinator.manualImportOutcomeFlow.value is LegacyManualImportOutcome.Completed)
+                assertNull(coordinator.progressFlow.value)
+
+                // Once the first run finishes, subsequent manual triggers are accepted again.
+                val secondJob = coordinator.startManualInternalRecovery()
+                assertTrue("Subsequent manual recovery trigger should succeed after unlock", secondJob != null)
+                secondJob!!.join()
+                assertTrue(coordinator.manualImportOutcomeFlow.value is LegacyManualImportOutcome.Completed)
+            } finally {
+                releaseLatch.countDown()
+                appScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            }
         }
 }

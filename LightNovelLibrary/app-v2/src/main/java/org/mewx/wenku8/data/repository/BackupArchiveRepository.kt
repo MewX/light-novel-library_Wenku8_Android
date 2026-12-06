@@ -1,13 +1,23 @@
 package org.mewx.wenku8.data.repository
 
+import android.content.ContentResolver
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
 import androidx.room.withTransaction
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.mewx.wenku8.api.Wenku8API
@@ -68,6 +78,17 @@ data class BackupImportSummary(
     val restoredImageFiles: Int,
 )
 
+enum class BackupArchiveActiveOperation {
+    EXPORTING,
+    IMPORTING,
+}
+
+sealed interface BackupArchiveOperationOutcome {
+    data class ExportSucceeded(val summary: BackupExportSummary) : BackupArchiveOperationOutcome
+    data class ImportSucceeded(val summary: BackupImportSummary) : BackupArchiveOperationOutcome
+    data object Failed : BackupArchiveOperationOutcome
+}
+
 /**
  * Portable `.wk8backup.zip` Export & Smart-Merge Import engine (`docs/designs/v2/09` §6).
  *
@@ -89,7 +110,143 @@ class BackupArchiveRepository(
     private val cacheRootProvider: () -> File,
     private val assetRootsProvider: () -> List<File>,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val applicationScope: CoroutineScope? = null,
 ) {
+    private val operationMutex = Mutex()
+    private val _activeOperationFlow = MutableStateFlow<BackupArchiveActiveOperation?>(null)
+    val activeOperationFlow: StateFlow<BackupArchiveActiveOperation?> = _activeOperationFlow.asStateFlow()
+
+    private val _operationOutcomeFlow = MutableStateFlow<BackupArchiveOperationOutcome?>(null)
+    val operationOutcomeFlow: StateFlow<BackupArchiveOperationOutcome?> = _operationOutcomeFlow.asStateFlow()
+
+    val hasApplicationScope: Boolean
+        get() = applicationScope != null
+
+    fun clearOperationOutcome() {
+        _operationOutcomeFlow.value = null
+    }
+
+    /**
+     * Runs a SAF backup export on [applicationScope] so navigating away from Storage & Backup
+     * settings never cancels a large `FULL_ARCHIVE` ZIP mid-write (`Issue #252`).
+     */
+    fun startExportToContentUri(
+        contentResolver: ContentResolver,
+        uri: Uri,
+        mode: BackupArchiveMode,
+    ): Job? {
+        val scope = applicationScope ?: return null
+        if (!operationMutex.tryLock()) return null
+        _operationOutcomeFlow.value = null
+        _activeOperationFlow.value = BackupArchiveActiveOperation.EXPORTING
+        val job = try {
+            scope.launch {
+                try {
+                    val result = exportToContentUri(
+                        contentResolver = contentResolver,
+                        uri = uri,
+                        mode = mode,
+                    )
+                    _operationOutcomeFlow.value = result.fold(
+                        onSuccess = { BackupArchiveOperationOutcome.ExportSucceeded(it) },
+                        onFailure = { BackupArchiveOperationOutcome.Failed },
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    _operationOutcomeFlow.value = BackupArchiveOperationOutcome.Failed
+                }
+            }
+        } catch (t: Throwable) {
+            _activeOperationFlow.value = null
+            operationMutex.unlock()
+            throw t
+        }
+        job.invokeOnCompletion {
+            _activeOperationFlow.value = null
+            operationMutex.unlock()
+        }
+        return job
+    }
+
+    /**
+     * Runs a SAF backup smart-merge import on [applicationScope] so navigating away from
+     * Storage & Backup settings never aborts an in-progress import (`Issue #252`).
+     */
+    fun startImportFromContentUri(
+        contentResolver: ContentResolver,
+        uri: Uri,
+    ): Job? {
+        val scope = applicationScope ?: return null
+        if (!operationMutex.tryLock()) return null
+        _operationOutcomeFlow.value = null
+        _activeOperationFlow.value = BackupArchiveActiveOperation.IMPORTING
+        val job = try {
+            scope.launch {
+                try {
+                    val result = importFromContentUri(
+                        contentResolver = contentResolver,
+                        uri = uri,
+                    )
+                    _operationOutcomeFlow.value = result.fold(
+                        onSuccess = { BackupArchiveOperationOutcome.ImportSucceeded(it) },
+                        onFailure = { BackupArchiveOperationOutcome.Failed },
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    _operationOutcomeFlow.value = BackupArchiveOperationOutcome.Failed
+                }
+            }
+        } catch (t: Throwable) {
+            _activeOperationFlow.value = null
+            operationMutex.unlock()
+            throw t
+        }
+        job.invokeOnCompletion {
+            _activeOperationFlow.value = null
+            operationMutex.unlock()
+        }
+        return job
+    }
+
+    internal suspend fun exportToContentUri(
+        contentResolver: ContentResolver,
+        uri: Uri,
+        mode: BackupArchiveMode,
+        dispatcher: CoroutineDispatcher = ioDispatcher,
+    ): Result<BackupExportSummary> = withContext(dispatcher) {
+        try {
+            val outStream = contentResolver.openOutputStream(uri)
+                ?: return@withContext Result.failure(IOException("Unable to open output stream for $uri"))
+            outStream.use { stream ->
+                exportBackupArchive(
+                    mode = mode,
+                    destinationStream = stream,
+                )
+            }
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            Result.failure(t)
+        }
+    }
+
+    internal suspend fun importFromContentUri(
+        contentResolver: ContentResolver,
+        uri: Uri,
+        dispatcher: CoroutineDispatcher = ioDispatcher,
+    ): Result<BackupImportSummary> = withContext(dispatcher) {
+        try {
+            val inStream = contentResolver.openInputStream(uri)
+                ?: return@withContext Result.failure(IOException("Unable to open input stream for $uri"))
+            inStream.use { stream ->
+                importBackupArchiveSmartMerge(stream)
+            }
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            Result.failure(t)
+        }
+    }
     companion object {
         const val BACKUP_SCHEMA_ID: String = "wenku8-v2-backup-v1"
         const val ENTRY_MANIFEST_JSON: String = "manifest.json"

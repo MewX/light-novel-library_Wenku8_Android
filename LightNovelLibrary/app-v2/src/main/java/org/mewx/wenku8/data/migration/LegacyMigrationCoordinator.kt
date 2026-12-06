@@ -5,11 +5,13 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import org.mewx.wenku8.data.local.preferences.UserPreferencesRepository
 import org.mewx.wenku8.util.AnalyticsTracker
 import org.mewx.wenku8.util.CrashReporter
@@ -52,6 +54,7 @@ class LegacyMigrationCoordinator(
     private val assetRootsProvider: () -> List<File>,
     private val customInternalSourceProvider: (() -> LegacyV1SaveSource?)? = null,
 ) {
+    private val manualOperationMutex = Mutex()
     private val _progressFlow = MutableStateFlow<LegacyMigrationProgress?>(null)
     val progressFlow: StateFlow<LegacyMigrationProgress?> = _progressFlow.asStateFlow()
 
@@ -236,52 +239,61 @@ class LegacyMigrationCoordinator(
      * and optional readable `/sdcard/wenku8/saves/`. Runs on [applicationScope] so navigating back
      * never cancels the migration mid-flight.
      */
-    fun startManualInternalRecovery() {
-        applicationScope.launch {
-            val source = buildInternalSaveSource()
-            if (source == null || !source.hasAnyLegacySaveData()) {
-                _manualImportOutcomeFlow.value = LegacyManualImportOutcome.InvalidPath(
-                    source = LegacyManualImportSource.INTERNAL_STORAGE,
-                )
-                return@launch
+    fun startManualInternalRecovery(): Job? {
+        if (!manualOperationMutex.tryLock()) return null
+        _manualImportOutcomeFlow.value = null
+        val job = try {
+            applicationScope.launch {
+                val source = buildInternalSaveSource()
+                if (source == null || !source.hasAnyLegacySaveData()) {
+                    _manualImportOutcomeFlow.value = LegacyManualImportOutcome.InvalidPath(
+                        source = LegacyManualImportSource.INTERNAL_STORAGE,
+                    )
+                    return@launch
+                }
+                try {
+                    val report = migrator.migrateFromSource(
+                        source = source,
+                        mode = LegacyMigrationMode.MANUAL_IMPORT,
+                        onProgress = { progress -> _progressFlow.value = progress },
+                    )
+                    userPreferencesRepository.markLegacyV1MigrationCompleted(
+                        UserPreferencesRepository.CURRENT_V1_MIGRATION_VERSION,
+                    )
+                    _internalGapReportFlow.value = migrator.inspectMigrationGap(source)
+                    _manualImportOutcomeFlow.value = LegacyManualImportOutcome.Completed(
+                        source = LegacyManualImportSource.INTERNAL_STORAGE,
+                        report = report,
+                    )
+                    AnalyticsTracker.logLegacyMigration(
+                        source = "manual_internal",
+                        status = "completed",
+                        novelsCount = report.migratedBookshelfNovelsCount,
+                        chaptersCount = report.migratedChaptersCount,
+                        progressCount = report.migratedReadingProgressCount,
+                        restoredAccount = report.restoredAccountCredential,
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Throwable) {
+                    CrashReporter.recordException("LegacyMigrationCoordinator.manualInternalRecovery", e)
+                    AnalyticsTracker.logLegacyMigration(
+                        source = "manual_internal",
+                        status = "failed",
+                    )
+                    _manualImportOutcomeFlow.value = LegacyManualImportOutcome.Failed(
+                        source = LegacyManualImportSource.INTERNAL_STORAGE,
+                    )
+                } finally {
+                    _progressFlow.value = null
+                }
             }
-            try {
-                val report = migrator.migrateFromSource(
-                    source = source,
-                    mode = LegacyMigrationMode.MANUAL_IMPORT,
-                    onProgress = { progress -> _progressFlow.value = progress },
-                )
-                userPreferencesRepository.markLegacyV1MigrationCompleted(
-                    UserPreferencesRepository.CURRENT_V1_MIGRATION_VERSION,
-                )
-                _internalGapReportFlow.value = migrator.inspectMigrationGap(source)
-                _manualImportOutcomeFlow.value = LegacyManualImportOutcome.Completed(
-                    source = LegacyManualImportSource.INTERNAL_STORAGE,
-                    report = report,
-                )
-                AnalyticsTracker.logLegacyMigration(
-                    source = "manual_internal",
-                    status = "completed",
-                    novelsCount = report.migratedBookshelfNovelsCount,
-                    chaptersCount = report.migratedChaptersCount,
-                    progressCount = report.migratedReadingProgressCount,
-                    restoredAccount = report.restoredAccountCredential,
-                )
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Throwable) {
-                CrashReporter.recordException("LegacyMigrationCoordinator.manualInternalRecovery", e)
-                AnalyticsTracker.logLegacyMigration(
-                    source = "manual_internal",
-                    status = "failed",
-                )
-                _manualImportOutcomeFlow.value = LegacyManualImportOutcome.Failed(
-                    source = LegacyManualImportSource.INTERNAL_STORAGE,
-                )
-            } finally {
-                _progressFlow.value = null
-            }
+        } catch (t: Throwable) {
+            manualOperationMutex.unlock()
+            throw t
         }
+        job.invokeOnCompletion { manualOperationMutex.unlock() }
+        return job
     }
 
     /**
@@ -289,53 +301,62 @@ class LegacyMigrationCoordinator(
      * Runs on [applicationScope] so pressing Back while importing never triggers
      * `LeftCompositionCancellationException`.
      */
-    fun startManualSafImport(treeUri: Uri) {
-        applicationScope.launch {
-            val treeRoot = DocumentFile.fromTreeUri(appContext, treeUri)
-            AnalyticsTracker.logLegacyMigrationPathSelection(validPath = treeRoot != null)
-            if (treeRoot == null) {
-                _manualImportOutcomeFlow.value = LegacyManualImportOutcome.InvalidPath(
-                    source = LegacyManualImportSource.EXTERNAL_SAF_TREE,
-                )
-                return@launch
+    fun startManualSafImport(treeUri: Uri): Job? {
+        if (!manualOperationMutex.tryLock()) return null
+        _manualImportOutcomeFlow.value = null
+        val job = try {
+            applicationScope.launch {
+                val treeRoot = DocumentFile.fromTreeUri(appContext, treeUri)
+                AnalyticsTracker.logLegacyMigrationPathSelection(validPath = treeRoot != null)
+                if (treeRoot == null) {
+                    _manualImportOutcomeFlow.value = LegacyManualImportOutcome.InvalidPath(
+                        source = LegacyManualImportSource.EXTERNAL_SAF_TREE,
+                    )
+                    return@launch
+                }
+                try {
+                    val source = DocumentTreeSaveSource(
+                        context = appContext,
+                        treeRoot = treeRoot,
+                        internalFilesDir = appContext.filesDir,
+                    )
+                    val report = migrator.migrateFromSource(
+                        source = source,
+                        mode = LegacyMigrationMode.MANUAL_IMPORT,
+                        onProgress = { progress -> _progressFlow.value = progress },
+                    )
+                    _manualImportOutcomeFlow.value = LegacyManualImportOutcome.Completed(
+                        source = LegacyManualImportSource.EXTERNAL_SAF_TREE,
+                        report = report,
+                    )
+                    AnalyticsTracker.logLegacyMigration(
+                        source = "manual_saf",
+                        status = "completed",
+                        novelsCount = report.migratedBookshelfNovelsCount,
+                        chaptersCount = report.migratedChaptersCount,
+                        progressCount = report.migratedReadingProgressCount,
+                        restoredAccount = report.restoredAccountCredential,
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Throwable) {
+                    CrashReporter.recordException("ProfileSettings.importLegacySaf", e)
+                    AnalyticsTracker.logLegacyMigration(
+                        source = "manual_saf",
+                        status = "failed",
+                    )
+                    _manualImportOutcomeFlow.value = LegacyManualImportOutcome.Failed(
+                        source = LegacyManualImportSource.EXTERNAL_SAF_TREE,
+                    )
+                } finally {
+                    _progressFlow.value = null
+                }
             }
-            try {
-                val source = DocumentTreeSaveSource(
-                    context = appContext,
-                    treeRoot = treeRoot,
-                    internalFilesDir = appContext.filesDir,
-                )
-                val report = migrator.migrateFromSource(
-                    source = source,
-                    mode = LegacyMigrationMode.MANUAL_IMPORT,
-                    onProgress = { progress -> _progressFlow.value = progress },
-                )
-                _manualImportOutcomeFlow.value = LegacyManualImportOutcome.Completed(
-                    source = LegacyManualImportSource.EXTERNAL_SAF_TREE,
-                    report = report,
-                )
-                AnalyticsTracker.logLegacyMigration(
-                    source = "manual_saf",
-                    status = "completed",
-                    novelsCount = report.migratedBookshelfNovelsCount,
-                    chaptersCount = report.migratedChaptersCount,
-                    progressCount = report.migratedReadingProgressCount,
-                    restoredAccount = report.restoredAccountCredential,
-                )
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Throwable) {
-                CrashReporter.recordException("ProfileSettings.importLegacySaf", e)
-                AnalyticsTracker.logLegacyMigration(
-                    source = "manual_saf",
-                    status = "failed",
-                )
-                _manualImportOutcomeFlow.value = LegacyManualImportOutcome.Failed(
-                    source = LegacyManualImportSource.EXTERNAL_SAF_TREE,
-                )
-            } finally {
-                _progressFlow.value = null
-            }
+        } catch (t: Throwable) {
+            manualOperationMutex.unlock()
+            throw t
         }
+        job.invokeOnCompletion { manualOperationMutex.unlock() }
+        return job
     }
 }

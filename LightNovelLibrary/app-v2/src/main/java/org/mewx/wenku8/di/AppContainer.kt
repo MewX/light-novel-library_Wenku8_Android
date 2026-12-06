@@ -341,6 +341,7 @@ class AppContainer(context: Context) {
             userPreferencesRepository = userPreferencesRepository,
             cacheRootProvider = { appContext.cacheDir },
             assetRootsProvider = ::resolveLocalAssetRoots,
+            applicationScope = applicationScope,
         )
     }
 

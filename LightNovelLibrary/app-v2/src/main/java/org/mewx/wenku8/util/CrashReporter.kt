@@ -2,6 +2,7 @@ package org.mewx.wenku8.util
 
 import android.util.Log
 import com.google.firebase.crashlytics.FirebaseCrashlytics
+import kotlinx.coroutines.CancellationException
 
 /**
  * Thin, thread-safe wrapper over [FirebaseCrashlytics] for non-fatal errors, breadcrumbs, and
@@ -119,10 +120,15 @@ object CrashReporter {
     /**
      * Records a caught exception as a Crashlytics non-fatal.
      *
+     * Structured-concurrency [CancellationException]s (including Compose's
+     * `LeftCompositionCancellationException`) are intentionally ignored so normal screen
+     * exits never pollute Crashlytics (`Issue #252`).
+     *
      * @param where stable call-site tag logged as a breadcrumb immediately before the exception so
      * similar `IOException` / `XmlPullParserException` stack traces remain separable in reports.
      */
     fun recordException(where: String, throwable: Throwable) {
+        if (throwable is CancellationException) return
         runCatching { Log.w(TAG, where, throwable) }
         backend()?.let {
             it.log(where)
