@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
@@ -4409,6 +4410,266 @@ class UnifiedReaderScreenTest {
 
     @Test
     @Config(sdk = [34], qualifiers = "w412dp-h915dp")
+    fun negativeHeaderVerticalInset_liftsHeaderIntoTopCutoutBandAndReEngagesCornerAvoidanceAcrossAllReaderModes() {
+        val chapter = OrderedChapterWithVolume(
+            aid = 1587,
+            vid = 701,
+            cid = 7012,
+            volumeOrder = 0,
+            chapterOrder = 0,
+            volumeTitle = "第一卷",
+            chapterTitle = "第一章 挖孔区页眉上移",
+            isIllustrationChapter = false,
+        )
+        val rawBody = buildString {
+            appendLine("第一卷 第一章 挖孔区页眉上移")
+            repeat(30) { idx ->
+                appendLine("　　这是顶部挖孔屏负值上移测试的第${idx + 1}段正文内容，正文必须严格留在挖孔之下。")
+            }
+        }
+        val ast = WenkuChapterParser.parse(
+            rawChapterText = rawBody,
+            aid = chapter.aid,
+            vid = chapter.vid,
+            cid = chapter.cid,
+            volumeTitle = chapter.volumeTitle,
+            chapterTitle = chapter.chapterTitle,
+        )
+        val singleConfig = ReaderLayoutConfig(
+            viewportWidthPx = 412,
+            viewportHeightPx = 875,
+            fontSizePx = 18f,
+            lineDistancePx = 8f,
+            paragraphDistancePx = 10f,
+            pageEdgeDistancePx = 12f,
+            headerReservePx = 26f,
+            footerReservePx = 26f,
+            columnCount = 1,
+        )
+        val dualConfig = singleConfig.copy(columnCount = 2, columnGapPx = 24f)
+        val singleSnapshot = ReaderWindowSnapshot(
+            aid = chapter.aid,
+            orderedToc = listOf(chapter),
+            currentTocIndex = 0,
+            currentSlot = ChapterWindowSlot.Loaded(
+                chapter = chapter,
+                layout = StaticLayoutPaginator(DeterministicCellLineBreaker).paginate(ast, singleConfig),
+            ),
+            layoutConfig = singleConfig,
+            activeVirtualPageIndex = 0,
+        )
+        val dualSnapshot = ReaderWindowSnapshot(
+            aid = chapter.aid,
+            orderedToc = listOf(chapter),
+            currentTocIndex = 0,
+            currentSlot = ChapterWindowSlot.Loaded(
+                chapter = chapter,
+                layout = StaticLayoutPaginator(DeterministicCellLineBreaker).paginate(ast, dualConfig),
+            ),
+            layoutConfig = dualConfig,
+            activeVirtualPageIndex = 0,
+        )
+        val palette = resolveReaderVisualPalette(
+            paperPreset = ReaderPaperPreset.PARCHMENT,
+            isEinkMode = false,
+            customBackgroundPath = "",
+            customFontPath = "",
+        )
+        val topPunchHoleCutout = 40.dp
+        var pageTurnMode by mutableStateOf(ReaderPageTurnMode.COVER_SLIDE)
+        var dualColumn by mutableStateOf(false)
+        var headerVerticalInsetDp by mutableStateOf(0)
+
+        composeTestRule.setContent {
+            val density = LocalDensity.current
+            val cornerPx = with(density) { 44.dp.toPx() }
+            val topCutoutPx = with(density) { topPunchHoleCutout.toPx() }
+            val captionGeometry = resolveReaderCaptionGeometry(
+                density = density,
+                cornerRadiiPx = ReaderDisplayCornerRadiiPx(
+                    topLeftPx = cornerPx,
+                    topRightPx = cornerPx,
+                    bottomLeftPx = cornerPx,
+                    bottomRightPx = cornerPx,
+                ),
+                outerSafeInsetsPx = ReaderOuterSafeInsetsPx(topPx = topCutoutPx),
+                maxHeaderTopCutoutLiftPx = topCutoutPx,
+                viewportWidthPx = with(density) { 412.dp.toPx().toInt() },
+                viewportHeightPx = with(density) { (915.dp - topPunchHoleCutout).toPx().toInt() },
+                captionLayout = ReaderCaptionLayoutConfig(
+                    autoAvoidCorners = true,
+                    headerVerticalInsetDp = headerVerticalInsetDp,
+                ),
+            )
+            val activeSnapshot = if (dualColumn) dualSnapshot else singleSnapshot
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                val pagerState = rememberPagerState(initialPage = 0) { activeSnapshot.totalVirtualPages.coerceAtLeast(1) }
+                ReaderViewportHost(
+                    pageTurnMode = pageTurnMode,
+                    snapshot = activeSnapshot,
+                    pagerState = pagerState,
+                    palette = palette,
+                    fontSizeSp = 18,
+                    lineDistanceDp = 8,
+                    paragraphDistanceDp = 10,
+                    pageEdgeDistanceDp = 12,
+                    leftEdgeBrightnessDragEnabled = false,
+                    contentSafeInsets = WindowInsets(top = topPunchHoleCutout),
+                    captionGeometry = captionGeometry,
+                    isDualColumnSpread = dualColumn,
+                    novelTitle = "挖孔上移验证",
+                    onTapZoneAction = {},
+                    onBrightnessDragDelta = {},
+                    onIllustrationClicked = { _, _ -> },
+                    onContinuousScrollAnchorChanged = { _, _ -> },
+                    onRequestNextChapterInContinuousMode = {},
+                    onRequestPrevChapterInContinuousMode = {},
+                    onRetryFailedSlot = {},
+                    onOpenNetworkDiagnostics = {},
+                )
+            }
+        }
+
+        // 0. Baseline (`0 dp`): header sits below the 40dp top cutout -> already below 44dp top corner arc (base 16dp)
+        composeTestRule.waitForIdle()
+        val viewport = composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).getUnclippedBoundsInRoot()
+        val baselineHeader = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION).getUnclippedBoundsInRoot()
+        val baselineTitle = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL).getUnclippedBoundsInRoot()
+        assertEquals(40f, (baselineHeader.top - viewport.top).value, 1.5f)
+        assertEquals(16f, (baselineTitle.left - viewport.left).value, 1.5f)
+
+        // 1. Single-column paged with `-36 dp`: header lifts UP into the 40dp cutout band (~4dp from top,
+        //    so text sits at y=8dp where 44dp circular chord + 6dp buffer = ~25dp > 16dp baseline), and at
+        //    full lift `-40 dp` (y=4dp) Option A auto-indents past 30dp!
+        composeTestRule.runOnIdle { headerVerticalInsetDp = -36 }
+        composeTestRule.waitForIdle()
+        val liftedSingleHeader = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION).getUnclippedBoundsInRoot()
+        val liftedSingleTitle = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL).getUnclippedBoundsInRoot()
+        val singleCanvas = composeTestRule.onNodeWithTag("${ReaderTestTags.PAGE_CANVAS_PREFIX}CURRENT_0").getUnclippedBoundsInRoot()
+        assertEquals(4f, (liftedSingleHeader.top - viewport.top).value, 1.5f)
+        assertEquals(40f, (singleCanvas.top - viewport.top).value, 1.5f)
+        assertTrue(
+            "Single-column -36dp lifted header must re-engage 44dp top-left corner avoidance (> 23dp vs 16dp baseline); got ${(liftedSingleTitle.left - viewport.left).value}dp",
+            (liftedSingleTitle.left - viewport.left).value > 23f,
+        )
+
+        // Full lift (`-40 dp` -> header top at 0dp, text at y=4dp -> indent > 30dp across all 3 reader modes!)
+        composeTestRule.runOnIdle { headerVerticalInsetDp = -40 }
+        composeTestRule.waitForIdle()
+        val fullLiftSingleHeader = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION).getUnclippedBoundsInRoot()
+        val fullLiftSingleTitle = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL).getUnclippedBoundsInRoot()
+        assertEquals(0f, (fullLiftSingleHeader.top - viewport.top).value, 1.5f)
+        assertTrue(
+            "Single-column full-lift header must indent past 44dp top-left corner (> 30dp); got ${(fullLiftSingleTitle.left - viewport.left).value}dp",
+            (fullLiftSingleTitle.left - viewport.left).value > 30f,
+        )
+
+        // 2. Dual-column paged with `-40 dp`: lifted header sits at top of cutout band and BOTH top corners auto-indent (> 30dp)!
+        composeTestRule.runOnIdle { dualColumn = true }
+        composeTestRule.waitForIdle()
+        val liftedDualHeader = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION).getUnclippedBoundsInRoot()
+        val liftedDualLeft = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL).getUnclippedBoundsInRoot()
+        val liftedDualRight = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_END_LABEL).getUnclippedBoundsInRoot()
+        assertEquals(0f, (liftedDualHeader.top - viewport.top).value, 1.5f)
+        assertTrue(
+            "Dual-column lifted left header must clear 44dp top-left corner (> 30dp); got ${(liftedDualLeft.left - viewport.left).value}dp",
+            (liftedDualLeft.left - viewport.left).value > 30f,
+        )
+        assertTrue(
+            "Dual-column lifted right header must clear 44dp top-right corner (> 30dp); got ${(viewport.right - liftedDualRight.right).value}dp",
+            (viewport.right - liftedDualRight.right).value > 30f,
+        )
+
+        // 3. Continuous-scroll with `-40 dp`: header lifts into cutout band & clears corners while LazyColumn stays at 40dp!
+        composeTestRule.runOnIdle {
+            dualColumn = false
+            pageTurnMode = ReaderPageTurnMode.CONTINUOUS_SCROLL
+        }
+        composeTestRule.waitForIdle()
+        val liftedScrollHeader = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION).getUnclippedBoundsInRoot()
+        val liftedScrollTitle = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL).getUnclippedBoundsInRoot()
+        val scrollListBounds = composeTestRule.onNodeWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST).getUnclippedBoundsInRoot()
+        assertEquals(0f, (liftedScrollHeader.top - viewport.top).value, 1.5f)
+        assertEquals(
+            "Continuous-scroll prose list must remain strictly below the 40dp top cutout",
+            40f,
+            (scrollListBounds.top - viewport.top).value,
+            1.5f,
+        )
+        assertTrue(
+            "Continuous-scroll lifted header must clear 44dp top-left corner (> 30dp); got ${(liftedScrollTitle.left - viewport.left).value}dp",
+            (liftedScrollTitle.left - viewport.left).value > 30f,
+        )
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h915dp")
+    fun captionCalibrationCard_withActiveTopCutout_capsSliderMinToCutoutHeightAndShowsNegativeRangeCues() {
+        var config by mutableStateOf(ReaderCaptionLayoutConfig.Default)
+        var target by mutableStateOf(ReaderCaptionCalibrationTarget.FOOTER)
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                ReaderCaptionCalibrationCard(
+                    config = config,
+                    activeTarget = target,
+                    onSelectTarget = { target = it },
+                    hasDetectedRoundedCorners = true,
+                    isCornerApiSupported = true,
+                    maxHeaderCutoutLiftDp = 36,
+                    maxHeightDp = 560.dp,
+                    onConfigChanged = { config = it },
+                    onCommitChanges = {},
+                    onResetDefaults = { config = ReaderCaptionLayoutConfig.Default },
+                    onDone = {},
+                )
+            }
+        }
+
+        // Footer tab: vertical slider stays strictly 0..24dp, '-' disabled at 0, and negative hint is hidden.
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_FOOTER_CHIP).assertIsSelected()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_HEADER_NEGATIVE_HINT).assertCountEquals(0)
+        composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_dec").assertIsNotEnabled()
+        val footerVerticalRange = composeTestRule
+            .onNodeWithTag(ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET)
+            .fetchSemanticsNode()
+            .config[SemanticsProperties.ProgressBarRangeInfo]
+            .range
+        assertEquals(0f..24f, footerVerticalRange)
+
+        // Header tab: dynamic negative floor matches active 36dp top cutout, explicit range cues appear, '-' enabled at 0!
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_HEADER_CHIP).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_HEADER_NEGATIVE_HINT).assertIsDisplayed()
+        composeTestRule.onNodeWithText("-36 dp（进挖孔）").assertIsDisplayed()
+        composeTestRule.onNodeWithText("支持负值：可上移至顶部挖孔区（最多 -36 dp），正文仍避让摄像头").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_dec").assertIsEnabled()
+
+        val headerVerticalRange = composeTestRule
+            .onNodeWithTag(ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET)
+            .fetchSemanticsNode()
+            .config[SemanticsProperties.ProgressBarRangeInfo]
+            .range
+        assertEquals(-36f..24f, headerVerticalRange)
+
+        // Stepping '-' from 0 dp enters negative range cleanly with signed label (never '+-') and enables Reset!
+        repeat(12) {
+            composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_dec").performClick()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(-12, config.headerVerticalInsetDp)
+        composeTestRule.onNodeWithText("距顶边留白 (-12 dp)").assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_RESET_BUTTON).assertIsEnabled()
+
+        // Reset returns cleanly to 0 dp
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_RESET_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(ReaderCaptionLayoutConfig.Default, config)
+        composeTestRule.onNodeWithText("距顶边留白 (0 dp)").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h915dp")
     fun captionCalibrationCard_opensCenteredWithoutCoveringHeaderOrFooter_updatesLiveBoundsAndResets() {
         seedTwoChapterNovel()
         var prefs by mutableStateOf(
@@ -4566,13 +4827,21 @@ class UnifiedReaderScreenTest {
             1f,
         )
 
-        // Switch to HEADER tab -> step horizontal +7dp and vertical +4dp -> ONLY header moves; footer stays pinned!
+        // Switch to HEADER tab -> negative-range cues appear, '-' is enabled at 0dp, step into negative then back to +4dp!
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_HEADER_NEGATIVE_HINT).assertCountEquals(0)
         composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_HEADER_CHIP).performClick()
         composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_HEADER_CHIP).assertIsSelected()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_HEADER_NEGATIVE_HINT).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_dec").assertIsEnabled()
+        repeat(6) {
+            composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_dec").performClick()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(-6, emittedCaptionLayouts.last().headerVerticalInsetDp)
         repeat(7) {
             composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_HORIZONTAL_INSET}_inc").performClick()
         }
-        repeat(4) {
+        repeat(10) {
             composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_inc").performClick()
         }
         composeTestRule.waitForIdle()

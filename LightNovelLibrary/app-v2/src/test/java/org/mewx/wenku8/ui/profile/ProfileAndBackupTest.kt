@@ -2581,8 +2581,14 @@ class ProfileAndBackupTest {
         )
         assertEquals(16f, (headerAfterFooterStep.left - previewBounds.left).value, 1.5f)
 
-        // Switch to HEADER tab -> step +6dp horizontal -> ONLY header moves!
+        // Switch to HEADER tab -> negative-range cues appear, '-' steps into negative, and horizontal +6dp moves ONLY header!
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_HEADER_NEGATIVE_HINT).assertCountEquals(0)
         composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_HEADER_CHIP).performClick()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_HEADER_NEGATIVE_HINT).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_dec").assertIsEnabled()
+        repeat(5) {
+            composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_dec").performClick()
+        }
         repeat(6) {
             composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_HORIZONTAL_INSET}_inc").performClick()
         }
@@ -2591,7 +2597,7 @@ class ProfileAndBackupTest {
             ReaderCaptionLayoutConfig(
                 autoAvoidCorners = false,
                 headerHorizontalInsetDp = 6,
-                headerVerticalInsetDp = 0,
+                headerVerticalInsetDp = -5,
                 footerHorizontalInsetDp = 4,
                 footerVerticalInsetDp = 5,
             ),
