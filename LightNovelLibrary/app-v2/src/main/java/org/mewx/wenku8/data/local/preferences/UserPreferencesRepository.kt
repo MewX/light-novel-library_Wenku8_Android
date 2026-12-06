@@ -60,10 +60,10 @@ data class ReaderCaptionLayoutConfig(
     val footerVerticalInsetDp: Int = Wenku8UserPreferences.DEFAULT_READER_CAPTION_VERTICAL_INSET_DP,
 ) {
     val hasHeaderOffsets: Boolean
-        get() = headerHorizontalInsetDp > 0 || headerVerticalInsetDp > 0
+        get() = headerHorizontalInsetDp != 0 || headerVerticalInsetDp != 0
 
     val hasFooterOffsets: Boolean
-        get() = footerHorizontalInsetDp > 0 || footerVerticalInsetDp > 0
+        get() = footerHorizontalInsetDp != 0 || footerVerticalInsetDp != 0
 
     val hasAnyManualOffset: Boolean
         get() = hasHeaderOffsets || hasFooterOffsets
@@ -78,7 +78,7 @@ data class ReaderCaptionLayoutConfig(
             Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
         ),
         headerVerticalInsetDp = headerVerticalInsetDp.coerceIn(
-            Wenku8UserPreferences.MIN_READER_CAPTION_VERTICAL_INSET_DP,
+            Wenku8UserPreferences.MIN_READER_CAPTION_HEADER_VERTICAL_INSET_DP,
             Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
         ),
         footerHorizontalInsetDp = footerHorizontalInsetDp.coerceIn(
@@ -179,6 +179,7 @@ data class Wenku8UserPreferences(
         const val MIN_READER_CAPTION_HORIZONTAL_INSET_DP = 0
         const val MAX_READER_CAPTION_HORIZONTAL_INSET_DP = 48
         const val DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP = 0
+        const val MIN_READER_CAPTION_HEADER_VERTICAL_INSET_DP = -48
         const val MIN_READER_CAPTION_VERTICAL_INSET_DP = 0
         const val MAX_READER_CAPTION_VERTICAL_INSET_DP = 24
         const val DEFAULT_READER_CAPTION_VERTICAL_INSET_DP = 0
@@ -771,7 +772,7 @@ class UserPreferencesRepository(
             readerCaptionHeaderVerticalInsetDp = (prefs[Keys.READER_CAPTION_HEADER_VERTICAL_INSET_DP]
                 ?: prefs[Keys.LEGACY_READER_CAPTION_VERTICAL_INSET_DP]
                 ?: Wenku8UserPreferences.DEFAULT_READER_CAPTION_VERTICAL_INSET_DP).coerceIn(
-                Wenku8UserPreferences.MIN_READER_CAPTION_VERTICAL_INSET_DP,
+                Wenku8UserPreferences.MIN_READER_CAPTION_HEADER_VERTICAL_INSET_DP,
                 Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
             ),
             readerCaptionFooterHorizontalInsetDp = (prefs[Keys.READER_CAPTION_FOOTER_HORIZONTAL_INSET_DP]

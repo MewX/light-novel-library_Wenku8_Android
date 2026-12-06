@@ -669,7 +669,7 @@ class ProfileAndBackupTest {
                     ReaderCaptionLayoutConfig(
                         autoAvoidCorners = false,
                         headerHorizontalInsetDp = 4,
-                        headerVerticalInsetDp = 2,
+                        headerVerticalInsetDp = -18,
                         footerHorizontalInsetDp = 22,
                         footerVerticalInsetDp = 10,
                     ),
@@ -715,7 +715,7 @@ class ProfileAndBackupTest {
                 assertEquals(76, exportedJson.getInt("readerPageEdgeDistanceDp"))
                 assertFalse(exportedJson.getBoolean("readerCaptionAutoAvoidCorners"))
                 assertEquals(4, exportedJson.getInt("readerCaptionHeaderHorizontalInsetDp"))
-                assertEquals(2, exportedJson.getInt("readerCaptionHeaderVerticalInsetDp"))
+                assertEquals(-18, exportedJson.getInt("readerCaptionHeaderVerticalInsetDp"))
                 assertEquals(22, exportedJson.getInt("readerCaptionFooterHorizontalInsetDp"))
                 assertEquals(10, exportedJson.getInt("readerCaptionFooterVerticalInsetDp"))
 
@@ -729,7 +729,7 @@ class ProfileAndBackupTest {
                 assertEquals(76, restored.readerPageEdgeDistanceDp)
                 assertFalse(restored.readerCaptionAutoAvoidCorners)
                 assertEquals(4, restored.readerCaptionHeaderHorizontalInsetDp)
-                assertEquals(2, restored.readerCaptionHeaderVerticalInsetDp)
+                assertEquals(-18, restored.readerCaptionHeaderVerticalInsetDp)
                 assertEquals(22, restored.readerCaptionFooterHorizontalInsetDp)
                 assertEquals(10, restored.readerCaptionFooterVerticalInsetDp)
 
