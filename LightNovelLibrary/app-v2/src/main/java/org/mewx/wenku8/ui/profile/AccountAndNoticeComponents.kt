@@ -1510,6 +1510,7 @@ fun DirectUpdateAvailableDialog(
                     currentVersionCode,
                     latestVersionCode,
                 ),
+                modifier = Modifier.verticalScroll(rememberScrollState()),
             )
         },
         confirmButton = {
@@ -1551,6 +1552,7 @@ fun ServerUpgradeRequiredDialog(
                 } else {
                     stringResource(R.string.update_required_body_generic)
                 },
+                modifier = Modifier.verticalScroll(rememberScrollState()),
             )
         },
         confirmButton = {

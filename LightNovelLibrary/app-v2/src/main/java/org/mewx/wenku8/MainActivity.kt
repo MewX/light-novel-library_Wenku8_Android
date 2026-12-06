@@ -40,6 +40,7 @@ import org.mewx.wenku8.ui.reader.HardwareVolumeKeyHost
 import org.mewx.wenku8.ui.theme.Wenku8ExpressiveTheme
 import org.mewx.wenku8.ui.theme.applyScreenOrientationMode
 import org.mewx.wenku8.ui.theme.applyTransparentEdgeToEdge
+import org.mewx.wenku8.ui.theme.withUltraCompactDisplayContextIfNeeded
 import org.mewx.wenku8.util.AdConsentDebugConfig
 import org.mewx.wenku8.widget.ContinueReadingAppWidgetProvider
 import org.mewx.wenku8.widget.parseWidgetReaderLaunchRequest
@@ -52,6 +53,10 @@ import org.mewx.wenku8.widget.parseWidgetReaderLaunchRequest
  * across API 24–37 without restarting the process on Android 13+.
  */
 class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(newBase.withUltraCompactDisplayContextIfNeeded())
+    }
 
     override var activeVolumeKeyInterceptor: ((KeyEvent) -> Boolean)? = null
 

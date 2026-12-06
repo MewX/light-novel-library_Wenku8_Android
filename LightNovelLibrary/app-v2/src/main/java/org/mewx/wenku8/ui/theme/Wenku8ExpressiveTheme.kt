@@ -21,9 +21,12 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -151,13 +154,45 @@ fun Wenku8ExpressiveTheme(
         MotionScheme.expressive()
     }
 
-    CompositionLocalProvider(LocalEinkMode provides isEinkActive) {
+    val rawDensity = LocalDensity.current
+    val rawConfiguration = LocalConfiguration.current
+    val displayScaling = remember(
+        rawDensity,
+        rawConfiguration.screenWidthDp,
+        rawConfiguration.screenHeightDp,
+        rawConfiguration.smallestScreenWidthDp,
+        rawConfiguration.densityDpi,
+        rawConfiguration.orientation,
+        rawConfiguration.uiMode,
+        rawConfiguration.fontScale,
+    ) {
+        resolveUltraCompactDisplayScaling(
+            configuration = rawConfiguration,
+            baseDensity = rawDensity,
+        )
+    }
+
+    val themeContent: @Composable () -> Unit = {
         MaterialExpressiveTheme(
             colorScheme = resolvedColorScheme,
             motionScheme = resolvedMotionScheme,
             shapes = resolvedShapes,
             typography = Wenku8TypographyAndShapes.EditorialTypography,
             content = content,
+        )
+    }
+
+    if (displayScaling.isScaled) {
+        CompositionLocalProvider(
+            LocalEinkMode provides isEinkActive,
+            LocalDensity provides displayScaling.density,
+            LocalConfiguration provides displayScaling.configuration,
+            content = themeContent,
+        )
+    } else {
+        CompositionLocalProvider(
+            LocalEinkMode provides isEinkActive,
+            content = themeContent,
         )
     }
 }
