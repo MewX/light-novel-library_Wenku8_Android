@@ -1,5 +1,6 @@
 package org.mewx.wenku8.ui.reader
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
@@ -14,11 +15,15 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.LruCache
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -101,6 +106,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -142,6 +148,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -151,11 +158,16 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.mewx.wenku8.R
 import org.mewx.wenku8.Wenku8V2Application
+import org.mewx.wenku8.data.media.ImageLoadFailureKind
+import org.mewx.wenku8.data.media.ImageLoadHealthMonitor
+import org.mewx.wenku8.data.media.LocalImageRouteRetryEpoch
 import org.mewx.wenku8.data.media.OfflineFirstWenkuImageFetcher
 import org.mewx.wenku8.data.media.WenkuHttpsRedirectUpgradeInterceptor
 import org.mewx.wenku8.data.media.WenkuImageRequests
 import org.mewx.wenku8.data.media.WenkuImageUrlPolicy
 import org.mewx.wenku8.data.media.WenkuImageValidator
+import org.mewx.wenku8.data.media.rememberViewportAwareImageRetryState
+import org.mewx.wenku8.data.media.trackImageViewportVisibility
 import org.mewx.wenku8.data.remote.diagnostics.IpAddressFamily
 import org.mewx.wenku8.data.remote.parser.WenkuXmlParsers
 import org.mewx.wenku8.data.remote.transport.CloudflareAcceleratedCallFactory
@@ -229,6 +241,7 @@ data class ArtbookLoadFailure(
     val stageDetail: String,
     val routeLabel: String,
     val host: String?,
+    val httpStatusCode: Int? = null,
 ) {
     fun formatDiagnosticSummary(): String = buildString {
         append("阶段: ").append(stageDetail)
@@ -577,6 +590,7 @@ object ArtbookImageFileResolver {
         callFactoryOverride: Call.Factory? = null,
         offlineCheckOverride: (() -> Boolean)? = null,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        imageLoadHealthMonitor: ImageLoadHealthMonitor? = null,
     ): ArtbookImageResolutionResult = withContext(ioDispatcher) {
         val trimmed = imageUrl.trim()
         if (trimmed.isEmpty()) {
@@ -742,52 +756,88 @@ object ArtbookImageFileResolver {
             else -> "系统默认 DNS"
         }
 
-        val primaryAttempt = downloadAndValidateToFile(
-            callFactory = primaryFactory,
-            url = requestUrl,
-            cacheDir = cacheDir,
-            safeName = safeName,
-            targetFile = cachedFile,
-            routeLabel = primaryRouteLabel,
-            fallbackRawHost = rawHost,
-            fallbackSchemeAndHost = schemeAndHost,
-        )
-        if (primaryAttempt.result is ArtbookImageResolutionResult.Success) {
-            if (forceNetworkRefresh || healedCorruptLocalCache) {
-                WenkuImageValidator.evictCoilCachesForUrl(context.applicationContext, trimmed)
-            }
-            return@withContext primaryAttempt.result
+        val healthMonitor = imageLoadHealthMonitor ?: if (callFactoryOverride == null) {
+            (context.applicationContext as? Wenku8V2Application)
+                ?.appContainer
+                ?.imageLoadHealthMonitor
+        } else {
+            null
         }
-
-        // If a pinned Cloudflare edge received HTTP headers and then failed during body streaming,
-        // truncation, non-image payload, or decode, report the body failure (immediately cooling
-        // down flaky cellular IPv6 edges) and transparently retry ONCE over System DNS Happy Eyeballs!
-        // Pre-header failures already fell back inside `CloudflareAcceleratedCallFactory`.
-        if (cfFactory != null && pinnedFamily != null && primaryAttempt.sawResponseHeaders) {
-            val failedRawHost = primaryAttempt.observedRawHost ?: rawHost
-            if (!failedRawHost.isNullOrBlank()) {
-                cfFactory.reportPinnedBodyReadFailure(failedRawHost, pinnedFamily)
-            }
-            val fallbackRouteLabel = "优选 ${pinnedFamily.wireLabel.uppercase(Locale.ROOT)} (已回退系统 DNS)"
-            val fallbackAttempt = downloadAndValidateToFile(
-                callFactory = Call.Factory { cfFactory.newDirectSystemDnsCall(it) },
+        healthMonitor?.onLoadStarted(requestUrl)
+        val finalResult = try {
+            val primaryAttempt = downloadAndValidateToFile(
+                callFactory = primaryFactory,
                 url = requestUrl,
                 cacheDir = cacheDir,
                 safeName = safeName,
                 targetFile = cachedFile,
-                routeLabel = fallbackRouteLabel,
-                fallbackRawHost = failedRawHost,
+                routeLabel = primaryRouteLabel,
+                fallbackRawHost = rawHost,
                 fallbackSchemeAndHost = schemeAndHost,
             )
-            if (fallbackAttempt.result is ArtbookImageResolutionResult.Success) {
+            if (primaryAttempt.result is ArtbookImageResolutionResult.Success) {
                 if (forceNetworkRefresh || healedCorruptLocalCache) {
                     WenkuImageValidator.evictCoilCachesForUrl(context.applicationContext, trimmed)
                 }
+                primaryAttempt.result
+            } else if (cfFactory != null && pinnedFamily != null && primaryAttempt.sawResponseHeaders) {
+                // If a pinned Cloudflare edge received HTTP headers and then failed during body streaming,
+                // truncation, non-image payload, or decode, report the body failure (immediately cooling
+                // down flaky cellular IPv6 edges) and transparently retry ONCE over System DNS Happy Eyeballs!
+                // Pre-header failures already fell back inside `CloudflareAcceleratedCallFactory`.
+                val failedRawHost = primaryAttempt.observedRawHost ?: rawHost
+                if (!failedRawHost.isNullOrBlank()) {
+                    cfFactory.reportPinnedBodyReadFailure(failedRawHost, pinnedFamily)
+                }
+                val fallbackRouteLabel = "优选 ${pinnedFamily.wireLabel.uppercase(Locale.ROOT)} (已回退系统 DNS)"
+                val fallbackAttempt = downloadAndValidateToFile(
+                    callFactory = Call.Factory { cfFactory.newDirectSystemDnsCall(it) },
+                    url = requestUrl,
+                    cacheDir = cacheDir,
+                    safeName = safeName,
+                    targetFile = cachedFile,
+                    routeLabel = fallbackRouteLabel,
+                    fallbackRawHost = failedRawHost,
+                    fallbackSchemeAndHost = schemeAndHost,
+                )
+                if (fallbackAttempt.result is ArtbookImageResolutionResult.Success) {
+                    if (forceNetworkRefresh || healedCorruptLocalCache) {
+                        WenkuImageValidator.evictCoilCachesForUrl(context.applicationContext, trimmed)
+                    }
+                }
+                fallbackAttempt.result
+            } else {
+                primaryAttempt.result
             }
-            return@withContext fallbackAttempt.result
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            healthMonitor?.onLoadCancelled(requestUrl)
+            throw cancelled
         }
 
-        primaryAttempt.result
+        if (healthMonitor != null) {
+            when (finalResult) {
+                is ArtbookImageResolutionResult.Success -> {
+                    healthMonitor.onLoadSucceeded(requestUrl, fromNetwork = true)
+                }
+                is ArtbookImageResolutionResult.Failure -> {
+                    val failureKind = when (finalResult.failure.kind) {
+                        ArtbookLoadFailureKind.OFFLINE_NOT_CACHED -> ImageLoadFailureKind.IGNORED
+                        ArtbookLoadFailureKind.TIMEOUT -> ImageLoadFailureKind.TIMEOUT_FAILURE
+                        ArtbookLoadFailureKind.HTTP_ERROR -> {
+                            finalResult.failure.httpStatusCode
+                                ?.let { ImageLoadHealthMonitor.classifyHttpStatus(it) }
+                                ?: ImageLoadFailureKind.FAST_TRANSPORT_FAILURE
+                        }
+                        ArtbookLoadFailureKind.NETWORK_ERROR,
+                        ArtbookLoadFailureKind.DECODE_FAILED,
+                        -> ImageLoadFailureKind.FAST_TRANSPORT_FAILURE
+                    }
+                    healthMonitor.onLoadFailed(requestUrl, failureKind)
+                }
+            }
+        }
+
+        finalResult
     }
 
     private data class DownloadAttemptReport(
@@ -843,6 +893,7 @@ object ArtbookImageFileResolver {
                                 stageDetail = "HTTP ${response.code}",
                                 routeLabel = routeLabel,
                                 host = diagnosticHost,
+                                httpStatusCode = response.code,
                             ),
                         ),
                         sawResponseHeaders = true,
@@ -1070,8 +1121,10 @@ object ArtbookImageFileResolver {
  * - **1-tap `小说阅读` toggle** when auto-entered on a pure-illustration chapter so the reader can
  *   switch seamlessly between gallery browsing and Bunkobon paged/scroll novel reading.
  * - **M3e `HorizontalMultiBrowseCarousel` thumbnail filmstrip** for rapid browsing across gallery chapters.
- * - **One-tap save to `MediaStore` (`Pictures/Wenku8`)** and **read-only `FileProvider` share**
- *   (automatically stitching 2-page spreads or applying rotation when needed!).
+ * - **One-tap save to `MediaStore` (`Pictures/Wenku8`) on Android 10+ (API ≥ 29)**,
+ *   **zero-permission SAF `CreateDocument` save on Android 7–9 (API ≤ 28)**, and
+ *   **read-only `FileProvider` share** (automatically stitching 2-page spreads or applying
+ *   rotation when needed!).
  * - **Vertical drag-to-dismiss** when unzoomed (`zoomScale <= 1.02f`).
  */
 private enum class ArtbookOverlayTransitionPhase {
@@ -1148,6 +1201,49 @@ fun ArtbookLightboxOverlay(
     val isEinkMode = LocalEinkMode.current
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val saveSuccessSnackbar = stringResource(R.string.artbook_save_success_snackbar)
+    val saveSafSuccessSnackbar = stringResource(R.string.artbook_save_saf_success_snackbar)
+    val saveNoPickerSnackbar = stringResource(R.string.artbook_save_no_picker_snackbar)
+    val saveFailedSnackbar = stringResource(R.string.artbook_save_failed_snackbar)
+    var pendingSafSaveFile by remember { mutableStateOf<File?>(null) }
+    var isSavePreparing by remember { mutableStateOf(false) }
+
+    // Register the SAF CreateDocument launcher outside chrome AnimatedVisibility so toggling
+    // chrome never unregisters the launcher while DocumentsUI is active on Android 7-9 (#249).
+    val safSaveDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("image/jpeg"),
+    ) { targetUri ->
+        val pendingFile = pendingSafSaveFile
+        pendingSafSaveFile = null
+        if (pendingFile == null) return@rememberLauncherForActivityResult
+        if (targetUri == null) {
+            coroutineScope.launch(ioDispatcher) {
+                runCatching { pendingFile.delete() }
+            }
+            return@rememberLauncherForActivityResult
+        }
+        coroutineScope.launch {
+            val savedOk = copyExportedFileToDocumentUri(
+                context = context,
+                sourceFile = pendingFile,
+                targetUri = targetUri,
+                ioDispatcher = ioDispatcher,
+            )
+            snackbarHostState.showSnackbar(
+                if (savedOk) saveSafSuccessSnackbar else saveFailedSnackbar,
+            )
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            val orphanFile = pendingSafSaveFile
+            pendingSafSaveFile = null
+            if (orphanFile != null) {
+                runCatching { orphanFile.delete() }
+            }
+        }
+    }
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     val latestReturnAnchorProvider by rememberUpdatedState(returnAnchorProvider)
     val latestOnActiveHiddenImageChanged by rememberUpdatedState(onActiveHiddenImageChanged)
@@ -1174,14 +1270,14 @@ fun ArtbookLightboxOverlay(
         }
     }
 
-    val effectiveDiagnosticResolver: suspend (String, Boolean) -> ArtbookImageResolutionResult = remember(
+    val effectiveDiagnosticResolver: suspend (String, Boolean, Boolean) -> ArtbookImageResolutionResult = remember(
         context,
         effectiveAssetRoots,
         imageFileResolver,
         ioDispatcher,
     ) {
         if (imageFileResolver != null) {
-            { url, _ ->
+            { url, _, _ ->
                 val resolved = imageFileResolver(url)
                 if (resolved != null) {
                     ArtbookImageResolutionResult.Success(resolved)
@@ -1197,13 +1293,13 @@ fun ArtbookLightboxOverlay(
                 }
             }
         } else {
-            { url, isUserRetry ->
+            { url, forceNetworkRefresh, preferSystemDns ->
                 ArtbookImageFileResolver.resolveWithDiagnostics(
                     context = context,
                     imageUrl = url,
                     assetRoots = effectiveAssetRoots,
-                    forceNetworkRefresh = isUserRetry,
-                    preferSystemDns = isUserRetry,
+                    forceNetworkRefresh = forceNetworkRefresh,
+                    preferSystemDns = preferSystemDns,
                     ioDispatcher = ioDispatcher,
                 )
             }
@@ -1980,24 +2076,99 @@ fun ArtbookLightboxOverlay(
                                 R.string.artbook_action_save
                             },
                         )
-                        val saveSuccessSnackbar = stringResource(R.string.artbook_save_success_snackbar)
-                        val saveFailedSnackbar = stringResource(R.string.artbook_save_failed_snackbar)
                         TooltipIconButton(
                             tooltipText = saveLabel,
                             onClick = {
+                                if (isSavePreparing) return@TooltipIconButton
+                                val targetEntry = currentEntry
+                                val targetRotation = rotationQuarterTurns
+                                isSavePreparing = true
                                 coroutineScope.launch {
-                                    val savedOk = saveArtbookEntryToMediaStore(
-                                        context = context,
-                                        novelTitle = novelTitle,
-                                        entry = currentEntry,
-                                        rotationQuarterTurns = rotationQuarterTurns,
-                                        imageFileResolver = effectiveFileResolver,
-                                        ioDispatcher = ioDispatcher,
-                                        fileNameSuffixOverride = saveFileNameSuffix,
-                                    )
-                                    snackbarHostState.showSnackbar(
-                                        if (savedOk) saveSuccessSnackbar else saveFailedSnackbar,
-                                    )
+                                    if (shouldUseSafDocumentSaveForArtbook()) {
+                                        var handedOffToSaf = false
+                                        var postLaunchSnackbar: String? = null
+                                        val tempExport = prepareArtbookTempSaveFile(
+                                            context = context,
+                                            prefix = "saf_save_tmp",
+                                        )
+                                        try {
+                                            withContext(ioDispatcher) {
+                                                cleanupStaleArtbookShareFiles(tempExport.parentFile)
+                                            }
+                                            val exported = exportArtbookEntryToJpegFile(
+                                                targetFile = tempExport,
+                                                entry = targetEntry,
+                                                rotationQuarterTurns = targetRotation,
+                                                imageFileResolver = effectiveFileResolver,
+                                                ioDispatcher = ioDispatcher,
+                                            )
+                                            if (!exported) {
+                                                postLaunchSnackbar = saveFailedSnackbar
+                                            } else {
+                                                val displayName = buildArtbookSaveDisplayName(
+                                                    novelTitle = novelTitle,
+                                                    entry = targetEntry,
+                                                    fileNameSuffixOverride = saveFileNameSuffix,
+                                                )
+                                                val previousPending = pendingSafSaveFile
+                                                pendingSafSaveFile = null
+                                                if (previousPending != null && previousPending != tempExport) {
+                                                    withContext(ioDispatcher) {
+                                                        runCatching { previousPending.delete() }
+                                                    }
+                                                }
+                                                pendingSafSaveFile = tempExport
+                                                when (
+                                                    launchArtbookSafCreateDocument(displayName) { suggestedName ->
+                                                        safSaveDocumentLauncher.launch(suggestedName)
+                                                    }
+                                                ) {
+                                                    ArtbookSafLaunchResult.LAUNCHED -> {
+                                                        handedOffToSaf = true
+                                                    }
+                                                    ArtbookSafLaunchResult.NO_PICKER_ACTIVITY -> {
+                                                        if (pendingSafSaveFile == tempExport) {
+                                                            pendingSafSaveFile = null
+                                                        }
+                                                        postLaunchSnackbar = saveNoPickerSnackbar
+                                                    }
+                                                    ArtbookSafLaunchResult.FAILED -> {
+                                                        if (pendingSafSaveFile == tempExport) {
+                                                            pendingSafSaveFile = null
+                                                        }
+                                                        postLaunchSnackbar = saveFailedSnackbar
+                                                    }
+                                                }
+                                            }
+                                        } finally {
+                                            isSavePreparing = false
+                                            if (!handedOffToSaf) {
+                                                withContext(NonCancellable + ioDispatcher) {
+                                                    runCatching { tempExport.delete() }
+                                                }
+                                            }
+                                        }
+                                        if (postLaunchSnackbar != null) {
+                                            snackbarHostState.showSnackbar(postLaunchSnackbar)
+                                        }
+                                    } else {
+                                        val savedOk = try {
+                                            saveArtbookEntryToMediaStore(
+                                                context = context,
+                                                novelTitle = novelTitle,
+                                                entry = targetEntry,
+                                                rotationQuarterTurns = targetRotation,
+                                                imageFileResolver = effectiveFileResolver,
+                                                ioDispatcher = ioDispatcher,
+                                                fileNameSuffixOverride = saveFileNameSuffix,
+                                            )
+                                        } finally {
+                                            isSavePreparing = false
+                                        }
+                                        snackbarHostState.showSnackbar(
+                                            if (savedOk) saveSuccessSnackbar else saveFailedSnackbar,
+                                        )
+                                    }
                                 }
                             },
                             modifier = Modifier.testTag(ArtbookTestTags.SAVE_BUTTON),
@@ -2291,12 +2462,24 @@ fun ArtbookLightboxOverlay(
                                     }
                                     .testTag("${ArtbookTestTags.THUMBNAIL_PREFIX}$thumbIdx"),
                             ) {
-                                androidx.compose.runtime.key(thumbnailRefreshEpoch, imageUrls[thumbIdx]) {
+                                val thumbRetryState = rememberViewportAwareImageRetryState(
+                                    requestKey = thumbnailRefreshEpoch to imageUrls[thumbIdx],
+                                )
+                                val thumbAppliedEpoch = thumbRetryState.appliedEpoch
+                                androidx.compose.runtime.key(thumbnailRefreshEpoch, imageUrls[thumbIdx], thumbAppliedEpoch) {
                                     AsyncImage(
-                                        model = WenkuImageRequests.rememberIllustrationImageRequest(imageUrls[thumbIdx]),
+                                        model = WenkuImageRequests.rememberIllustrationImageRequest(
+                                            imageUrl = imageUrls[thumbIdx],
+                                            retryEpoch = thumbAppliedEpoch,
+                                        ),
                                         contentDescription = "插图 ${thumbIdx + 1}",
                                         contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
+                                        onLoading = { thumbRetryState.onLoadingStarted() },
+                                        onSuccess = { thumbRetryState.onLoadSuccess() },
+                                        onError = { thumbRetryState.onLoadError() },
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .trackImageViewportVisibility(thumbRetryState),
                                     )
                                 }
                                 Surface(
@@ -2333,13 +2516,33 @@ private fun artbookChipColors() = FilterChipDefaults.filterChipColors(
     selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
 )
 
+/**
+ * Determines whether an Artbook lightbox retry should bypass the currently pinned Cloudflare IP
+ * and use System DNS instead:
+ * - Auto-retry triggered by a newly activated preferred route MUST keep `preferSystemDns = false`
+ *   so the new edge IP is actually used.
+ * - Manual retry after a newer route epoch activated (`lastFailedRouteEpoch != currentRouteEpoch`)
+ *   MUST also use the newly activated preferred IP (`preferSystemDns = false`).
+ * - Manual retry on the exact same route epoch where the image just failed bypasses that edge
+ *   (`preferSystemDns = true`) so users can recover from a bad pinned edge.
+ */
+internal fun shouldPreferSystemDnsOnArtbookRetry(
+    isUserRetry: Boolean,
+    isAutoRouteRetry: Boolean,
+    lastFailedRouteEpoch: Long?,
+    currentRouteEpoch: Long,
+): Boolean {
+    if (!isUserRetry || isAutoRouteRetry) return false
+    return lastFailedRouteEpoch != null && lastFailedRouteEpoch == currentRouteEpoch
+}
+
 @Composable
 private fun ArtbookEntryViewport(
     entry: ArtbookEntry,
     entryIndex: Int,
     isCurrentPage: Boolean,
     rotationDegrees: Float,
-    diagnosticResolver: suspend (url: String, isUserRetry: Boolean) -> ArtbookImageResolutionResult,
+    diagnosticResolver: suspend (url: String, forceNetworkRefresh: Boolean, preferSystemDns: Boolean) -> ArtbookImageResolutionResult,
     ioDispatcher: CoroutineDispatcher,
     placeholderBitmap: Bitmap? = null,
     onZoomChanged: (Float) -> Unit,
@@ -2349,12 +2552,16 @@ private fun ArtbookEntryViewport(
     onDiagnosticCopied: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val liveRouteEpoch = LocalImageRouteRetryEpoch.current
     var leftSource by remember(entry) { mutableStateOf<DecodedArtbookSource?>(null) }
     var rightSource by remember(entry) { mutableStateOf<DecodedArtbookSource?>(null) }
     var isLoading by remember(entry) { mutableStateOf(true) }
     var loadFailed by remember(entry) { mutableStateOf(false) }
     var loadFailure by remember(entry) { mutableStateOf<ArtbookLoadFailure?>(null) }
     var retryNonce by remember(entry) { mutableIntStateOf(0) }
+    var appliedRouteEpoch by remember(entry) { mutableLongStateOf(liveRouteEpoch) }
+    var lastFailedRouteEpoch by remember(entry) { mutableStateOf<Long?>(null) }
+    var nextRetryPreferSystemDns by remember(entry) { mutableStateOf(false) }
     var showFailureDetails by remember(entry, retryNonce) { mutableStateOf(false) }
 
     DisposableEffect(entry) {
@@ -2364,8 +2571,21 @@ private fun ArtbookEntryViewport(
         }
     }
 
+    // Strictly reload ONLY when this pager entry is the visible current page AND has failed on
+    // an older route epoch. Off-screen adjacent `HorizontalPager` pages (`isCurrentPage == false`)
+    // stay idle until the user actually swipes them into view.
+    LaunchedEffect(isCurrentPage, loadFailed, liveRouteEpoch) {
+        if (isCurrentPage && loadFailed && liveRouteEpoch > appliedRouteEpoch) {
+            appliedRouteEpoch = liveRouteEpoch
+            nextRetryPreferSystemDns = false
+            retryNonce += 1
+        }
+    }
+
     LaunchedEffect(entry, retryNonce) {
-        val isUserRetry = retryNonce > 0
+        val isRetryAttempt = retryNonce > 0
+        val preferSystemDnsForAttempt = if (isRetryAttempt) nextRetryPreferSystemDns else false
+        val startedAtRouteEpoch = liveRouteEpoch
         isLoading = true
         loadFailed = false
         loadFailure = null
@@ -2377,7 +2597,7 @@ private fun ArtbookEntryViewport(
         when (entry) {
             is ArtbookEntry.Single -> {
                 val (decoded, failure) = withContext(ioDispatcher) {
-                    when (val res = diagnosticResolver(entry.imageUrl, isUserRetry)) {
+                    when (val res = diagnosticResolver(entry.imageUrl, isRetryAttempt, preferSystemDnsForAttempt)) {
                         is ArtbookImageResolutionResult.Success -> {
                             val bmp = DecodedArtbookSource.open(res.file)
                             if (bmp != null) {
@@ -2404,14 +2624,19 @@ private fun ArtbookEntryViewport(
                 rightSource = null
                 loadFailed = decoded == null
                 loadFailure = failure
-                if (isUserRetry && decoded != null) {
+                if (loadFailed) {
+                    lastFailedRouteEpoch = startedAtRouteEpoch
+                } else {
+                    lastFailedRouteEpoch = null
+                }
+                if (isRetryAttempt && decoded != null) {
                     onRetryRecovered()
                 }
             }
             is ArtbookEntry.DoubleSpread -> {
                 val (decodedL, decodedR, failure) = withContext(ioDispatcher) {
-                    val resL = diagnosticResolver(entry.leftImageUrl, isUserRetry)
-                    val resR = diagnosticResolver(entry.rightImageUrl, isUserRetry)
+                    val resL = diagnosticResolver(entry.leftImageUrl, isRetryAttempt, preferSystemDnsForAttempt)
+                    val resR = diagnosticResolver(entry.rightImageUrl, isRetryAttempt, preferSystemDnsForAttempt)
                     val bmpL = (resL as? ArtbookImageResolutionResult.Success)?.file?.let { DecodedArtbookSource.open(it) }
                     val bmpR = (resR as? ArtbookImageResolutionResult.Success)?.file?.let { DecodedArtbookSource.open(it) }
                     val firstFail = (resL as? ArtbookImageResolutionResult.Failure)?.failure
@@ -2444,7 +2669,12 @@ private fun ArtbookEntryViewport(
                 rightSource = decodedR
                 loadFailed = decodedL == null && decodedR == null
                 loadFailure = if (loadFailed) failure else null
-                if (isUserRetry && !loadFailed) {
+                if (loadFailed) {
+                    lastFailedRouteEpoch = startedAtRouteEpoch
+                } else {
+                    lastFailedRouteEpoch = null
+                }
+                if (isRetryAttempt && !loadFailed) {
                     onRetryRecovered()
                 }
             }
@@ -2571,7 +2801,16 @@ private fun ArtbookEntryViewport(
                     modifier = Modifier.testTag(ArtbookTestTags.ERROR_MESSAGE),
                 )
                 FilledTonalButton(
-                    onClick = { retryNonce += 1 },
+                    onClick = {
+                        nextRetryPreferSystemDns = shouldPreferSystemDnsOnArtbookRetry(
+                            isUserRetry = true,
+                            isAutoRouteRetry = false,
+                            lastFailedRouteEpoch = lastFailedRouteEpoch,
+                            currentRouteEpoch = liveRouteEpoch,
+                        )
+                        appliedRouteEpoch = liveRouteEpoch
+                        retryNonce += 1
+                    },
                     colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = Color(0x33FFFFFF),
                         contentColor = Color.White,
@@ -3029,6 +3268,114 @@ private fun decodeBoundedExportBitmap(file: File, maxEdgePx: Int): Bitmap? {
     )
 }
 
+internal enum class ArtbookSafLaunchResult {
+    LAUNCHED,
+    NO_PICKER_ACTIVITY,
+    FAILED,
+}
+
+/**
+ * Android 10+ (API 29+) allows scoped-storage `MediaStore` inserts into `Pictures/Wenku8`
+ * without `WRITE_EXTERNAL_STORAGE`. Pre-Android 10 (API 24–28) requires legacy storage
+ * permission for `MediaStore.Images.Media.EXTERNAL_CONTENT_URI`, so we route saves through
+ * zero-permission SAF `ACTION_CREATE_DOCUMENT` instead (#249).
+ */
+internal fun shouldUseSafDocumentSaveForArtbook(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
+    sdkInt < Build.VERSION_CODES.Q
+
+internal fun buildArtbookSaveDisplayName(
+    novelTitle: String,
+    entry: ArtbookEntry,
+    fileNameSuffixOverride: String? = null,
+    timestampMs: Long = System.currentTimeMillis(),
+): String {
+    val sanitizedTitle = novelTitle
+        .replace(Regex("[^\\p{L}\\p{N}_-]+"), "_")
+        .trim('_')
+        .take(24)
+        .trim('_')
+        .ifBlank { "wenku8" }
+    val sanitizedSuffix = fileNameSuffixOverride
+        ?.replace(Regex("[^\\p{L}\\p{N}_-]+"), "_")
+        ?.trim('_')
+        ?.take(24)
+        ?.trim('_')
+        ?.ifBlank { null }
+    val pageSuffix = sanitizedSuffix ?: when (entry) {
+        is ArtbookEntry.Single -> "p${entry.primaryImageIndex + 1}"
+        is ArtbookEntry.DoubleSpread -> "spread_${entry.primaryImageIndex + 1}_${entry.secondaryImageIndex + 1}"
+    }
+    return "${sanitizedTitle}_${pageSuffix}_${timestampMs}.jpg"
+}
+
+internal fun launchArtbookSafCreateDocument(
+    displayName: String,
+    launcher: (String) -> Unit,
+): ArtbookSafLaunchResult = try {
+    launcher(displayName)
+    ArtbookSafLaunchResult.LAUNCHED
+} catch (_: ActivityNotFoundException) {
+    ArtbookSafLaunchResult.NO_PICKER_ACTIVITY
+} catch (_: Exception) {
+    ArtbookSafLaunchResult.FAILED
+}
+
+private fun prepareArtbookTempSaveFile(context: Context, prefix: String): File {
+    val shareDir = File(context.cacheDir, "artbook_share")
+    return File(shareDir, "${prefix}_${System.currentTimeMillis()}_${System.nanoTime()}.jpg")
+}
+
+private fun cleanupStaleArtbookShareFiles(shareDir: File?) {
+    if (shareDir == null || !shareDir.isDirectory) return
+    val cutoff = System.currentTimeMillis() - 24L * 3600L * 1000L
+    shareDir.listFiles()?.forEach { file ->
+        if (file.lastModified() < cutoff) {
+            runCatching { file.delete() }
+        }
+    }
+}
+
+private fun deleteDocumentQuietly(context: Context, uri: Uri) {
+    val resolver = context.contentResolver
+    val deletedByDocumentsContract = if (DocumentsContract.isDocumentUri(context, uri)) {
+        runCatching { DocumentsContract.deleteDocument(resolver, uri) }.getOrDefault(false)
+    } else {
+        false
+    }
+    if (!deletedByDocumentsContract) {
+        runCatching { resolver.delete(uri, null, null) }
+    }
+}
+
+internal suspend fun copyExportedFileToDocumentUri(
+    context: Context,
+    sourceFile: File,
+    targetUri: Uri,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+): Boolean = withContext(ioDispatcher) {
+    try {
+        if (!sourceFile.isFile || sourceFile.length() <= 0L) {
+            deleteDocumentQuietly(context, targetUri)
+            return@withContext false
+        }
+        val copied = runCatching {
+            context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                FileInputStream(sourceFile).use { input ->
+                    input.copyTo(out)
+                }
+                out.flush()
+                true
+            } ?: false
+        }.getOrDefault(false)
+        if (!copied) {
+            deleteDocumentQuietly(context, targetUri)
+        }
+        copied
+    } finally {
+        runCatching { sourceFile.delete() }
+    }
+}
+
 internal suspend fun saveArtbookEntryToMediaStore(
     context: Context,
     novelTitle: String,
@@ -3038,8 +3385,9 @@ internal suspend fun saveArtbookEntryToMediaStore(
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     fileNameSuffixOverride: String? = null,
 ): Boolean = withContext(ioDispatcher) {
-    val tempExport = File(context.cacheDir, "artbook_share/save_tmp_${System.currentTimeMillis()}.jpg")
+    val tempExport = prepareArtbookTempSaveFile(context = context, prefix = "save_tmp")
     try {
+        cleanupStaleArtbookShareFiles(tempExport.parentFile)
         val ok = exportArtbookEntryToJpegFile(
             targetFile = tempExport,
             entry = entry,
@@ -3049,16 +3397,11 @@ internal suspend fun saveArtbookEntryToMediaStore(
         )
         if (!ok) return@withContext false
 
-        val sanitizedTitle = novelTitle.replace(Regex("[^\\p{L}\\p{N}_-]+"), "_").take(24).ifBlank { "wenku8" }
-        val sanitizedSuffix = fileNameSuffixOverride
-            ?.replace(Regex("[^\\p{L}\\p{N}_-]+"), "_")
-            ?.take(24)
-            ?.ifBlank { null }
-        val pageSuffix = sanitizedSuffix ?: when (entry) {
-            is ArtbookEntry.Single -> "p${entry.primaryImageIndex + 1}"
-            is ArtbookEntry.DoubleSpread -> "spread_${entry.primaryImageIndex + 1}_${entry.secondaryImageIndex + 1}"
-        }
-        val displayName = "${sanitizedTitle}_${pageSuffix}_${System.currentTimeMillis()}.jpg"
+        val displayName = buildArtbookSaveDisplayName(
+            novelTitle = novelTitle,
+            entry = entry,
+            fileNameSuffixOverride = fileNameSuffixOverride,
+        )
         val resolver = context.contentResolver
 
         val values = ContentValues().apply {
@@ -3070,8 +3413,9 @@ internal suspend fun saveArtbookEntryToMediaStore(
             }
         }
 
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            ?: return@withContext false
+        val uri = runCatching {
+            resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        }.getOrNull() ?: return@withContext false
 
         val copied = runCatching {
             resolver.openOutputStream(uri)?.use { out ->
@@ -3082,7 +3426,7 @@ internal suspend fun saveArtbookEntryToMediaStore(
         }.getOrDefault(false)
 
         if (!copied) {
-            resolver.delete(uri, null, null)
+            runCatching { resolver.delete(uri, null, null) }
             return@withContext false
         }
 
@@ -3090,11 +3434,17 @@ internal suspend fun saveArtbookEntryToMediaStore(
             val doneValues = ContentValues().apply {
                 put(MediaStore.Images.Media.IS_PENDING, 0)
             }
-            resolver.update(uri, doneValues, null, null)
+            val published = runCatching {
+                resolver.update(uri, doneValues, null, null)
+            }.isSuccess
+            if (!published) {
+                runCatching { resolver.delete(uri, null, null) }
+                return@withContext false
+            }
         }
         true
     } finally {
-        tempExport.delete()
+        runCatching { tempExport.delete() }
     }
 }
 
@@ -3111,10 +3461,7 @@ internal suspend fun shareArtbookEntryViaFileProvider(
     val shareDir = File(context.cacheDir, "artbook_share")
     // Opportunistically clean share files older than 24h so cache never accumulates.
     withContext(ioDispatcher) {
-        val cutoff = System.currentTimeMillis() - 24L * 3600L * 1000L
-        shareDir.listFiles()?.forEach { f ->
-            if (f.lastModified() < cutoff) f.delete()
-        }
+        cleanupStaleArtbookShareFiles(shareDir)
     }
     val safeTag = fileNameTag
         ?.replace(Regex("[^\\p{L}\\p{N}_-]+"), "_")

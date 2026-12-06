@@ -76,6 +76,8 @@
   - [**MewX**](https://www.mewx.org) —— 项目发起人、`0.5.x` 与 `1.x` 版本原作者、中转与分享服务端基础设施搭建，以及 `2.0` Vibe Coding 过程中的产品决策、体验把控与真机验收。
 - **设计灵感与社区致谢**：
   - [**Wenku8_Flutter**](https://github.com/mikufoxxx/Wenku8_Flutter)（by `mikufoxxx`）—— `2.0` 本地书架 **3D 立体书脊视图** 的视觉与交互灵感来源。
+- **`2.x` 社区代码贡献**：
+  - **pureey**（[SantaChains](https://github.com/SantaChains)）—— `2.x` 阅读器分屏/多窗口（Multi-Window）适配与三槽并行重排优化（[#37](https://github.com/MewX/light-novel-library_Wenku8_Android/issues/37) / [#241](https://github.com/MewX/light-novel-library_Wenku8_Android/pull/241)）
 - **历史版本（`1.x` / `0.5.x`）贡献与特别致谢**：
   - **Yanix**（[SeraphRoy / Baby Pepper](https://github.com/SeraphRoy)）—— `1.x` 版本代码贡献
   - **Jack Liu**（[aaassseee](https://github.com/aaassseee)）—— `1.x` 版本代码贡献
@@ -1065,6 +1067,7 @@ Thanks goes to these wonderful people ([emoji key](https://allcontributors.org/d
   <tr>
     <td align="center"><a href="https://www.gaeblogx.com"><img src="https://avatars0.githubusercontent.com/u/13044821?v=4?s=100" width="100px;" alt=""/><br /><sub><b>Baby Pepper</b></sub></a><br /><a href="https://github.com/MewX/light-novel-library_Wenku8_Android/commits?author=SeraphRoy" title="Code">💻</a></td>
     <td align="center"><a href="https://github.com/aaassseee"><img src="https://avatars.githubusercontent.com/u/2054978?v=4?s=100" width="100px;" alt=""/><br /><sub><b>Jack Liu</b></sub></a><br /><a href="https://github.com/MewX/light-novel-library_Wenku8_Android/commits?author=aaassseee" title="Code">💻</a></td>
+    <td align="center"><a href="https://github.com/SantaChains"><img src="https://avatars.githubusercontent.com/u/148528901?v=4&s=100" width="100px;" alt=""/><br /><sub><b>pureey</b></sub></a><br /><a href="https://github.com/MewX/light-novel-library_Wenku8_Android/commits?author=SantaChains" title="Code">💻</a></td>
   </tr>
 </table>
 

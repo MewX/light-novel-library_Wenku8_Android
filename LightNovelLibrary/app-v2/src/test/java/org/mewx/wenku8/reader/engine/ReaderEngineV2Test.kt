@@ -1294,6 +1294,200 @@ class ReaderEngineV2Test {
         }
     }
 
+    @Test
+    fun staticLayoutPaginator_chapterCharRanges_areContiguousAndInvariantAcrossReflowModes() {
+        val rawChapter = buildString {
+            append("第一卷 字符区间一致性\r\n\r\n")
+            for (i in 1..14) {
+                append("　　第${i}段：清晨的阳光穿过石拱桥洒在青石板上，旅行者背起行囊踏上前往北方港口的新旅程。\r\n")
+            }
+            append("<!--image-->http://pic.wenku8.cn/pictures/0/5/999/001.jpg<!--image-->\r\n")
+            for (i in 15..24) {
+                append("　　第${i}段：微风吹动帽檐，远方海面浮现白色帆影，钟楼的回声在港湾上空久久不散。\r\n")
+            }
+        }
+        val ast = WenkuChapterParser.parse(
+            rawChapterText = rawChapter,
+            aid = 99,
+            vid = 1,
+            cid = 999,
+            volumeTitle = "第一卷",
+            chapterTitle = "字符区间一致性",
+        )
+        val expectedChapterChars = ast.blocks.sumOf { block ->
+            when (block) {
+                is ChapterBlock.TitleBlock -> block.title.length
+                is ChapterBlock.ParagraphBlock -> block.text.length
+                is ChapterBlock.IllustrationBlock -> 0
+            }
+        }
+        assertTrue(expectedChapterChars > 500)
+
+        val paginator = StaticLayoutPaginator(lineBreaker = DeterministicCellLineBreaker)
+        val configs = listOf(
+            // Single-column small font
+            ReaderLayoutConfig(
+                viewportWidthPx = 420,
+                viewportHeightPx = 760,
+                fontSizePx = 20f,
+                lineDistancePx = 8f,
+                paragraphDistancePx = 14f,
+                pageEdgeDistancePx = 20f,
+                isVerticalBunkobon = false,
+                columnCount = 1,
+            ),
+            // Single-column larger font (reflow)
+            ReaderLayoutConfig(
+                viewportWidthPx = 420,
+                viewportHeightPx = 760,
+                fontSizePx = 30f,
+                lineDistancePx = 12f,
+                paragraphDistancePx = 18f,
+                pageEdgeDistancePx = 20f,
+                isVerticalBunkobon = false,
+                columnCount = 1,
+            ),
+            // Dual-column landscape spread
+            ReaderLayoutConfig(
+                viewportWidthPx = 1100,
+                viewportHeightPx = 680,
+                fontSizePx = 22f,
+                lineDistancePx = 10f,
+                paragraphDistancePx = 14f,
+                pageEdgeDistancePx = 24f,
+                isVerticalBunkobon = false,
+                columnCount = 2,
+                columnGapPx = 48f,
+            ),
+            // Vertical Bunkobon R-to-L
+            ReaderLayoutConfig(
+                viewportWidthPx = 480,
+                viewportHeightPx = 760,
+                fontSizePx = 22f,
+                lineDistancePx = 10f,
+                paragraphDistancePx = 14f,
+                pageEdgeDistancePx = 24f,
+                isVerticalBunkobon = true,
+                columnCount = 1,
+            ),
+        )
+
+        for (config in configs) {
+            val layout = paginator.paginate(ast, config)
+            assertTrue("Expected multi-page pagination for $config", layout.pages.size >= 2)
+            var cursor = 0
+            for (page in layout.pages) {
+                assertEquals(cursor, page.chapterCharStart)
+                assertEquals(cursor + page.characterCountOnPage, page.chapterCharEnd)
+                cursor = page.chapterCharEnd
+            }
+            assertEquals(
+                "Total covered chapter chars must stay identical across reflow/orientation/mode",
+                expectedChapterChars,
+                cursor,
+            )
+        }
+
+        // Empty chapter placeholder also exposes [0, 0)
+        val emptyAst = ChapterAst(
+            aid = 99,
+            vid = 1,
+            cid = 1000,
+            volumeTitle = "第一卷",
+            chapterTitle = "空章节",
+            blocks = emptyList(),
+            isDedicatedIllustrationChapter = false,
+            illustrationBlocks = emptyList(),
+            totalCharacters = 0,
+        )
+        val emptyLayout = paginator.paginate(emptyAst, configs.first())
+        assertEquals(1, emptyLayout.pages.size)
+        assertEquals(0, emptyLayout.pages[0].chapterCharStart)
+        assertEquals(0, emptyLayout.pages[0].chapterCharEnd)
+    }
+
+    @Test
+    fun horizontalAndVerticalPaginator_supportLargeTabletFontSizesUpTo72Sp_andClampMarginsOnNarrowWindows() {
+        val raw = buildMultiPageChapter("第一卷", "大平板大字号排版验证", paragraphCount = 8)
+        val ast = WenkuChapterParser.parse(
+            aid = 195,
+            vid = 1,
+            cid = 1951,
+            volumeTitle = "第一卷",
+            chapterTitle = "大平板大字号排版验证",
+            rawChapterText = raw,
+        )
+        val paginator = StaticLayoutPaginator(DeterministicCellLineBreaker)
+
+        // 1. 12.4" tablet landscape (1400x876dp @ 2x) with expanded max 72sp font + 96dp edge margins
+        val tabletHorizontalConfig = ReaderLayoutConfig(
+            viewportWidthPx = 2800,
+            viewportHeightPx = 1752,
+            fontSizePx = 144f, // 72sp @ 2x
+            lineDistancePx = 128f, // 64dp @ 2x
+            paragraphDistancePx = 192f, // 96dp @ 2x
+            pageEdgeDistancePx = 192f, // 96dp @ 2x
+            headerReservePx = 50f,
+            footerReservePx = 50f,
+        )
+        assertEquals(192f, tabletHorizontalConfig.effectiveHorizontalEdgePx, 0.01f)
+        assertEquals(192f, tabletHorizontalConfig.effectiveVerticalEdgePx, 0.01f)
+        val tabletHLayout = paginator.paginate(ast, tabletHorizontalConfig)
+        assertTrue(tabletHLayout.pages.size >= 4)
+        val midAnchor = tabletHLayout.pages[tabletHLayout.pages.size / 2].startAnchor
+
+        // Vertical Bunkobon at 72sp also paginates cleanly and preserves total character coverage
+        val tabletVLayout = paginator.paginate(ast, tabletHorizontalConfig.copy(isVerticalBunkobon = true))
+        assertTrue(tabletVLayout.pages.size >= 4)
+        assertEquals(
+            tabletHLayout.pages.sumOf { it.characterCountOnPage },
+            tabletVLayout.pages.sumOf { it.characterCountOnPage },
+        )
+
+        // 2. Narrow split-screen / folded cover screen (320x520dp @ 2x) retaining tablet 72sp + 96dp settings:
+        //    defensive edge clamp must keep content within viewport bounds and preserve reading anchor
+        val narrowFoldedConfig = ReaderLayoutConfig(
+            viewportWidthPx = 640,
+            viewportHeightPx = 1040,
+            fontSizePx = 144f, // 72sp @ 2x
+            lineDistancePx = 128f,
+            paragraphDistancePx = 192f,
+            pageEdgeDistancePx = 192f, // 96dp * 2 = 384px would otherwise squeeze width to 256px (< 3 glyphs)
+            headerReservePx = 50f,
+            footerReservePx = 50f,
+        )
+        assertTrue(
+            "Horizontal margin must clamp below 192px on narrow 640px pane at 144px font; got ${narrowFoldedConfig.effectiveHorizontalEdgePx}",
+            narrowFoldedConfig.effectiveHorizontalEdgePx < 192f,
+        )
+        assertTrue(
+            "Content box must stay strictly inside viewport width",
+            narrowFoldedConfig.contentLeftPx + narrowFoldedConfig.contentWidthPx <= narrowFoldedConfig.viewportWidthPx + 1f,
+        )
+        assertTrue(
+            "Content box must stay strictly inside viewport height",
+            narrowFoldedConfig.contentTopPx + narrowFoldedConfig.contentHeightPx <= narrowFoldedConfig.viewportHeightPx + 1f,
+        )
+        val foldedHLayout = paginator.paginate(ast, narrowFoldedConfig)
+        assertTrue(foldedHLayout.pages.isNotEmpty())
+        val resolvedPage = foldedHLayout.resolvePageIndexForAnchor(midAnchor)
+        assertTrue(resolvedPage in foldedHLayout.pages.indices)
+
+        // Extreme short split-screen vertical Bunkobon (< 4 cells tall) must not overflow bottom edge
+        val ultraShortVerticalConfig = narrowFoldedConfig.copy(
+            viewportHeightPx = 520,
+            isVerticalBunkobon = true,
+        )
+        val shortVLayout = paginator.paginate(ast, ultraShortVerticalConfig)
+        assertTrue(shortVLayout.pages.isNotEmpty())
+        val verticalCols = shortVLayout.pages.flatMap { it.elements }.filterIsInstance<ReaderPageElement.VerticalColumn>()
+        assertTrue(verticalCols.isNotEmpty())
+        assertTrue(
+            "Ultra-short vertical pane must limit cells per column instead of forcing 4 overflowing cells",
+            verticalCols.all { it.verticalText.length <= 2 },
+        )
+    }
+
     private fun buildMultiPageChapter(
         volumeTitle: String,
         chapterTitle: String,

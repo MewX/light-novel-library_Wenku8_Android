@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.map
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.data.repository.BookshelfSortMode
 import org.mewx.wenku8.data.repository.BookshelfViewMode
+import org.mewx.wenku8.reader.model.ReaderBackgroundScrimLevel
 import org.mewx.wenku8.reader.model.ReaderColumnMode
 import org.mewx.wenku8.reader.model.ReaderPageTurnMode
 import org.mewx.wenku8.reader.model.ReaderPaperPreset
@@ -36,10 +37,10 @@ import java.io.IOException
  * Covers legacy `v1.31` `GlobalConfig.SettingItems` (`settings.wk8`) plus `v2.0` additions:
  * - `language` (`SC` / `TC`) -> [appLanguage]
  * - `eink_mode` (`0` / `1`) -> [einkModeEnabled]
- * - `reader_font_size` (`8..36` sp, covering `v1.31`'s `8..32` sp) -> [readerFontSizeSp]
- * - `reader_line_distance` (`0..32` dp) -> [readerLineDistanceDp]
- * - `reader_paragraph_distance` (`0..48` dp) -> [readerParagraphDistanceDp]
- * - `reader_paragraph_edge_distance` (`0..32` dp) -> [readerPageEdgeDistanceDp]
+ * - `reader_font_size` (`8..72` sp persisted, adaptive UI caps `36`/`56`/`72` sp; covering `v1.31`'s `8..32` sp) -> [readerFontSizeSp]
+ * - `reader_line_distance` (`0..64` dp persisted, adaptive UI caps `32`/`48`/`64` dp) -> [readerLineDistanceDp]
+ * - `reader_paragraph_distance` (`0..96` dp persisted, adaptive UI caps `48`/`72`/`96` dp) -> [readerParagraphDistanceDp]
+ * - `reader_paragraph_edge_distance` (`0..96` dp persisted, adaptive UI caps `32`/`64`/`96` dp) -> [readerPageEdgeDistanceDp]
  * - `reader_font_path` (`""` = system default) -> [readerCustomFontPath]
  * - `reader_background_path` (`""` = system default) -> [readerCustomBackgroundPath]
  * - Plus `v2.0`: [themeMode] (where [Wenku8ThemeMode.SYSTEM] unifies system Day/Night + Material You
@@ -48,6 +49,193 @@ import java.io.IOException
  *   [readerKeepScreenOn], [readerEdgeBrightnessDragEnabled], [volumeKeyPagingEnabled],
  *   [autoOptimizeConnectionEnabled], and [legacyV1InternalMigrationVersion].
  */
+/**
+ * Independent running header & footer manual inset offsets (`dp`) plus automatic hardware
+ * rounded-corner avoidance toggle (`Issue #257`).
+ */
+data class ReaderCaptionLayoutConfig(
+    val autoAvoidCorners: Boolean = Wenku8UserPreferences.DEFAULT_READER_CAPTION_AUTO_AVOID_CORNERS,
+    val headerHorizontalInsetDp: Int = Wenku8UserPreferences.DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP,
+    val headerVerticalInsetDp: Int = Wenku8UserPreferences.DEFAULT_READER_CAPTION_VERTICAL_INSET_DP,
+    val footerHorizontalInsetDp: Int = Wenku8UserPreferences.DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP,
+    val footerVerticalInsetDp: Int = Wenku8UserPreferences.DEFAULT_READER_CAPTION_VERTICAL_INSET_DP,
+) {
+    val hasHeaderOffsets: Boolean
+        get() = headerHorizontalInsetDp != 0 || headerVerticalInsetDp != 0
+
+    val hasFooterOffsets: Boolean
+        get() = footerHorizontalInsetDp != 0 || footerVerticalInsetDp != 0
+
+    val hasAnyManualOffset: Boolean
+        get() = hasHeaderOffsets || hasFooterOffsets
+
+    val isCustomized: Boolean
+        get() = autoAvoidCorners != Wenku8UserPreferences.DEFAULT_READER_CAPTION_AUTO_AVOID_CORNERS ||
+            hasAnyManualOffset
+
+    fun clamped(): ReaderCaptionLayoutConfig = copy(
+        headerHorizontalInsetDp = headerHorizontalInsetDp.coerceIn(
+            Wenku8UserPreferences.MIN_READER_CAPTION_HORIZONTAL_INSET_DP,
+            Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
+        ),
+        headerVerticalInsetDp = headerVerticalInsetDp.coerceIn(
+            Wenku8UserPreferences.MIN_READER_CAPTION_HEADER_VERTICAL_INSET_DP,
+            Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
+        ),
+        footerHorizontalInsetDp = footerHorizontalInsetDp.coerceIn(
+            Wenku8UserPreferences.MIN_READER_CAPTION_HORIZONTAL_INSET_DP,
+            Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
+        ),
+        footerVerticalInsetDp = footerVerticalInsetDp.coerceIn(
+            Wenku8UserPreferences.MIN_READER_CAPTION_VERTICAL_INSET_DP,
+            Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
+        ),
+    )
+
+    companion object {
+        val Default = ReaderCaptionLayoutConfig()
+    }
+}
+
+/**
+ * Reader-local canvas appearance configuration decoupled from global [Wenku8ThemeMode] (`#254`, `#122`).
+ *
+ * - [paperPreset]: Active built-in paper palette (`PARCHMENT`, `PURE_WHITE`, `EYE_CARE_GREEN`,
+ *   `CARBON_NIGHT`, `PURE_AMOLED`).
+ * - [customBackgroundPath] / [customBackgroundEnabled]: Optional user-selected background image
+ *   that can be toggled on/off without deleting the imported file.
+ * - [customBackgroundIsDark]: Polarity of the custom background image (auto-detected from image
+ *   luminance on import, and manually switchable between light-ground/dark-ink and dark-ground/light-ink).
+ * - [customBackgroundScrimLevel]: 3-level readability veil (`NONE`, `SOFT`, `HIGH_CONTRAST`).
+ * - [dayTextColorArgb] / [nightTextColorArgb]: Per-polarity custom primary text color overrides
+ *   (`0L` = follow preset/auto), ensuring toggling Day/Night never produces white-on-white or
+ *   black-on-black invisible text.
+ */
+data class ReaderAppearanceConfig(
+    val paperPreset: ReaderPaperPreset = ReaderPaperPreset.PARCHMENT,
+    val customBackgroundPath: String = "",
+    val customBackgroundEnabled: Boolean = false,
+    val customBackgroundIsDark: Boolean = false,
+    val customBackgroundScrimLevel: ReaderBackgroundScrimLevel = ReaderBackgroundScrimLevel.SOFT,
+    val dayTextColorArgb: Long = 0L,
+    val nightTextColorArgb: Long = 0L,
+) {
+    val hasSavedCustomBackground: Boolean
+        get() = customBackgroundPath.isNotBlank()
+
+    val isUsingCustomBackground: Boolean
+        get() = customBackgroundEnabled && hasSavedCustomBackground
+
+    val isDarkCanvas: Boolean
+        get() = if (isUsingCustomBackground) customBackgroundIsDark else paperPreset.isDark
+
+    val activeTextColorOverrideArgb: Long
+        get() = if (isDarkCanvas) nightTextColorArgb else dayTextColorArgb
+
+    val hasActiveTextColorOverride: Boolean
+        get() = activeTextColorOverrideArgb != 0L
+
+    val hasAnyCustomBackgroundTuning: Boolean
+        get() = isUsingCustomBackground
+
+    val isCustomizedForCurrentCanvas: Boolean
+        get() = hasActiveTextColorOverride ||
+            (isUsingCustomBackground && customBackgroundScrimLevel != ReaderBackgroundScrimLevel.SOFT)
+
+    fun withActiveTextColorOverride(colorArgb: Long): ReaderAppearanceConfig {
+        val normalized = normalizeOpaqueArgbOrZero(colorArgb)
+        return if (isDarkCanvas) {
+            copy(nightTextColorArgb = normalized)
+        } else {
+            copy(dayTextColorArgb = normalized)
+        }
+    }
+
+    fun sanitized(): ReaderAppearanceConfig {
+        val normalizedPath = if (customBackgroundPath == "0") "" else customBackgroundPath.trim()
+        val normalizedEnabled = customBackgroundEnabled && normalizedPath.isNotBlank()
+        return copy(
+            customBackgroundPath = normalizedPath,
+            customBackgroundEnabled = normalizedEnabled,
+            dayTextColorArgb = normalizeOpaqueArgbOrZero(dayTextColorArgb),
+            nightTextColorArgb = normalizeOpaqueArgbOrZero(nightTextColorArgb),
+        )
+    }
+
+    companion object {
+        val Default = ReaderAppearanceConfig()
+
+        fun normalizeOpaqueArgbOrZero(raw: Long): Long {
+            if (raw == 0L) return 0L
+            return (raw and 0x00FFFFFFL) or 0xFF000000L
+        }
+    }
+}
+
+/**
+ * Pure day/night reader-canvas toggle transition decoupled from global [Wenku8ThemeMode] (`#254`).
+ *
+ * Preserves the user's last day and night canvas choices (including whether that polarity used
+ * a custom background image or a built-in preset like `EYE_CARE_GREEN` / `PURE_AMOLED`) so
+ * repeated taps on the reader toolbar Day/Night button always round-trip predictably.
+ */
+fun computeToggledReaderDayNightPreferences(
+    current: Wenku8UserPreferences,
+): Wenku8UserPreferences {
+    val curConfig = current.readerAppearanceConfig
+    val hasBgFile = curConfig.hasSavedCustomBackground
+    val isUsingCustomBg = curConfig.isUsingCustomBackground
+    val isCurrentlyDark = curConfig.isDarkCanvas
+    val safeDayPreset = current.lastDayPaperPreset.takeIf { !it.isDark } ?: ReaderPaperPreset.PARCHMENT
+    val safeNightPreset = current.lastNightPaperPreset.takeIf { it.isDark } ?: ReaderPaperPreset.CARBON_NIGHT
+
+    return if (isCurrentlyDark) {
+        val updatedNightPreset = if (!isUsingCustomBg && curConfig.paperPreset.isDark) {
+            curConfig.paperPreset
+        } else {
+            safeNightPreset
+        }
+        val updatedNightUsesCustom = isUsingCustomBg
+        val restoreDayCustomBg = current.lastDayUsesCustomBackground && hasBgFile && !curConfig.customBackgroundIsDark
+        if (restoreDayCustomBg) {
+            current.copy(
+                readerCustomBackgroundEnabled = true,
+                lastNightPaperPreset = updatedNightPreset,
+                lastNightUsesCustomBackground = updatedNightUsesCustom,
+            )
+        } else {
+            current.copy(
+                readerPaperPreset = safeDayPreset,
+                readerCustomBackgroundEnabled = false,
+                lastNightPaperPreset = updatedNightPreset,
+                lastNightUsesCustomBackground = updatedNightUsesCustom,
+            )
+        }
+    } else {
+        val updatedDayPreset = if (!isUsingCustomBg && !curConfig.paperPreset.isDark) {
+            curConfig.paperPreset
+        } else {
+            safeDayPreset
+        }
+        val updatedDayUsesCustom = isUsingCustomBg
+        val restoreNightCustomBg = current.lastNightUsesCustomBackground && hasBgFile && curConfig.customBackgroundIsDark
+        if (restoreNightCustomBg) {
+            current.copy(
+                readerCustomBackgroundEnabled = true,
+                lastDayPaperPreset = updatedDayPreset,
+                lastDayUsesCustomBackground = updatedDayUsesCustom,
+            )
+        } else {
+            current.copy(
+                readerPaperPreset = safeNightPreset,
+                readerCustomBackgroundEnabled = false,
+                lastDayPaperPreset = updatedDayPreset,
+                lastDayUsesCustomBackground = updatedDayUsesCustom,
+            )
+        }
+    }
+}
+
 data class Wenku8UserPreferences(
     val appLanguage: Wenku8API.AppLanguage = Wenku8API.AppLanguage.SC,
     val themeMode: Wenku8ThemeMode = Wenku8ThemeMode.CLASSIC_BLUE,
@@ -60,13 +248,26 @@ data class Wenku8UserPreferences(
     val readerLineDistanceDp: Int = DEFAULT_READER_LINE_DISTANCE_DP,
     val readerParagraphDistanceDp: Int = DEFAULT_READER_PARAGRAPH_DISTANCE_DP,
     val readerPageEdgeDistanceDp: Int = DEFAULT_READER_PAGE_EDGE_DISTANCE_DP,
+    val readerCaptionAutoAvoidCorners: Boolean = DEFAULT_READER_CAPTION_AUTO_AVOID_CORNERS,
+    val readerCaptionHeaderHorizontalInsetDp: Int = DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP,
+    val readerCaptionHeaderVerticalInsetDp: Int = DEFAULT_READER_CAPTION_VERTICAL_INSET_DP,
+    val readerCaptionFooterHorizontalInsetDp: Int = DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP,
+    val readerCaptionFooterVerticalInsetDp: Int = DEFAULT_READER_CAPTION_VERTICAL_INSET_DP,
     val readerCustomFontPath: String = "",
     val readerCustomBackgroundPath: String = "",
+    val readerCustomBackgroundEnabled: Boolean = false,
+    val readerCustomBackgroundIsDark: Boolean = false,
+    val readerCustomBackgroundScrimLevel: ReaderBackgroundScrimLevel = ReaderBackgroundScrimLevel.SOFT,
+    val readerDayTextColorArgb: Long = 0L,
+    val readerNightTextColorArgb: Long = 0L,
     val readerPageTurnMode: ReaderPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
     val readerColumnMode: ReaderColumnMode = ReaderColumnMode.AUTO,
     val readerPaperPreset: ReaderPaperPreset = ReaderPaperPreset.PARCHMENT,
     val lastDayThemeMode: Wenku8ThemeMode = Wenku8ThemeMode.CLASSIC_BLUE,
     val lastDayPaperPreset: ReaderPaperPreset = ReaderPaperPreset.PARCHMENT,
+    val lastNightPaperPreset: ReaderPaperPreset = ReaderPaperPreset.CARBON_NIGHT,
+    val lastDayUsesCustomBackground: Boolean = false,
+    val lastNightUsesCustomBackground: Boolean = false,
     val readerKeepScreenOn: Boolean = false,
     val readerEdgeBrightnessDragEnabled: Boolean = false,
     val volumeKeyPagingEnabled: Boolean = true,
@@ -85,6 +286,8 @@ data class Wenku8UserPreferences(
     val ttsDefaultSleepTimerMinutes: Int = 0,
     val ttsFollowReadingPage: Boolean = true,
     val ttsPauseOnAudioFocusLoss: Boolean = true,
+    val donorHideAdsEnabled: Boolean = true,
+    val donorCardCollapsed: Boolean = false,
 ) {
     val isBuiltinSerifFont: Boolean
         get() = readerCustomFontPath == BUILTIN_SERIF_FONT_TOKEN
@@ -92,24 +295,53 @@ data class Wenku8UserPreferences(
     val hasCustomFontFile: Boolean
         get() = readerCustomFontPath.isNotBlank() && readerCustomFontPath != BUILTIN_SERIF_FONT_TOKEN
 
+    val readerCaptionLayoutConfig: ReaderCaptionLayoutConfig
+        get() = ReaderCaptionLayoutConfig(
+            autoAvoidCorners = readerCaptionAutoAvoidCorners,
+            headerHorizontalInsetDp = readerCaptionHeaderHorizontalInsetDp,
+            headerVerticalInsetDp = readerCaptionHeaderVerticalInsetDp,
+            footerHorizontalInsetDp = readerCaptionFooterHorizontalInsetDp,
+            footerVerticalInsetDp = readerCaptionFooterVerticalInsetDp,
+        )
+
+    val readerAppearanceConfig: ReaderAppearanceConfig
+        get() = ReaderAppearanceConfig(
+            paperPreset = readerPaperPreset,
+            customBackgroundPath = readerCustomBackgroundPath,
+            customBackgroundEnabled = readerCustomBackgroundEnabled,
+            customBackgroundIsDark = readerCustomBackgroundIsDark,
+            customBackgroundScrimLevel = readerCustomBackgroundScrimLevel,
+            dayTextColorArgb = readerDayTextColorArgb,
+            nightTextColorArgb = readerNightTextColorArgb,
+        ).sanitized()
+
     companion object {
         const val BUILTIN_SERIF_FONT_TOKEN = "builtin:serif"
 
         const val MIN_READER_FONT_SIZE_SP = 8
-        const val MAX_READER_FONT_SIZE_SP = 36
+        const val MAX_READER_FONT_SIZE_SP = 72
         const val DEFAULT_READER_FONT_SIZE_SP = 18
 
         const val MIN_READER_LINE_DISTANCE_DP = 0
-        const val MAX_READER_LINE_DISTANCE_DP = 32
+        const val MAX_READER_LINE_DISTANCE_DP = 64
         const val DEFAULT_READER_LINE_DISTANCE_DP = 16
 
         const val MIN_READER_PARAGRAPH_DISTANCE_DP = 0
-        const val MAX_READER_PARAGRAPH_DISTANCE_DP = 48
+        const val MAX_READER_PARAGRAPH_DISTANCE_DP = 96
         const val DEFAULT_READER_PARAGRAPH_DISTANCE_DP = 20
 
         const val MIN_READER_PAGE_EDGE_DISTANCE_DP = 0
-        const val MAX_READER_PAGE_EDGE_DISTANCE_DP = 32
+        const val MAX_READER_PAGE_EDGE_DISTANCE_DP = 96
         const val DEFAULT_READER_PAGE_EDGE_DISTANCE_DP = 8
+
+        const val DEFAULT_READER_CAPTION_AUTO_AVOID_CORNERS = true
+        const val MIN_READER_CAPTION_HORIZONTAL_INSET_DP = 0
+        const val MAX_READER_CAPTION_HORIZONTAL_INSET_DP = 48
+        const val DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP = 0
+        const val MIN_READER_CAPTION_HEADER_VERTICAL_INSET_DP = -48
+        const val MIN_READER_CAPTION_VERTICAL_INSET_DP = 0
+        const val MAX_READER_CAPTION_VERTICAL_INSET_DP = 24
+        const val DEFAULT_READER_CAPTION_VERTICAL_INSET_DP = 0
 
         const val MIN_TTS_SPEECH_RATE = 0.5f
         const val MAX_TTS_SPEECH_RATE = 2.5f
@@ -122,35 +354,6 @@ data class Wenku8UserPreferences(
         const val TTS_SLEEP_TIMER_OFF = 0
         const val TTS_SLEEP_TIMER_END_OF_CHAPTER = -1
         const val MAX_TTS_SLEEP_TIMER_MINUTES = 240
-    }
-}
-
-/**
- * Computes the synchronized global [Wenku8ThemeMode] when the user selects [preset] inside the
- * reader so switching Day/Night inside the reader updates global UI surfaces (HUD, bottom sheets,
- * snackbars, and outer app screens) without any bright white flash.
- */
-fun resolveSyncedThemeForPaperPreset(
-    preset: ReaderPaperPreset,
-    currentThemeMode: Wenku8ThemeMode,
-    lastDayThemeMode: Wenku8ThemeMode = Wenku8ThemeMode.CLASSIC_BLUE,
-): Wenku8ThemeMode = when (preset) {
-    ReaderPaperPreset.CARBON_NIGHT -> Wenku8ThemeMode.CARBON_NIGHT
-    ReaderPaperPreset.PURE_AMOLED -> Wenku8ThemeMode.PURE_AMOLED
-    ReaderPaperPreset.PARCHMENT,
-    ReaderPaperPreset.PURE_WHITE,
-    ReaderPaperPreset.EYE_CARE_GREEN,
-    -> when (currentThemeMode) {
-        Wenku8ThemeMode.CLASSIC_BLUE,
-        Wenku8ThemeMode.ARCHIVAL_DAY,
-        Wenku8ThemeMode.E_INK,
-        -> currentThemeMode
-        Wenku8ThemeMode.CARBON_NIGHT,
-        Wenku8ThemeMode.PURE_AMOLED,
-        Wenku8ThemeMode.SYSTEM,
-        -> lastDayThemeMode.takeIf {
-            it == Wenku8ThemeMode.CLASSIC_BLUE || it == Wenku8ThemeMode.ARCHIVAL_DAY
-        } ?: Wenku8ThemeMode.CLASSIC_BLUE
     }
 }
 
@@ -183,44 +386,14 @@ class UserPreferencesRepository(
 
     suspend fun setThemeMode(themeMode: Wenku8ThemeMode) {
         dataStore.edit { prefs ->
-            val curPaperPreset = enumValueOrDefault(
-                raw = prefs[Keys.READER_PAPER_PRESET],
-                default = ReaderPaperPreset.PARCHMENT,
-            )
-            val savedDayPaper = enumValueOrDefault(
-                raw = prefs[Keys.LAST_DAY_PAPER_PRESET],
-                default = ReaderPaperPreset.PARCHMENT,
-            ).takeIf { !it.isDark } ?: ReaderPaperPreset.PARCHMENT
-
             prefs[Keys.THEME_MODE] = themeMode.name
-            when (themeMode) {
-                Wenku8ThemeMode.CLASSIC_BLUE,
-                Wenku8ThemeMode.ARCHIVAL_DAY,
-                -> {
-                    prefs[Keys.LAST_DAY_THEME_MODE] = themeMode.name
-                    if (curPaperPreset.isDark) {
-                        prefs[Keys.READER_PAPER_PRESET] = savedDayPaper.name
-                    }
-                }
-                Wenku8ThemeMode.CARBON_NIGHT -> {
-                    if (!curPaperPreset.isDark) {
-                        prefs[Keys.LAST_DAY_PAPER_PRESET] = curPaperPreset.name
-                    }
-                    prefs[Keys.READER_PAPER_PRESET] = ReaderPaperPreset.CARBON_NIGHT.name
-                }
-                Wenku8ThemeMode.PURE_AMOLED -> {
-                    if (!curPaperPreset.isDark) {
-                        prefs[Keys.LAST_DAY_PAPER_PRESET] = curPaperPreset.name
-                    }
-                    prefs[Keys.READER_PAPER_PRESET] = ReaderPaperPreset.PURE_AMOLED.name
-                }
-                Wenku8ThemeMode.SYSTEM,
-                Wenku8ThemeMode.E_INK,
-                -> Unit
+            if (themeMode == Wenku8ThemeMode.CLASSIC_BLUE || themeMode == Wenku8ThemeMode.ARCHIVAL_DAY) {
+                prefs[Keys.LAST_DAY_THEME_MODE] = themeMode.name
             }
 
             // Selecting E_INK directly in the theme switcher also syncs the legacy eink_mode flag
-            // so Reader and Profile toggles stay 100% consistent.
+            // so Reader and Profile toggles stay 100% consistent. Global theme never overwrites
+            // the independent reader paper preset (#254).
             if (themeMode == Wenku8ThemeMode.E_INK) {
                 prefs[Keys.EINK_MODE_ENABLED] = true
             } else if (prefs[Keys.EINK_MODE_ENABLED] == true) {
@@ -236,6 +409,14 @@ class UserPreferencesRepository(
                 prefs[Keys.THEME_MODE] = Wenku8ThemeMode.CLASSIC_BLUE.name
             }
         }
+    }
+
+    suspend fun setDonorHideAdsEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.DONOR_HIDE_ADS_ENABLED] = enabled }
+    }
+
+    suspend fun setDonorCardCollapsed(collapsed: Boolean) {
+        dataStore.edit { it[Keys.DONOR_CARD_COLLAPSED] = collapsed }
     }
 
     suspend fun setDefaultHomeDestination(destination: DefaultHomeDestination) {
@@ -280,6 +461,17 @@ class UserPreferencesRepository(
         }
     }
 
+    suspend fun setReaderCaptionLayout(config: ReaderCaptionLayoutConfig) {
+        val clamped = config.clamped()
+        dataStore.edit { prefs ->
+            prefs[Keys.READER_CAPTION_AUTO_AVOID_CORNERS] = clamped.autoAvoidCorners
+            prefs[Keys.READER_CAPTION_HEADER_HORIZONTAL_INSET_DP] = clamped.headerHorizontalInsetDp
+            prefs[Keys.READER_CAPTION_HEADER_VERTICAL_INSET_DP] = clamped.headerVerticalInsetDp
+            prefs[Keys.READER_CAPTION_FOOTER_HORIZONTAL_INSET_DP] = clamped.footerHorizontalInsetDp
+            prefs[Keys.READER_CAPTION_FOOTER_VERTICAL_INSET_DP] = clamped.footerVerticalInsetDp
+        }
+    }
+
     suspend fun setReaderCustomFontPath(path: String) {
         val normalized = if (path == "0") "" else path.trim()
         dataStore.edit { it[Keys.READER_CUSTOM_FONT_PATH] = normalized }
@@ -287,7 +479,14 @@ class UserPreferencesRepository(
 
     suspend fun setReaderCustomBackgroundPath(path: String) {
         val normalized = if (path == "0") "" else path.trim()
-        dataStore.edit { it[Keys.READER_CUSTOM_BG_PATH] = normalized }
+        dataStore.edit { prefs ->
+            prefs[Keys.READER_CUSTOM_BG_PATH] = normalized
+            prefs[Keys.READER_CUSTOM_BG_ENABLED] = normalized.isNotBlank()
+            if (normalized.isBlank()) {
+                prefs[Keys.LAST_DAY_USES_CUSTOM_BG] = false
+                prefs[Keys.LAST_NIGHT_USES_CUSTOM_BG] = false
+            }
+        }
     }
 
     suspend fun setReaderPageTurnMode(mode: ReaderPageTurnMode) {
@@ -298,41 +497,88 @@ class UserPreferencesRepository(
         dataStore.edit { it[Keys.READER_COLUMN_MODE] = mode.name }
     }
 
+    /**
+     * Selects a built-in [ReaderPaperPreset] strictly for the reader canvas without altering the
+     * global app [Wenku8ThemeMode] (`#254`). Any saved custom background image is kept on disk and
+     * simply deactivated (`READER_CUSTOM_BG_ENABLED = false`) so tapping a built-in paper takes
+     * effect immediately and users can switch back to their custom image in one tap.
+     */
     suspend fun setReaderPaperPreset(preset: ReaderPaperPreset) {
         dataStore.edit { prefs ->
             val curPaperPreset = enumValueOrDefault(
                 raw = prefs[Keys.READER_PAPER_PRESET],
                 default = ReaderPaperPreset.PARCHMENT,
             )
-            val curTheme = enumValueOrDefault(
-                raw = prefs[Keys.THEME_MODE],
-                default = Wenku8ThemeMode.CLASSIC_BLUE,
-            )
-            val savedLastDayTheme = enumValueOrDefault(
-                raw = prefs[Keys.LAST_DAY_THEME_MODE],
-                default = Wenku8ThemeMode.CLASSIC_BLUE,
-            )
-
             if (!curPaperPreset.isDark) {
                 prefs[Keys.LAST_DAY_PAPER_PRESET] = curPaperPreset.name
-            }
-            if (!preset.isDark) {
-                prefs[Keys.LAST_DAY_PAPER_PRESET] = preset.name
-            }
-            if (curTheme == Wenku8ThemeMode.CLASSIC_BLUE || curTheme == Wenku8ThemeMode.ARCHIVAL_DAY) {
-                prefs[Keys.LAST_DAY_THEME_MODE] = curTheme.name
+            } else {
+                prefs[Keys.LAST_NIGHT_PAPER_PRESET] = curPaperPreset.name
             }
 
             prefs[Keys.READER_PAPER_PRESET] = preset.name
-            val syncedTheme = resolveSyncedThemeForPaperPreset(
-                preset = preset,
-                currentThemeMode = curTheme,
-                lastDayThemeMode = savedLastDayTheme,
-            )
-            prefs[Keys.THEME_MODE] = syncedTheme.name
-            if (preset.isDark && prefs[Keys.EINK_MODE_ENABLED] == true) {
-                prefs[Keys.EINK_MODE_ENABLED] = false
+            prefs[Keys.READER_CUSTOM_BG_ENABLED] = false
+            if (!preset.isDark) {
+                prefs[Keys.LAST_DAY_PAPER_PRESET] = preset.name
+                prefs[Keys.LAST_DAY_USES_CUSTOM_BG] = false
+            } else {
+                prefs[Keys.LAST_NIGHT_PAPER_PRESET] = preset.name
+                prefs[Keys.LAST_NIGHT_USES_CUSTOM_BG] = false
             }
+        }
+    }
+
+    /**
+     * Atomically persists reader-local appearance settings (paper preset, custom background image,
+     * light/dark canvas polarity, scrim level, and per-polarity custom text colors) without ever
+     * touching global [Wenku8ThemeMode] (`#254`, `#122`).
+     */
+    suspend fun setReaderAppearanceConfig(config: ReaderAppearanceConfig) {
+        val sanitized = config.sanitized()
+        dataStore.edit { prefs ->
+            prefs[Keys.READER_PAPER_PRESET] = sanitized.paperPreset.name
+            prefs[Keys.READER_CUSTOM_BG_PATH] = sanitized.customBackgroundPath
+            prefs[Keys.READER_CUSTOM_BG_ENABLED] = sanitized.customBackgroundEnabled
+            prefs[Keys.READER_CUSTOM_BG_IS_DARK] = sanitized.customBackgroundIsDark
+            prefs[Keys.READER_CUSTOM_BG_SCRIM_LEVEL] = sanitized.customBackgroundScrimLevel.name
+            prefs[Keys.READER_DAY_TEXT_COLOR_ARGB] = sanitized.dayTextColorArgb
+            prefs[Keys.READER_NIGHT_TEXT_COLOR_ARGB] = sanitized.nightTextColorArgb
+
+            if (!sanitized.hasSavedCustomBackground) {
+                prefs[Keys.LAST_DAY_USES_CUSTOM_BG] = false
+                prefs[Keys.LAST_NIGHT_USES_CUSTOM_BG] = false
+            }
+            if (sanitized.isUsingCustomBackground) {
+                if (sanitized.customBackgroundIsDark) {
+                    prefs[Keys.LAST_NIGHT_USES_CUSTOM_BG] = true
+                    prefs[Keys.LAST_DAY_USES_CUSTOM_BG] = false
+                } else {
+                    prefs[Keys.LAST_DAY_USES_CUSTOM_BG] = true
+                    prefs[Keys.LAST_NIGHT_USES_CUSTOM_BG] = false
+                }
+            } else if (!sanitized.paperPreset.isDark) {
+                prefs[Keys.LAST_DAY_PAPER_PRESET] = sanitized.paperPreset.name
+                prefs[Keys.LAST_DAY_USES_CUSTOM_BG] = false
+            } else {
+                prefs[Keys.LAST_NIGHT_PAPER_PRESET] = sanitized.paperPreset.name
+                prefs[Keys.LAST_NIGHT_USES_CUSTOM_BG] = false
+            }
+        }
+    }
+
+    /**
+     * Toggles the reader canvas between remembered Day and Night appearances without modifying the
+     * global app [Wenku8ThemeMode] (`#254`).
+     */
+    suspend fun toggleReaderDayNight() {
+        dataStore.edit { prefs ->
+            val current = mapPreferences(prefs)
+            val next = computeToggledReaderDayNightPreferences(current)
+            prefs[Keys.READER_PAPER_PRESET] = next.readerPaperPreset.name
+            prefs[Keys.READER_CUSTOM_BG_ENABLED] = next.readerCustomBackgroundEnabled
+            prefs[Keys.LAST_DAY_PAPER_PRESET] = next.lastDayPaperPreset.name
+            prefs[Keys.LAST_NIGHT_PAPER_PRESET] = next.lastNightPaperPreset.name
+            prefs[Keys.LAST_DAY_USES_CUSTOM_BG] = next.lastDayUsesCustomBackground
+            prefs[Keys.LAST_NIGHT_USES_CUSTOM_BG] = next.lastNightUsesCustomBackground
         }
     }
 
@@ -439,13 +685,16 @@ class UserPreferencesRepository(
     }
 
     /**
-     * Atomically writes all settings parsed from a legacy `v1.31` `settings.wk8` file (`P0.3`)
-     * and stamps [migrationVersion] so internal-storage migration runs strictly once.
+     * Atomically writes all settings parsed from a legacy `v1.31` `settings.wk8` file (`P0.3`).
+     *
+     * Note: Does **NOT** stamp `LEGACY_V1_MIGRATION_VERSION` unless [migrationVersion] is explicitly
+     * provided, so an interrupted migration (e.g. killed during bulk offline chapter import) never
+     * marks itself complete before reading progress and bookshelf entries finish migrating (#256).
      */
     suspend fun applyMigratedLegacyV1Settings(
         migratedSettings: Map<String, String>,
         cachedNoticeText: String?,
-        migrationVersion: Int = CURRENT_V1_MIGRATION_VERSION,
+        migrationVersion: Int? = null,
     ) {
         dataStore.edit { prefs ->
             migratedSettings["language"]?.let { rawLang ->
@@ -498,13 +747,32 @@ class UserPreferencesRepository(
                 prefs[Keys.READER_CUSTOM_FONT_PATH] = if (rawFont == "0") "" else rawFont
             }
             migratedSettings["reader_background_path"]?.let { rawReaderBg ->
-                prefs[Keys.READER_CUSTOM_BG_PATH] = if (rawReaderBg == "0") "" else rawReaderBg
+                val normalizedBg = if (rawReaderBg == "0") "" else rawReaderBg.trim()
+                prefs[Keys.READER_CUSTOM_BG_PATH] = normalizedBg
+                prefs[Keys.READER_CUSTOM_BG_ENABLED] = normalizedBg.isNotBlank()
             }
 
             if (!cachedNoticeText.isNullOrBlank()) {
                 prefs[Keys.CACHED_NOTICE_TEXT] = cachedNoticeText
             }
-            prefs[Keys.LEGACY_V1_MIGRATION_VERSION] = migrationVersion
+            if (migrationVersion != null) {
+                val existingVersion = prefs[Keys.LEGACY_V1_MIGRATION_VERSION] ?: 0
+                prefs[Keys.LEGACY_V1_MIGRATION_VERSION] = maxOf(existingVersion, migrationVersion)
+            }
+        }
+    }
+
+    /**
+     * Stamps the completed `v1 -> v2` internal-storage migration version strictly **after** all
+     * migration stages (settings, bookshelf, reading progress, search history, and offline chapters)
+     * succeed without error or cancellation (#256).
+     */
+    suspend fun markLegacyV1MigrationCompleted(
+        migrationVersion: Int = CURRENT_V1_MIGRATION_VERSION,
+    ) {
+        dataStore.edit { prefs ->
+            val existingVersion = prefs[Keys.LEGACY_V1_MIGRATION_VERSION] ?: 0
+            prefs[Keys.LEGACY_V1_MIGRATION_VERSION] = maxOf(existingVersion, migrationVersion)
         }
     }
 
@@ -541,11 +809,31 @@ class UserPreferencesRepository(
                 Wenku8UserPreferences.MIN_READER_PAGE_EDGE_DISTANCE_DP,
                 Wenku8UserPreferences.MAX_READER_PAGE_EDGE_DISTANCE_DP,
             )
+            val clampedCaption = imported.readerCaptionLayoutConfig.clamped()
+            prefs[Keys.READER_CAPTION_AUTO_AVOID_CORNERS] = clampedCaption.autoAvoidCorners
+            prefs[Keys.READER_CAPTION_HEADER_HORIZONTAL_INSET_DP] = clampedCaption.headerHorizontalInsetDp
+            prefs[Keys.READER_CAPTION_HEADER_VERTICAL_INSET_DP] = clampedCaption.headerVerticalInsetDp
+            prefs[Keys.READER_CAPTION_FOOTER_HORIZONTAL_INSET_DP] = clampedCaption.footerHorizontalInsetDp
+            prefs[Keys.READER_CAPTION_FOOTER_VERTICAL_INSET_DP] = clampedCaption.footerVerticalInsetDp
+            val sanitizedAppearance = imported.readerAppearanceConfig.sanitized()
             prefs[Keys.READER_CUSTOM_FONT_PATH] = imported.readerCustomFontPath
-            prefs[Keys.READER_CUSTOM_BG_PATH] = imported.readerCustomBackgroundPath
+            prefs[Keys.READER_CUSTOM_BG_PATH] = sanitizedAppearance.customBackgroundPath
+            prefs[Keys.READER_CUSTOM_BG_ENABLED] = sanitizedAppearance.customBackgroundEnabled
+            prefs[Keys.READER_CUSTOM_BG_IS_DARK] = sanitizedAppearance.customBackgroundIsDark
+            prefs[Keys.READER_CUSTOM_BG_SCRIM_LEVEL] = sanitizedAppearance.customBackgroundScrimLevel.name
+            prefs[Keys.READER_DAY_TEXT_COLOR_ARGB] = sanitizedAppearance.dayTextColorArgb
+            prefs[Keys.READER_NIGHT_TEXT_COLOR_ARGB] = sanitizedAppearance.nightTextColorArgb
             prefs[Keys.READER_PAGE_TURN_MODE] = imported.readerPageTurnMode.name
             prefs[Keys.READER_COLUMN_MODE] = imported.readerColumnMode.name
-            prefs[Keys.READER_PAPER_PRESET] = imported.readerPaperPreset.name
+            prefs[Keys.READER_PAPER_PRESET] = sanitizedAppearance.paperPreset.name
+            prefs[Keys.LAST_DAY_PAPER_PRESET] = (imported.lastDayPaperPreset.takeIf { !it.isDark }
+                ?: ReaderPaperPreset.PARCHMENT).name
+            prefs[Keys.LAST_NIGHT_PAPER_PRESET] = (imported.lastNightPaperPreset.takeIf { it.isDark }
+                ?: ReaderPaperPreset.CARBON_NIGHT).name
+            prefs[Keys.LAST_DAY_USES_CUSTOM_BG] = imported.lastDayUsesCustomBackground &&
+                sanitizedAppearance.hasSavedCustomBackground && !sanitizedAppearance.customBackgroundIsDark
+            prefs[Keys.LAST_NIGHT_USES_CUSTOM_BG] = imported.lastNightUsesCustomBackground &&
+                sanitizedAppearance.hasSavedCustomBackground && sanitizedAppearance.customBackgroundIsDark
             prefs[Keys.READER_KEEP_SCREEN_ON] = imported.readerKeepScreenOn
             prefs[Keys.READER_EDGE_BRIGHTNESS_DRAG] = imported.readerEdgeBrightnessDragEnabled
             prefs[Keys.VOLUME_KEY_PAGING_ENABLED] = imported.volumeKeyPagingEnabled
@@ -613,6 +901,24 @@ class UserPreferencesRepository(
             raw = prefs[Keys.LAST_DAY_PAPER_PRESET],
             default = ReaderPaperPreset.PARCHMENT,
         ).takeIf { !it.isDark } ?: ReaderPaperPreset.PARCHMENT
+        val lastNightPaper = enumValueOrDefault(
+            raw = prefs[Keys.LAST_NIGHT_PAPER_PRESET],
+            default = ReaderPaperPreset.CARBON_NIGHT,
+        ).takeIf { it.isDark } ?: ReaderPaperPreset.CARBON_NIGHT
+        val customBgPath = prefs[Keys.READER_CUSTOM_BG_PATH] ?: ""
+        val customBgEnabled = (prefs[Keys.READER_CUSTOM_BG_ENABLED] ?: customBgPath.isNotBlank()) &&
+            customBgPath.isNotBlank()
+        val customBgIsDark = prefs[Keys.READER_CUSTOM_BG_IS_DARK] ?: false
+        val customBgScrimLevel = enumValueOrDefault(
+            raw = prefs[Keys.READER_CUSTOM_BG_SCRIM_LEVEL],
+            default = ReaderBackgroundScrimLevel.SOFT,
+        )
+        val dayTextColorArgb = ReaderAppearanceConfig.normalizeOpaqueArgbOrZero(
+            prefs[Keys.READER_DAY_TEXT_COLOR_ARGB] ?: 0L,
+        )
+        val nightTextColorArgb = ReaderAppearanceConfig.normalizeOpaqueArgbOrZero(
+            prefs[Keys.READER_NIGHT_TEXT_COLOR_ARGB] ?: 0L,
+        )
         val einkEnabled = prefs[Keys.EINK_MODE_ENABLED] ?: (themeMode == Wenku8ThemeMode.E_INK)
 
         return Wenku8UserPreferences(
@@ -643,13 +949,47 @@ class UserPreferencesRepository(
                 Wenku8UserPreferences.MIN_READER_PAGE_EDGE_DISTANCE_DP,
                 Wenku8UserPreferences.MAX_READER_PAGE_EDGE_DISTANCE_DP,
             ),
+            readerCaptionAutoAvoidCorners = prefs[Keys.READER_CAPTION_AUTO_AVOID_CORNERS]
+                ?: Wenku8UserPreferences.DEFAULT_READER_CAPTION_AUTO_AVOID_CORNERS,
+            readerCaptionHeaderHorizontalInsetDp = (prefs[Keys.READER_CAPTION_HEADER_HORIZONTAL_INSET_DP]
+                ?: prefs[Keys.LEGACY_READER_CAPTION_HORIZONTAL_INSET_DP]
+                ?: Wenku8UserPreferences.DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP).coerceIn(
+                Wenku8UserPreferences.MIN_READER_CAPTION_HORIZONTAL_INSET_DP,
+                Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
+            ),
+            readerCaptionHeaderVerticalInsetDp = (prefs[Keys.READER_CAPTION_HEADER_VERTICAL_INSET_DP]
+                ?: prefs[Keys.LEGACY_READER_CAPTION_VERTICAL_INSET_DP]
+                ?: Wenku8UserPreferences.DEFAULT_READER_CAPTION_VERTICAL_INSET_DP).coerceIn(
+                Wenku8UserPreferences.MIN_READER_CAPTION_HEADER_VERTICAL_INSET_DP,
+                Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
+            ),
+            readerCaptionFooterHorizontalInsetDp = (prefs[Keys.READER_CAPTION_FOOTER_HORIZONTAL_INSET_DP]
+                ?: prefs[Keys.LEGACY_READER_CAPTION_HORIZONTAL_INSET_DP]
+                ?: Wenku8UserPreferences.DEFAULT_READER_CAPTION_HORIZONTAL_INSET_DP).coerceIn(
+                Wenku8UserPreferences.MIN_READER_CAPTION_HORIZONTAL_INSET_DP,
+                Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
+            ),
+            readerCaptionFooterVerticalInsetDp = (prefs[Keys.READER_CAPTION_FOOTER_VERTICAL_INSET_DP]
+                ?: prefs[Keys.LEGACY_READER_CAPTION_VERTICAL_INSET_DP]
+                ?: Wenku8UserPreferences.DEFAULT_READER_CAPTION_VERTICAL_INSET_DP).coerceIn(
+                Wenku8UserPreferences.MIN_READER_CAPTION_VERTICAL_INSET_DP,
+                Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
+            ),
             readerCustomFontPath = prefs[Keys.READER_CUSTOM_FONT_PATH] ?: "",
-            readerCustomBackgroundPath = prefs[Keys.READER_CUSTOM_BG_PATH] ?: "",
+            readerCustomBackgroundPath = customBgPath,
+            readerCustomBackgroundEnabled = customBgEnabled,
+            readerCustomBackgroundIsDark = customBgIsDark,
+            readerCustomBackgroundScrimLevel = customBgScrimLevel,
+            readerDayTextColorArgb = dayTextColorArgb,
+            readerNightTextColorArgb = nightTextColorArgb,
             readerPageTurnMode = pageTurnMode,
             readerColumnMode = columnMode,
             readerPaperPreset = paperPreset,
             lastDayThemeMode = lastDayTheme,
             lastDayPaperPreset = lastDayPaper,
+            lastNightPaperPreset = lastNightPaper,
+            lastDayUsesCustomBackground = prefs[Keys.LAST_DAY_USES_CUSTOM_BG] ?: false,
+            lastNightUsesCustomBackground = prefs[Keys.LAST_NIGHT_USES_CUSTOM_BG] ?: false,
             readerKeepScreenOn = prefs[Keys.READER_KEEP_SCREEN_ON] ?: false,
             readerEdgeBrightnessDragEnabled = prefs[Keys.READER_EDGE_BRIGHTNESS_DRAG] ?: false,
             volumeKeyPagingEnabled = prefs[Keys.VOLUME_KEY_PAGING_ENABLED] ?: true,
@@ -681,6 +1021,8 @@ class UserPreferencesRepository(
             ),
             ttsFollowReadingPage = prefs[Keys.TTS_FOLLOW_READING_PAGE] ?: true,
             ttsPauseOnAudioFocusLoss = prefs[Keys.TTS_PAUSE_ON_AUDIO_FOCUS_LOSS] ?: true,
+            donorHideAdsEnabled = prefs[Keys.DONOR_HIDE_ADS_ENABLED] ?: true,
+            donorCardCollapsed = prefs[Keys.DONOR_CARD_COLLAPSED] ?: false,
         )
     }
 
@@ -708,13 +1050,28 @@ class UserPreferencesRepository(
         val READER_LINE_DISTANCE_DP = intPreferencesKey("reader_line_distance_dp")
         val READER_PARAGRAPH_DISTANCE_DP = intPreferencesKey("reader_paragraph_distance_dp")
         val READER_PAGE_EDGE_DISTANCE_DP = intPreferencesKey("reader_page_edge_distance_dp")
+        val READER_CAPTION_AUTO_AVOID_CORNERS = booleanPreferencesKey("reader_caption_auto_avoid_corners")
+        val READER_CAPTION_HEADER_HORIZONTAL_INSET_DP = intPreferencesKey("reader_caption_header_horizontal_inset_dp")
+        val READER_CAPTION_HEADER_VERTICAL_INSET_DP = intPreferencesKey("reader_caption_header_vertical_inset_dp")
+        val READER_CAPTION_FOOTER_HORIZONTAL_INSET_DP = intPreferencesKey("reader_caption_footer_horizontal_inset_dp")
+        val READER_CAPTION_FOOTER_VERTICAL_INSET_DP = intPreferencesKey("reader_caption_footer_vertical_inset_dp")
+        val LEGACY_READER_CAPTION_HORIZONTAL_INSET_DP = intPreferencesKey("reader_caption_horizontal_inset_dp")
+        val LEGACY_READER_CAPTION_VERTICAL_INSET_DP = intPreferencesKey("reader_caption_vertical_inset_dp")
         val READER_CUSTOM_FONT_PATH = stringPreferencesKey("reader_custom_font_path")
         val READER_CUSTOM_BG_PATH = stringPreferencesKey("reader_custom_bg_path")
+        val READER_CUSTOM_BG_ENABLED = booleanPreferencesKey("reader_custom_bg_enabled")
+        val READER_CUSTOM_BG_IS_DARK = booleanPreferencesKey("reader_custom_bg_is_dark")
+        val READER_CUSTOM_BG_SCRIM_LEVEL = stringPreferencesKey("reader_custom_bg_scrim_level")
+        val READER_DAY_TEXT_COLOR_ARGB = longPreferencesKey("reader_day_text_color_argb")
+        val READER_NIGHT_TEXT_COLOR_ARGB = longPreferencesKey("reader_night_text_color_argb")
         val READER_PAGE_TURN_MODE = stringPreferencesKey("reader_page_turn_mode")
         val READER_COLUMN_MODE = stringPreferencesKey("reader_column_mode")
         val READER_PAPER_PRESET = stringPreferencesKey("reader_paper_preset")
         val LAST_DAY_THEME_MODE = stringPreferencesKey("last_day_theme_mode")
         val LAST_DAY_PAPER_PRESET = stringPreferencesKey("last_day_paper_preset")
+        val LAST_NIGHT_PAPER_PRESET = stringPreferencesKey("last_night_paper_preset")
+        val LAST_DAY_USES_CUSTOM_BG = booleanPreferencesKey("last_day_uses_custom_bg")
+        val LAST_NIGHT_USES_CUSTOM_BG = booleanPreferencesKey("last_night_uses_custom_bg")
         val READER_KEEP_SCREEN_ON = booleanPreferencesKey("reader_keep_screen_on")
         val READER_EDGE_BRIGHTNESS_DRAG = booleanPreferencesKey("reader_edge_brightness_drag")
         val VOLUME_KEY_PAGING_ENABLED = booleanPreferencesKey("volume_key_paging_enabled")
@@ -733,11 +1090,14 @@ class UserPreferencesRepository(
         val TTS_DEFAULT_SLEEP_TIMER_MINUTES = intPreferencesKey("tts_default_sleep_timer_minutes")
         val TTS_FOLLOW_READING_PAGE = booleanPreferencesKey("tts_follow_reading_page")
         val TTS_PAUSE_ON_AUDIO_FOCUS_LOSS = booleanPreferencesKey("tts_pause_on_audio_focus_loss")
+        val DONOR_HIDE_ADS_ENABLED = booleanPreferencesKey("donor_hide_ads_enabled")
+        val DONOR_CARD_COLLAPSED = booleanPreferencesKey("donor_card_collapsed")
     }
 
     companion object {
         const val SETTINGS_DATASTORE_NAME = "settings"
-        const val CURRENT_V1_MIGRATION_VERSION = 2
+        const val INITIAL_V1_MIGRATION_VERSION = 2
+        const val CURRENT_V1_MIGRATION_VERSION = 3
 
         fun create(
             context: Context,

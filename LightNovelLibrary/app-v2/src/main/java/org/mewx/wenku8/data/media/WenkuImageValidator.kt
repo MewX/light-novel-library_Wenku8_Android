@@ -55,6 +55,60 @@ object WenkuImageValidator {
     }
 
     /**
+     * Checks only the leading magic bytes (<= 16 bytes) of a response stream.
+     * Useful inside OkHttp interceptors (`response.peekBody(16)`) before the full body streams.
+     */
+    fun hasValidImageHeaderPrefix(head: ByteArray): Boolean {
+        val headLen = head.size
+        if (headLen < 2) return false
+        // 1. JPEG: FF D8 FF
+        if (headLen >= 3 &&
+            (head[0].toInt() and 0xFF) == 0xFF &&
+            (head[1].toInt() and 0xFF) == 0xD8 &&
+            (head[2].toInt() and 0xFF) == 0xFF
+        ) {
+            return true
+        }
+        // 2. PNG: 8-byte magic
+        if (headLen >= 8 && matchesPrefix(head, PNG_SIGNATURE)) {
+            return true
+        }
+        // 3. GIF87a / GIF89a
+        if (headLen >= 6) {
+            val ascii6 = String(head, 0, 6, StandardCharsets.US_ASCII)
+            if (ascii6 == "GIF87a" || ascii6 == "GIF89a") return true
+        }
+        // 4. WebP: RIFF....WEBP
+        if (headLen >= 12 &&
+            head[0] == 'R'.code.toByte() &&
+            head[1] == 'I'.code.toByte() &&
+            head[2] == 'F'.code.toByte() &&
+            head[3] == 'F'.code.toByte() &&
+            head[8] == 'W'.code.toByte() &&
+            head[9] == 'E'.code.toByte() &&
+            head[10] == 'B'.code.toByte() &&
+            head[11] == 'P'.code.toByte()
+        ) {
+            return true
+        }
+        // 5. BMP: "BM"
+        if (head[0] == 'B'.code.toByte() && head[1] == 'M'.code.toByte()) {
+            return true
+        }
+        // 6. AVIF / HEIF: ISO BMFF `ftyp` box with known image brand
+        if (headLen >= 12 &&
+            head[4] == 'f'.code.toByte() &&
+            head[5] == 't'.code.toByte() &&
+            head[6] == 'y'.code.toByte() &&
+            head[7] == 'p'.code.toByte()
+        ) {
+            val brand = String(head, 8, 4, StandardCharsets.US_ASCII).lowercase(Locale.ROOT)
+            if (brand in AVIF_HEIF_BRANDS) return true
+        }
+        return false
+    }
+
+    /**
      * Validates magic header & structural trailer bytes of an in-memory image payload (`< 0.1 ms`).
      * Rejects empty buffers, HTML/text error bodies, and truncated JPEG/PNG/GIF/WebP payloads.
      */

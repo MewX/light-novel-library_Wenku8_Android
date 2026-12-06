@@ -17,6 +17,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -24,6 +25,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -470,6 +472,97 @@ class NarrowScreenLayoutRegressionTest {
                 "Large-font $tag should use stacked tile (>= 56dp), got ${bounds.height}",
                 bounds.height >= 56.dp,
             )
+        }
+    }
+
+    @Test
+    fun novelDetailTocHeaderAndActiveReadingChapter_fitCleanlyAcross320dp360dpLargeFontAnd412dp() {
+        seedReaderTwoChapterNovel()
+        runBlocking {
+            database.readingProgressDao().upsertProgress(
+                ReadingProgressEntity(
+                    aid = 1587,
+                    vid = 501,
+                    cid = 6001,
+                    volumeTitle = "第一卷",
+                    chapterTitle = "第一章 序章",
+                    paragraphIndex = 3,
+                    charOffset = 0,
+                    legacyScrollPx = 0,
+                    progressPermille = 580,
+                    updatedAtMs = 5_000L,
+                ),
+            )
+        }
+        val detailRepo = NovelDetailRepository(
+            database = database,
+            catalogGateway = gateway,
+            novelTocSyncRepository = tocSyncRepository,
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        val bookshelfRepo = BookshelfRepository(
+            database = database,
+            catalogGateway = gateway,
+            novelTocSyncRepository = tocSyncRepository,
+            userSessionRepository = null,
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        val downloadRepo = NovelDownloadRepository(
+            database = database,
+            catalogGateway = gateway,
+            novelTocSyncRepository = tocSyncRepository,
+            assetRootsProvider = { listOf(tempAssetRoot) },
+            applicationScope = testScope,
+            appContext = null,
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        var widthDp by mutableStateOf(412.dp)
+        var fontScale by mutableFloatStateOf(1.0f)
+
+        composeTestRule.setContent {
+            ViewportHarness(widthDp = widthDp, fontScale = fontScale) {
+                NovelDetailScreen(
+                    aid = 1587,
+                    novelDetailRepository = detailRepo,
+                    bookshelfRepository = bookshelfRepo,
+                    novelDownloadRepository = downloadRepo,
+                    appLanguage = Wenku8API.AppLanguage.SC,
+                    enableLiveAdViewInflation = false,
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val listNode = composeTestRule.onNodeWithTag(NovelDetailTestTags.SCREEN_ROOT + "_list")
+        val headerTags = listOf(
+            NovelDetailTestTags.TOC_LOCATE_LAST_READ_CHIP,
+            NovelDetailTestTags.TOC_SEARCH_TOGGLE,
+            NovelDetailTestTags.TOC_ORDER_TOGGLE,
+        )
+        val activeChapterTags = listOf(
+            NovelDetailTestTags.VOLUME_LAST_READ_BADGE_PREFIX + 501,
+            NovelDetailTestTags.CHAPTER_ROW_PREFIX + 6001,
+            NovelDetailTestTags.CHAPTER_READING_BADGE_PREFIX + 6001,
+            NovelDetailTestTags.CHAPTER_READING_PROGRESS_BAR_PREFIX + 6001,
+            NovelDetailTestTags.CHAPTER_CACHED_BADGE_PREFIX + 6001,
+        )
+
+        for ((targetWidth, targetScale) in listOf(412.dp to 1.0f, 320.dp to 1.0f, 360.dp to 1.3f)) {
+            widthDp = targetWidth
+            fontScale = targetScale
+            composeTestRule.waitForIdle()
+
+            listNode.performScrollToNode(hasTestTag(NovelDetailTestTags.TOC_LOCATE_LAST_READ_CHIP))
+            headerTags.forEach { tag ->
+                composeTestRule.onNodeWithTag(tag).assertIsDisplayed().assertWithinViewport(targetWidth)
+            }
+            listNode.performScrollToNode(hasTestTag(NovelDetailTestTags.CHAPTER_ROW_PREFIX + 6001))
+            activeChapterTags.forEach { tag ->
+                composeTestRule.onNodeWithTag(tag, useUnmergedTree = true)
+                    .assertIsDisplayed()
+                    .assertWithinViewport(targetWidth)
+            }
         }
     }
 

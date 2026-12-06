@@ -12,18 +12,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.ui.navigation.DefaultHomeDestination
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class UserPreferencesRepositoryTest {
 
     @get:Rule
     val temporaryFolder = TemporaryFolder()
 
     private fun createRepository(scope: TestScope): UserPreferencesRepository {
-        val testFile = temporaryFolder.newFile("test_settings.preferences_pb")
+        val testFile = File(temporaryFolder.newFolder(), "test_settings.preferences_pb")
         val dataStore = PreferenceDataStoreFactory.create(
             scope = scope.backgroundScope,
             produceFile = { testFile },
@@ -44,6 +50,11 @@ class UserPreferencesRepositoryTest {
         assertEquals(16, defaults.readerLineDistanceDp)
         assertEquals(20, defaults.readerParagraphDistanceDp)
         assertEquals(8, defaults.readerPageEdgeDistanceDp)
+        assertTrue(defaults.readerCaptionAutoAvoidCorners)
+        assertEquals(0, defaults.readerCaptionHeaderHorizontalInsetDp)
+        assertEquals(0, defaults.readerCaptionHeaderVerticalInsetDp)
+        assertEquals(0, defaults.readerCaptionFooterHorizontalInsetDp)
+        assertEquals(0, defaults.readerCaptionFooterVerticalInsetDp)
         assertTrue(defaults.volumeKeyPagingEnabled)
         assertFalse(defaults.autoOptimizeConnectionEnabled)
         assertEquals(org.mewx.wenku8.reader.model.ReaderColumnMode.AUTO, defaults.readerColumnMode)
@@ -114,24 +125,84 @@ class UserPreferencesRepositoryTest {
         assertEquals("", migrated.readerCustomBackgroundPath)
         assertEquals("文库公告测试", migrated.cachedNoticeText)
         assertEquals(DefaultHomeDestination.BOOKSHELF, migrated.defaultHomeDestination)
-        assertEquals(UserPreferencesRepository.CURRENT_V1_MIGRATION_VERSION, migrated.legacyV1InternalMigrationVersion)
+        // Applying legacy settings must NOT prematurely stamp LEGACY_V1_MIGRATION_VERSION (#256).
+        assertEquals(0, migrated.legacyV1InternalMigrationVersion)
 
-        // Out-of-range typography inputs clamp cleanly to [8..36], [0..32], [0..48], [0..32].
+        repository.markLegacyV1MigrationCompleted(UserPreferencesRepository.INITIAL_V1_MIGRATION_VERSION)
+        assertEquals(
+            UserPreferencesRepository.INITIAL_V1_MIGRATION_VERSION,
+            repository.preferencesFlow.first().legacyV1InternalMigrationVersion,
+        )
+        repository.markLegacyV1MigrationCompleted(UserPreferencesRepository.CURRENT_V1_MIGRATION_VERSION)
+        assertEquals(
+            UserPreferencesRepository.CURRENT_V1_MIGRATION_VERSION,
+            repository.preferencesFlow.first().legacyV1InternalMigrationVersion,
+        )
+        // Version stamp must be strictly monotonic and never regress.
+        repository.markLegacyV1MigrationCompleted(UserPreferencesRepository.INITIAL_V1_MIGRATION_VERSION)
+        assertEquals(
+            UserPreferencesRepository.CURRENT_V1_MIGRATION_VERSION,
+            repository.preferencesFlow.first().legacyV1InternalMigrationVersion,
+        )
+
+        // Out-of-range typography inputs clamp cleanly to global caps [8..72], [0..64], [0..96], [0..96].
         repository.setReaderTypography(
             fontSizeSp = 99,
             lineDistanceDp = -5,
             paragraphDistanceDp = 999,
-            pageEdgeDistanceDp = 64,
+            pageEdgeDistanceDp = 128,
         )
         val clamped = repository.preferencesFlow.first()
-        assertEquals(36, clamped.readerFontSizeSp)
+        assertEquals(72, clamped.readerFontSizeSp)
         assertEquals(0, clamped.readerLineDistanceDp)
-        assertEquals(48, clamped.readerParagraphDistanceDp)
-        assertEquals(32, clamped.readerPageEdgeDistanceDp)
+        assertEquals(96, clamped.readerParagraphDistanceDp)
+        assertEquals(96, clamped.readerPageEdgeDistanceDp)
+
+        // Large-screen tablet / accessibility values persist losslessly without truncation
+        repository.setReaderTypography(
+            fontSizeSp = 56,
+            lineDistanceDp = 48,
+            paragraphDistanceDp = 72,
+            pageEdgeDistanceDp = 64,
+        )
+        val tabletSized = repository.preferencesFlow.first()
+        assertEquals(56, tabletSized.readerFontSizeSp)
+        assertEquals(48, tabletSized.readerLineDistanceDp)
+        assertEquals(72, tabletSized.readerParagraphDistanceDp)
+        assertEquals(64, tabletSized.readerPageEdgeDistanceDp)
+
+        // Portable backup import also preserves tablet values and clamps corrupted extremes safely
+        repository.applyImportedPortablePreferences(
+            Wenku8UserPreferences(
+                readerFontSizeSp = 64,
+                readerLineDistanceDp = 54,
+                readerParagraphDistanceDp = 84,
+                readerPageEdgeDistanceDp = 80,
+            ),
+        )
+        val importedTablet = repository.preferencesFlow.first()
+        assertEquals(64, importedTablet.readerFontSizeSp)
+        assertEquals(54, importedTablet.readerLineDistanceDp)
+        assertEquals(84, importedTablet.readerParagraphDistanceDp)
+        assertEquals(80, importedTablet.readerPageEdgeDistanceDp)
+
+        repository.applyImportedPortablePreferences(
+            Wenku8UserPreferences(
+                readerFontSizeSp = 200,
+                readerLineDistanceDp = 150,
+                readerParagraphDistanceDp = -12,
+                readerPageEdgeDistanceDp = 300,
+            ),
+        )
+        val importedClamped = repository.preferencesFlow.first()
+        assertEquals(72, importedClamped.readerFontSizeSp)
+        assertEquals(64, importedClamped.readerLineDistanceDp)
+        assertEquals(0, importedClamped.readerParagraphDistanceDp)
+        assertEquals(96, importedClamped.readerPageEdgeDistanceDp)
     }
 
     @Test
-    fun readerPaperPresetAndGlobalThemeModeStaySynchronizedBidirectionally() = runTest(UnconfinedTestDispatcher()) {
+    fun readerPaperPresetAndGlobalThemeModeStayCompletelyDecoupled() = runTest(UnconfinedTestDispatcher()) {
         val repository = createRepository(this)
 
         // Default starts on Classic Blue + Parchment
@@ -139,43 +210,115 @@ class UserPreferencesRepositoryTest {
         assertEquals(Wenku8ThemeMode.CLASSIC_BLUE, initial.themeMode)
         assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.PARCHMENT, initial.readerPaperPreset)
 
-        // Pick Eye-Care Green day paper + Archival Day global theme
-        repository.setReaderPaperPreset(org.mewx.wenku8.reader.model.ReaderPaperPreset.EYE_CARE_GREEN)
-        repository.setThemeMode(Wenku8ThemeMode.ARCHIVAL_DAY)
-        val dayCustom = repository.preferencesFlow.first()
-        assertEquals(Wenku8ThemeMode.ARCHIVAL_DAY, dayCustom.themeMode)
-        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.EYE_CARE_GREEN, dayCustom.readerPaperPreset)
-        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.EYE_CARE_GREEN, dayCustom.lastDayPaperPreset)
-        assertEquals(Wenku8ThemeMode.ARCHIVAL_DAY, dayCustom.lastDayThemeMode)
-
-        // Switching to Carbon Night inside Reader updates global themeMode atomically
-        repository.setReaderPaperPreset(org.mewx.wenku8.reader.model.ReaderPaperPreset.CARBON_NIGHT)
-        val carbonNight = repository.preferencesFlow.first()
-        assertEquals(Wenku8ThemeMode.CARBON_NIGHT, carbonNight.themeMode)
-        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.CARBON_NIGHT, carbonNight.readerPaperPreset)
-
-        // Switching to Pure AMOLED inside Reader updates global themeMode to PURE_AMOLED
-        repository.setReaderPaperPreset(org.mewx.wenku8.reader.model.ReaderPaperPreset.PURE_AMOLED)
-        val pureAmoled = repository.preferencesFlow.first()
-        assertEquals(Wenku8ThemeMode.PURE_AMOLED, pureAmoled.themeMode)
-        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.PURE_AMOLED, pureAmoled.readerPaperPreset)
-
-        // Switching back to day paper restores remembered day global theme (ARCHIVAL_DAY)
-        repository.setReaderPaperPreset(pureAmoled.lastDayPaperPreset)
-        val restoredDay = repository.preferencesFlow.first()
-        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.EYE_CARE_GREEN, restoredDay.readerPaperPreset)
-        assertEquals(Wenku8ThemeMode.ARCHIVAL_DAY, restoredDay.themeMode)
-
-        // Switching global theme to CARBON_NIGHT and back to CLASSIC_BLUE also syncs reader paper preset
+        // Issue #254: Switching global theme to CARBON_NIGHT or PURE_AMOLED never overwrites Parchment paper!
         repository.setThemeMode(Wenku8ThemeMode.CARBON_NIGHT)
+        val darkAppWithParchment = repository.preferencesFlow.first()
+        assertEquals(Wenku8ThemeMode.CARBON_NIGHT, darkAppWithParchment.themeMode)
+        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.PARCHMENT, darkAppWithParchment.readerPaperPreset)
+
+        repository.setThemeMode(Wenku8ThemeMode.PURE_AMOLED)
         assertEquals(
-            org.mewx.wenku8.reader.model.ReaderPaperPreset.CARBON_NIGHT,
+            org.mewx.wenku8.reader.model.ReaderPaperPreset.PARCHMENT,
             repository.preferencesFlow.first().readerPaperPreset,
         )
+
+        // Picking Eye-Care Green or Pure AMOLED inside Reader NEVER alters global themeMode!
+        repository.setReaderPaperPreset(org.mewx.wenku8.reader.model.ReaderPaperPreset.EYE_CARE_GREEN)
+        val greenPaperDarkGlobal = repository.preferencesFlow.first()
+        assertEquals(Wenku8ThemeMode.PURE_AMOLED, greenPaperDarkGlobal.themeMode)
+        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.EYE_CARE_GREEN, greenPaperDarkGlobal.readerPaperPreset)
+        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.EYE_CARE_GREEN, greenPaperDarkGlobal.lastDayPaperPreset)
+
+        repository.setReaderPaperPreset(org.mewx.wenku8.reader.model.ReaderPaperPreset.PURE_AMOLED)
+        val amoledPaperStillAmoledGlobal = repository.preferencesFlow.first()
+        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.PURE_AMOLED, amoledPaperStillAmoledGlobal.readerPaperPreset)
+        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.PURE_AMOLED, amoledPaperStillAmoledGlobal.lastNightPaperPreset)
+
+        // Changing global theme back to CLASSIC_BLUE leaves reader on PURE_AMOLED!
         repository.setThemeMode(Wenku8ThemeMode.CLASSIC_BLUE)
-        val backToBlue = repository.preferencesFlow.first()
-        assertEquals(Wenku8ThemeMode.CLASSIC_BLUE, backToBlue.themeMode)
-        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.EYE_CARE_GREEN, backToBlue.readerPaperPreset)
+        val lightGlobalNightPaper = repository.preferencesFlow.first()
+        assertEquals(Wenku8ThemeMode.CLASSIC_BLUE, lightGlobalNightPaper.themeMode)
+        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.PURE_AMOLED, lightGlobalNightPaper.readerPaperPreset)
+
+        // Toggling Reader Day/Night round-trips remembered day (EYE_CARE_GREEN) <-> night (PURE_AMOLED) without touching themeMode!
+        repository.toggleReaderDayNight()
+        val toggledToDay = repository.preferencesFlow.first()
+        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.EYE_CARE_GREEN, toggledToDay.readerPaperPreset)
+        assertEquals(Wenku8ThemeMode.CLASSIC_BLUE, toggledToDay.themeMode)
+
+        repository.toggleReaderDayNight()
+        val toggledBackToNight = repository.preferencesFlow.first()
+        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.PURE_AMOLED, toggledBackToNight.readerPaperPreset)
+        assertEquals(Wenku8ThemeMode.CLASSIC_BLUE, toggledBackToNight.themeMode)
+    }
+
+    @Test
+    fun readerAppearanceConfigPersistsDarkCustomBgPerPolarityInkAndImportsPortably() = runTest(UnconfinedTestDispatcher()) {
+        val repository = createRepository(this)
+        repository.setThemeMode(Wenku8ThemeMode.CARBON_NIGHT)
+
+        // Issue #122: Configure dark custom background image + pure white night ink + NONE scrim
+        val darkCustomAppearance = ReaderAppearanceConfig(
+            paperPreset = org.mewx.wenku8.reader.model.ReaderPaperPreset.PARCHMENT,
+            customBackgroundPath = "/data/user/0/org.mewx.wenku8/files/custom/reader_background",
+            customBackgroundEnabled = true,
+            customBackgroundIsDark = true,
+            customBackgroundScrimLevel = org.mewx.wenku8.reader.model.ReaderBackgroundScrimLevel.NONE,
+            dayTextColorArgb = 0xFF3B2E1EL,
+            nightTextColorArgb = 0xFFFFFFFFL,
+        )
+        repository.setReaderAppearanceConfig(darkCustomAppearance)
+        val saved = repository.preferencesFlow.first()
+        assertEquals(Wenku8ThemeMode.CARBON_NIGHT, saved.themeMode)
+        assertEquals(darkCustomAppearance, saved.readerAppearanceConfig)
+        assertTrue(saved.readerAppearanceConfig.isDarkCanvas)
+        assertEquals(0xFFFFFFFFL, saved.readerAppearanceConfig.activeTextColorOverrideArgb)
+
+        // Toggling Day switches to Parchment with customBackgroundEnabled=false (day ink = 0xFF3B2E1E),
+        // and toggling Night restores the dark custom background image with white ink!
+        repository.toggleReaderDayNight()
+        val dayAfterToggle = repository.preferencesFlow.first()
+        assertFalse(dayAfterToggle.readerCustomBackgroundEnabled)
+        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.PARCHMENT, dayAfterToggle.readerPaperPreset)
+        assertEquals(0xFF3B2E1EL, dayAfterToggle.readerAppearanceConfig.activeTextColorOverrideArgb)
+
+        repository.toggleReaderDayNight()
+        val nightRestored = repository.preferencesFlow.first()
+        assertTrue(nightRestored.readerCustomBackgroundEnabled)
+        assertTrue(nightRestored.readerCustomBackgroundIsDark)
+        assertEquals(0xFFFFFFFFL, nightRestored.readerAppearanceConfig.activeTextColorOverrideArgb)
+
+        // Selecting a built-in preset keeps the saved background path intact while switching away cleanly
+        repository.setReaderPaperPreset(org.mewx.wenku8.reader.model.ReaderPaperPreset.EYE_CARE_GREEN)
+        val afterPresetTap = repository.preferencesFlow.first()
+        assertFalse(afterPresetTap.readerCustomBackgroundEnabled)
+        assertTrue(afterPresetTap.readerAppearanceConfig.hasSavedCustomBackground)
+        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.EYE_CARE_GREEN, afterPresetTap.readerPaperPreset)
+
+        // Portable import restores all appearance fields atomically
+        repository.applyImportedPortablePreferences(
+            Wenku8UserPreferences(
+                themeMode = Wenku8ThemeMode.PURE_AMOLED,
+                readerPaperPreset = org.mewx.wenku8.reader.model.ReaderPaperPreset.PARCHMENT,
+                readerCustomBackgroundPath = "/custom/dark_star.png",
+                readerCustomBackgroundEnabled = true,
+                readerCustomBackgroundIsDark = true,
+                readerCustomBackgroundScrimLevel = org.mewx.wenku8.reader.model.ReaderBackgroundScrimLevel.HIGH_CONTRAST,
+                readerDayTextColorArgb = 0xFF1A1B1EL,
+                readerNightTextColorArgb = 0xFFE8DEC8L,
+            ),
+        )
+        val imported = repository.preferencesFlow.first()
+        assertEquals(Wenku8ThemeMode.PURE_AMOLED, imported.themeMode)
+        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.PARCHMENT, imported.readerPaperPreset)
+        assertTrue(imported.readerCustomBackgroundEnabled)
+        assertTrue(imported.readerCustomBackgroundIsDark)
+        assertEquals(
+            org.mewx.wenku8.reader.model.ReaderBackgroundScrimLevel.HIGH_CONTRAST,
+            imported.readerCustomBackgroundScrimLevel,
+        )
+        assertEquals(0xFF1A1B1EL, imported.readerDayTextColorArgb)
+        assertEquals(0xFFE8DEC8L, imported.readerNightTextColorArgb)
     }
 
     @Test
@@ -196,5 +339,64 @@ class UserPreferencesRepositoryTest {
         val clamped = repository.preferencesFlow.first()
         assertEquals(0L, clamped.lastAutoUpdateCheckEpochMs)
         assertEquals(0, clamped.dismissedUpdateVersionCode)
+    }
+
+    @Test
+    fun readerCaptionLayoutPreferencesPersistClampAndImportPortably() = runTest(UnconfinedTestDispatcher()) {
+        val repository = createRepository(this)
+        val defaults = repository.preferencesFlow.first()
+        assertEquals(ReaderCaptionLayoutConfig.Default, defaults.readerCaptionLayoutConfig)
+
+        repository.setReaderCaptionLayout(
+            ReaderCaptionLayoutConfig(
+                autoAvoidCorners = false,
+                headerHorizontalInsetDp = 4,
+                headerVerticalInsetDp = -18,
+                footerHorizontalInsetDp = 18,
+                footerVerticalInsetDp = 10,
+            ),
+        )
+        val updated = repository.preferencesFlow.first()
+        assertFalse(updated.readerCaptionAutoAvoidCorners)
+        assertEquals(4, updated.readerCaptionHeaderHorizontalInsetDp)
+        assertEquals(-18, updated.readerCaptionHeaderVerticalInsetDp)
+        assertTrue(updated.readerCaptionLayoutConfig.hasHeaderOffsets)
+        assertTrue(updated.readerCaptionLayoutConfig.isCustomized)
+        assertEquals(18, updated.readerCaptionFooterHorizontalInsetDp)
+        assertEquals(10, updated.readerCaptionFooterVerticalInsetDp)
+
+        // Out-of-range writes clamp safely into supported bounds per edge (header vertical allows down to -48dp).
+        repository.setReaderCaptionLayout(
+            ReaderCaptionLayoutConfig(
+                autoAvoidCorners = true,
+                headerHorizontalInsetDp = -8,
+                headerVerticalInsetDp = -120,
+                footerHorizontalInsetDp = 999,
+                footerVerticalInsetDp = -12,
+            ),
+        )
+        val clamped = repository.preferencesFlow.first()
+        assertTrue(clamped.readerCaptionAutoAvoidCorners)
+        assertEquals(Wenku8UserPreferences.MIN_READER_CAPTION_HORIZONTAL_INSET_DP, clamped.readerCaptionHeaderHorizontalInsetDp)
+        assertEquals(Wenku8UserPreferences.MIN_READER_CAPTION_HEADER_VERTICAL_INSET_DP, clamped.readerCaptionHeaderVerticalInsetDp)
+        assertEquals(Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP, clamped.readerCaptionFooterHorizontalInsetDp)
+        assertEquals(Wenku8UserPreferences.MIN_READER_CAPTION_VERTICAL_INSET_DP, clamped.readerCaptionFooterVerticalInsetDp)
+
+        // Portable import clamps and restores all five fields atomically (including negative header lift).
+        repository.applyImportedPortablePreferences(
+            Wenku8UserPreferences(
+                readerCaptionAutoAvoidCorners = false,
+                readerCaptionHeaderHorizontalInsetDp = 6,
+                readerCaptionHeaderVerticalInsetDp = -24,
+                readerCaptionFooterHorizontalInsetDp = 26,
+                readerCaptionFooterVerticalInsetDp = 99,
+            ),
+        )
+        val imported = repository.preferencesFlow.first()
+        assertFalse(imported.readerCaptionAutoAvoidCorners)
+        assertEquals(6, imported.readerCaptionHeaderHorizontalInsetDp)
+        assertEquals(-24, imported.readerCaptionHeaderVerticalInsetDp)
+        assertEquals(26, imported.readerCaptionFooterHorizontalInsetDp)
+        assertEquals(Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP, imported.readerCaptionFooterVerticalInsetDp)
     }
 }

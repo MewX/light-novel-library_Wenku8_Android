@@ -1,11 +1,15 @@
 package org.mewx.wenku8.util
 
+import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -21,12 +25,13 @@ import org.mewx.wenku8.data.repository.StoredAccountCredentials
 import org.mewx.wenku8.data.repository.UserSessionRepository
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.xmlpull.v1.XmlPullParserException
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], application = Application::class)
 class TelemetryWrappersTest {
 
     private class FakeCrashlyticsBackend : CrashReporter.Backend {
@@ -111,6 +116,32 @@ class TelemetryWrappersTest {
             crashBackend.logs,
         )
         assertEquals(listOf(boom), crashBackend.exceptions)
+    }
+
+    @Test
+    fun crashReporter_ignoresCancellationExceptions() {
+        CrashReporter.setTestBackend(crashBackend)
+
+        class CompositionLeftCancellation : CancellationException(
+            "The coroutine was canceled because it left the composition",
+        )
+
+        CrashReporter.recordException(
+            "ProfileSettings.importLegacySaf",
+            CancellationException("cancelled"),
+        )
+        CrashReporter.recordException(
+            "ProfileSettings.importLegacySaf",
+            CompositionLeftCancellation(),
+        )
+
+        assertTrue(crashBackend.logs.isEmpty())
+        assertTrue(crashBackend.exceptions.isEmpty())
+
+        val realError = IllegalStateException("storage I/O failure")
+        CrashReporter.recordException("ProfileSettings.importLegacySaf", realError)
+        assertEquals(listOf("ProfileSettings.importLegacySaf"), crashBackend.logs)
+        assertEquals(listOf(realError), crashBackend.exceptions)
     }
 
     @Test
@@ -257,6 +288,133 @@ class TelemetryWrappersTest {
         assertTrue(crashBackend.logs.contains("WenkuXmlParsers.parseNovelFullMeta"))
         assertTrue(crashBackend.logs.contains("WenkuXmlParsers.parseVolumeTocList"))
         assertEquals(2, crashBackend.exceptions.size)
+    }
+
+    @Test
+    fun reviewReplyParser_recoveredMalformedXml_doesNotRecordANonFatal() {
+        CrashReporter.setTestBackend(crashBackend)
+
+        // Repaired by restoring the `]]>` closer, then parsed strictly.
+        val repaired = WenkuXmlParsers.parseReviewReplyPage(
+            """
+            <metadata>
+              <item timestamp='20251231015321'>
+                <user uid='1001'><![CDATA[UserA]]></user>
+                <content><![CDATA[示例内容羃]></content>
+              </item>
+            </metadata>
+            """.trimIndent(),
+        )
+        // Not repairable: only the lenient fallback can read it.
+        val lenient = WenkuXmlParsers.parseReviewReplyPage(
+            """
+            <metadata>
+              <item timestamp='20251231015321'>
+                <user uid='1001'>UserA</user>
+                <content>no closing tag</user>
+              </item>
+            </metadata>
+            """.trimIndent(),
+        )
+
+        assertNotNull(repaired)
+        assertNotNull(lenient)
+        assertTrue(crashBackend.exceptions.isEmpty())
+        assertEquals(
+            listOf(
+                "WenkuXmlParsers.parseReviewReplyPage recovered malformed XML",
+                "WenkuXmlParsers.parseReviewReplyPage recovered malformed XML",
+            ),
+            crashBackend.logs,
+        )
+    }
+
+    @Test
+    fun reviewReplyParser_unrecoverableMalformedXml_stillRecordsANonFatal() {
+        CrashReporter.setTestBackend(crashBackend)
+
+        val page = WenkuXmlParsers.parseReviewReplyPage("<feed><entry><item>foo</feed>")
+
+        assertNull(page)
+        assertEquals(listOf("WenkuXmlParsers.parseReviewReplyPage"), crashBackend.logs)
+        assertEquals(1, crashBackend.exceptions.size)
+        assertTrue(crashBackend.exceptions[0] is XmlPullParserException)
+    }
+
+    @Test
+    fun reviewThreadListParser_recoveredAndUnrecoverableMalformedXml_respectTelemetryContract() {
+        CrashReporter.setTestBackend(crashBackend)
+
+        val repaired = WenkuXmlParsers.parseReviewThreadListPage(
+            """
+            <metadata>
+              <item rid='79800' posttime='20251231015321' replies='1' replytime='20251231015321'>
+                <user uid='1001'><![CDATA[用户名筣]></user>
+                <content><![CDATA[正常标题]]></content>
+              </item>
+            </metadata>
+            """.trimIndent(),
+        )
+        val lenient = WenkuXmlParsers.parseReviewThreadListPage(
+            """
+            <metadata>
+              <item rid='79801' posttime='20251231015321' replies='2' replytime='20251231015321'>
+                <user uid='1002'>UserB</user>
+                <content>no closing tag</user>
+              </item>
+            </metadata>
+            """.trimIndent(),
+        )
+
+        assertNotNull(repaired)
+        assertNotNull(lenient)
+        assertTrue(crashBackend.exceptions.isEmpty())
+        assertEquals(
+            listOf(
+                "WenkuXmlParsers.parseReviewThreadListPage recovered malformed XML",
+                "WenkuXmlParsers.parseReviewThreadListPage recovered malformed XML",
+            ),
+            crashBackend.logs,
+        )
+
+        val unrecoverable = WenkuXmlParsers.parseReviewThreadListPage("<feed><entry><item rid='1'>foo</feed>")
+        assertNull(unrecoverable)
+        assertEquals(1, crashBackend.exceptions.size)
+        assertTrue(crashBackend.exceptions[0] is XmlPullParserException)
+        assertEquals("WenkuXmlParsers.parseReviewThreadListPage", crashBackend.logs.last())
+    }
+
+    @Test
+    fun xmlParsers_upstreamHtmlErrorPages_returnNullOrEmptyWithoutRecordingNonFatals() {
+        CrashReporter.setTestBackend(crashBackend)
+
+        val nginx502 = """
+            <html>
+            <head><title>502 Bad Gateway</title></head>
+            <body>
+            <center><h1>502 Bad Gateway</h1></center>
+            <hr><center>nginx</center>
+            </body>
+            </html>
+        """.trimIndent()
+        val cloudflareHtml = "<!DOCTYPE html><html><body><hr><metadata><item rid='1'>x</body></html>"
+
+        for (html in listOf(nginx502, cloudflareHtml)) {
+            assertNull(WenkuXmlParsers.parseNovelFullMeta(html))
+            assertTrue(WenkuXmlParsers.parseVolumeTocList(html).isEmpty())
+            assertNull(WenkuXmlParsers.parseNovelListWithInfo(html))
+            assertNull(WenkuXmlParsers.parseCloudBookshelfList(html))
+            assertNull(WenkuXmlParsers.parseCloudBookshelfAidList(html))
+            assertNull(WenkuXmlParsers.parseNovelShortInfoUpdate(html))
+            assertNull(WenkuXmlParsers.parseSearchResultAidList(html))
+            assertNull(WenkuXmlParsers.parseUserInfo(html))
+            assertNull(WenkuXmlParsers.parseDailySignResult(html))
+            assertNull(WenkuXmlParsers.parseReviewThreadListPage(html))
+            assertNull(WenkuXmlParsers.parseReviewReplyPage(html))
+        }
+
+        assertTrue("Expected upstream HTML errors must not record Crashlytics non-fatals", crashBackend.exceptions.isEmpty())
+        assertTrue("Expected upstream HTML errors must not emit exception logs", crashBackend.logs.isEmpty())
     }
 
     @Test

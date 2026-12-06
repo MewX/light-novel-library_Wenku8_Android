@@ -1,10 +1,17 @@
 package org.mewx.wenku8.ui.reader
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ContextWrapper
 import android.content.Intent
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.core.app.ActivityOptionsCompat
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
+import android.view.View
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -13,6 +20,7 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,9 +34,12 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
@@ -42,13 +53,16 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
@@ -72,11 +86,13 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mewx.wenku8.R
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.data.local.db.Wenku8Database
 import org.mewx.wenku8.data.local.db.dao.OrderedChapterWithVolume
 import org.mewx.wenku8.data.local.db.entity.ChapterContentEntity
 import org.mewx.wenku8.data.local.db.entity.NovelEntity
+import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.data.remote.api.OnlineSearchField
 import org.mewx.wenku8.data.remote.api.WenkuApiResult
@@ -88,6 +104,7 @@ import org.mewx.wenku8.data.remote.parser.ParsedNovelListPage
 import org.mewx.wenku8.data.repository.NovelTocSyncRepository
 import org.mewx.wenku8.data.repository.ParsedChapterToc
 import org.mewx.wenku8.data.repository.ParsedVolumeToc
+import org.mewx.wenku8.data.repository.StorageAndCacheRepository
 import org.mewx.wenku8.reader.engine.ChapterWindowBuffer
 import org.mewx.wenku8.reader.engine.ChapterWindowSlot
 import org.mewx.wenku8.reader.engine.DeterministicCellLineBreaker
@@ -109,6 +126,7 @@ import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.mewx.wenku8.ui.theme.Wenku8TypographyAndShapes
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.io.File
 import java.util.concurrent.Executor
@@ -520,6 +538,128 @@ class UnifiedReaderScreenTest {
     }
 
     @Test
+    fun rememberSystemClockText_unregistersTimeTickReceiverOnStop_andRefreshesOnStart() {
+        val cal = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 8)
+            set(java.util.Calendar.MINUTE, 5)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val fakeMillis = java.util.concurrent.atomic.AtomicLong(cal.timeInMillis)
+        val clockReads = java.util.concurrent.atomic.AtomicInteger(0)
+        val lifecycleOwner = ControlledLifecycleOwner(Lifecycle.State.RESUMED)
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val shadowApp = org.robolectric.Shadows.shadowOf(app)
+        fun activeTimeTickReceivers(): Int =
+            shadowApp.registeredReceivers.count { it.intentFilter.hasAction(Intent.ACTION_TIME_TICK) }
+        val baselineTimeTickReceivers = activeTimeTickReceivers()
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(
+                LocalLifecycleOwner provides lifecycleOwner,
+                LocalReaderClockMillisProvider provides {
+                    clockReads.incrementAndGet()
+                    fakeMillis.get()
+                },
+            ) {
+                val label = rememberSystemClockText()
+                androidx.compose.material3.Text(
+                    text = label,
+                    modifier = Modifier.testTag(ReaderTestTags.READER_CLOCK_LABEL),
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL).assertTextEquals("08:05")
+        assertEquals(
+            "ACTION_TIME_TICK receiver must be registered while STARTED/RESUMED",
+            baselineTimeTickReceivers + 1,
+            activeTimeTickReceivers(),
+        )
+
+        // Multi-window / split-screen: ON_PAUSE stays STARTED so live ticks still update.
+        composeTestRule.runOnIdle {
+            lifecycleOwner.handleEvent(Lifecycle.Event.ON_PAUSE)
+        }
+        composeTestRule.waitForIdle()
+        cal.set(java.util.Calendar.HOUR_OF_DAY, 8)
+        cal.set(java.util.Calendar.MINUTE, 6)
+        fakeMillis.set(cal.timeInMillis)
+        app.sendBroadcast(Intent(Intent.ACTION_TIME_TICK))
+        composeTestRule.waitForIdle()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL).assertTextEquals("08:06")
+
+        // Backgrounding (ON_STOP) must physically unregister the receiver so Android 14 / OEM
+        // background broadcast queues never deliver ACTION_TIME_TICK while stopped (#253).
+        composeTestRule.runOnIdle {
+            lifecycleOwner.handleEvent(Lifecycle.Event.ON_STOP)
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(
+            "ACTION_TIME_TICK receiver must be unregistered on ON_STOP",
+            baselineTimeTickReceivers,
+            activeTimeTickReceivers(),
+        )
+
+        val readsWhileStopped = clockReads.get()
+        cal.set(java.util.Calendar.HOUR_OF_DAY, 11)
+        cal.set(java.util.Calendar.MINUTE, 30)
+        fakeMillis.set(cal.timeInMillis)
+        app.sendBroadcast(Intent(Intent.ACTION_TIME_TICK))
+        app.sendBroadcast(Intent(Intent.ACTION_TIME_CHANGED))
+        composeTestRule.waitForIdle()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        composeTestRule.waitForIdle()
+        assertEquals(
+            "Stopped reader must not wake up or read the clock on background broadcasts",
+            readsWhileStopped,
+            clockReads.get(),
+        )
+        composeTestRule.onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL).assertTextEquals("08:06")
+
+        // Returning to foreground (ON_START) must immediately refresh stale time and re-register.
+        composeTestRule.runOnIdle {
+            lifecycleOwner.handleEvent(Lifecycle.Event.ON_START)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL).assertTextEquals("11:30")
+        assertEquals(
+            "ACTION_TIME_TICK receiver must re-register on ON_START",
+            baselineTimeTickReceivers + 1,
+            activeTimeTickReceivers(),
+        )
+
+        // Subsequent foreground ACTION_TIME_TICK broadcasts work again.
+        cal.set(java.util.Calendar.HOUR_OF_DAY, 11)
+        cal.set(java.util.Calendar.MINUTE, 31)
+        fakeMillis.set(cal.timeInMillis)
+        app.sendBroadcast(Intent(Intent.ACTION_TIME_TICK))
+        composeTestRule.waitForIdle()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL).assertTextEquals("11:31")
+    }
+
+    @Test
+    fun formatReaderClockMillis_formatsZeroPadded24HourTimeAndRespectsDefaultTimeZone() {
+        val originalZone = java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("UTC"))
+            assertEquals("00:00", formatReaderClockMillis(0L))
+            assertEquals("09:05", formatReaderClockMillis((9 * 60 + 5) * 60_000L))
+            assertEquals("23:59", formatReaderClockMillis((23 * 60 + 59) * 60_000L))
+
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("GMT+08:00"))
+            assertEquals("08:00", formatReaderClockMillis(0L))
+        } finally {
+            java.util.TimeZone.setDefault(originalZone)
+        }
+    }
+
+    @Test
     fun continuousScrollMode_scrubberSliderJumpsToTargetParagraph_andUndoRestores() {
         seedTwoChapterNovel()
         var currentPrefs by mutableStateOf(
@@ -693,7 +833,7 @@ class UnifiedReaderScreenTest {
     }
 
     @Test
-    fun readerDayNightToggle_synchronizesGlobalThemeAndHidesSystemNavigationBar() {
+    fun readerDayNightToggle_usesLocalDarkChromeWithoutMutatingGlobalThemeAndHidesSystemNavBar() {
         seedTwoChapterNovel()
         var currentPrefs by mutableStateOf(
             Wenku8UserPreferences(
@@ -704,7 +844,7 @@ class UnifiedReaderScreenTest {
             ),
         )
         var isInReader by mutableStateOf(true)
-        var observedSurfaceColor by mutableStateOf(Color.White)
+        var observedOuterSurfaceColor by mutableStateOf(Color.White)
         var hostActivityRef: Activity? = null
 
         composeTestRule.setContent {
@@ -714,7 +854,7 @@ class UnifiedReaderScreenTest {
                 .filterIsInstance<Activity>()
                 .firstOrNull()
             Wenku8ExpressiveTheme(themeMode = currentPrefs.themeMode) {
-                observedSurfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                observedOuterSurfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 if (isInReader) {
                     UnifiedReaderScreen(
                         launchRequest = ReaderLaunchRequest(
@@ -730,23 +870,33 @@ class UnifiedReaderScreenTest {
                         novelTocSyncRepository = tocSyncRepository,
                         preferences = currentPrefs,
                         onReaderTypographyChanged = { _, _, _, _ -> },
-                        onReaderPaperPresetChanged = { preset ->
+                        onReaderAppearanceChanged = { appearance ->
                             currentPrefs = currentPrefs.copy(
-                                readerPaperPreset = preset,
-                                lastDayPaperPreset = if (!preset.isDark) preset else currentPrefs.lastDayPaperPreset,
-                            )
-                        },
-                        onThemeModeSelected = { nextTheme ->
-                            currentPrefs = currentPrefs.copy(
-                                themeMode = nextTheme,
-                                lastDayThemeMode = if (nextTheme == Wenku8ThemeMode.CLASSIC_BLUE ||
-                                    nextTheme == Wenku8ThemeMode.ARCHIVAL_DAY
-                                ) {
-                                    nextTheme
+                                readerPaperPreset = appearance.paperPreset,
+                                readerCustomBackgroundPath = appearance.customBackgroundPath,
+                                readerCustomBackgroundEnabled = appearance.customBackgroundEnabled,
+                                readerCustomBackgroundIsDark = appearance.customBackgroundIsDark,
+                                readerCustomBackgroundScrimLevel = appearance.customBackgroundScrimLevel,
+                                readerDayTextColorArgb = appearance.dayTextColorArgb,
+                                readerNightTextColorArgb = appearance.nightTextColorArgb,
+                                lastDayPaperPreset = if (!appearance.isUsingCustomBackground && !appearance.paperPreset.isDark) {
+                                    appearance.paperPreset
                                 } else {
-                                    currentPrefs.lastDayThemeMode
+                                    currentPrefs.lastDayPaperPreset
+                                },
+                                lastNightPaperPreset = if (!appearance.isUsingCustomBackground && appearance.paperPreset.isDark) {
+                                    appearance.paperPreset
+                                } else {
+                                    currentPrefs.lastNightPaperPreset
                                 },
                             )
+                        },
+                        onToggleReaderDayNight = {
+                            currentPrefs = org.mewx.wenku8.data.local.preferences
+                                .computeToggledReaderDayNightPreferences(currentPrefs)
+                        },
+                        onThemeModeSelected = { nextTheme ->
+                            currentPrefs = currentPrefs.copy(themeMode = nextTheme)
                         },
                         onNavigateBack = { isInReader = false },
                         lineBreaker = DeterministicCellLineBreaker,
@@ -776,14 +926,7 @@ class UnifiedReaderScreenTest {
             assertFalse(rootInsetsInReader.isVisible(WindowInsetsCompat.Type.navigationBars()))
         }
 
-        // Initial HUD surface in Classic Blue is bright (day)
-        val initialLuminance =
-            0.299f * observedSurfaceColor.red +
-                0.587f * observedSurfaceColor.green +
-                0.114f * observedSurfaceColor.blue
-        assertTrue("Expected bright day surface initially, luminance=$initialLuminance", initialLuminance > 0.7f)
-
-        // Open HUD and tap Night Mode -> BOTH readerPaperPreset AND global themeMode switch to CARBON_NIGHT!
+        // Open HUD and tap Night Mode -> reader paper switches to CARBON_NIGHT while global themeMode STAYS CLASSIC_BLUE!
         composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER).performTouchInput {
             click(center)
         }
@@ -791,22 +934,27 @@ class UnifiedReaderScreenTest {
         composeTestRule.waitForIdle()
 
         assertEquals(ReaderPaperPreset.CARBON_NIGHT, currentPrefs.readerPaperPreset)
-        assertEquals(Wenku8ThemeMode.CARBON_NIGHT, currentPrefs.themeMode)
-        val nightLuminance =
-            0.299f * observedSurfaceColor.red +
-                0.587f * observedSurfaceColor.green +
-                0.114f * observedSurfaceColor.blue
-        assertTrue("Expected dark HUD surface in night mode, luminance=$nightLuminance", nightLuminance < 0.25f)
+        assertEquals(Wenku8ThemeMode.CLASSIC_BLUE, currentPrefs.themeMode)
+        // Reader-local HUD top bar must render dark locally to prevent midnight flashbang!
+        val hudBitmap = composeTestRule.onNodeWithTag(ReaderTestTags.HUD_TOP_BAR)
+            .captureToImage()
+            .asAndroidBitmap()
+        val hudCenterPx = hudBitmap.getPixel(hudBitmap.width / 2, hudBitmap.height / 2)
+        val hudLuma = (0.299f * AndroidColor.red(hudCenterPx) +
+            0.587f * AndroidColor.green(hudCenterPx) +
+            0.114f * AndroidColor.blue(hudCenterPx)) / 255f
+        assertTrue("Expected locally dark reader HUD in night paper mode, luma=$hudLuma", hudLuma < 0.30f)
 
-        // Switch paper preset chip to PURE_AMOLED inside Typography Studio -> global theme updates to PURE_AMOLED!
+        // Switch paper preset chip to PURE_AMOLED inside Typography Studio -> global theme STILL CLASSIC_BLUE!
         composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).performClick()
         composeTestRule
             .onNodeWithTag("${ReaderTestTags.PAPER_PRESET_CHIP_PREFIX}${ReaderPaperPreset.PURE_AMOLED.name}")
             .performClick()
         composeTestRule.waitForIdle()
-        assertEquals(Wenku8ThemeMode.PURE_AMOLED, currentPrefs.themeMode)
+        assertEquals(ReaderPaperPreset.PURE_AMOLED, currentPrefs.readerPaperPreset)
+        assertEquals(Wenku8ThemeMode.CLASSIC_BLUE, currentPrefs.themeMode)
 
-        // Close Typography Studio (tap upper viewport above panel; HUD remains open!) and tap Day/Night button again -> restores EYE_CARE_GREEN + CLASSIC_BLUE!
+        // Close Typography Studio (tap upper viewport above panel; HUD remains open!) and tap Day/Night -> restores EYE_CARE_GREEN!
         composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER).performTouchInput {
             click(Offset(centerX, height * 0.22f))
         }
@@ -815,6 +963,12 @@ class UnifiedReaderScreenTest {
         composeTestRule.waitForIdle()
         assertEquals(ReaderPaperPreset.EYE_CARE_GREEN, currentPrefs.readerPaperPreset)
         assertEquals(Wenku8ThemeMode.CLASSIC_BLUE, currentPrefs.themeMode)
+
+        // Outer app surface stayed light Classic Blue throughout (never mutated by reader)
+        val outerLuminance = 0.299f * observedOuterSurfaceColor.red +
+            0.587f * observedOuterSurfaceColor.green +
+            0.114f * observedOuterSurfaceColor.blue
+        assertTrue("Expected untouched outer Classic Blue surface, luminance=$outerLuminance", outerLuminance > 0.7f)
 
         // Exit reader -> system bars are restored on dispose
         isInReader = false
@@ -3092,6 +3246,48 @@ class UnifiedReaderScreenTest {
     }
 
     @Test
+    fun chapterCharRangeSet_mergesOverlapsGapsAndPartialCreditsAccurately() {
+        val set = ChapterCharRangeSet()
+        // Empty / invalid inputs
+        assertEquals(0, set.uncoveredCount(100, 100))
+        assertEquals(0, set.uncoveredCount(200, 100))
+        assertEquals(0, set.creditUncovered(0, 500, 0))
+        assertEquals(0, set.creditUncovered(100, 100, 50))
+
+        // Partial credit on [0, 500) -> credits [0, 200)
+        assertEquals(500, set.uncoveredCount(0, 500))
+        assertEquals(200, set.creditUncovered(0, 500, 200))
+        assertEquals(300, set.uncoveredCount(0, 500))
+
+        // Remaining credit on same [0, 500) merges seamlessly into [0, 500)
+        assertEquals(300, set.creditUncovered(0, 500, 400))
+        assertEquals(0, set.uncoveredCount(0, 500))
+        // Sub-range after font reflow has 0 uncovered chars
+        assertEquals(0, set.uncoveredCount(120, 420))
+
+        // Disjoint interval [700, 900) leaves gap [500, 700)
+        assertEquals(200, set.creditUncovered(700, 900, 500))
+        assertEquals(200, set.uncoveredCount(400, 800))
+        // Bridging credit across [400, 1000) fills [500, 700) (200) + [900, 950) (50) = 250
+        assertEquals(250, set.creditUncovered(400, 1000, 250))
+        assertEquals(50, set.uncoveredCount(400, 1000))
+        // Credit on fully covered range returns 0
+        assertEquals(0, set.creditUncovered(0, 950, 100))
+
+        // Reverse-order reading (e.g. jump via TOC to [1000, 1300) then flip back to [100, 300)):
+        // exercises inserting an interval strictly before an existing higher interval & partial gap fill.
+        val reverseSet = ChapterCharRangeSet()
+        assertEquals(300, reverseSet.creditUncovered(1_000, 1_300, 500))
+        assertEquals(200, reverseSet.uncoveredCount(100, 300))
+        assertEquals(150, reverseSet.creditUncovered(100, 300, 150))
+        assertEquals(50, reverseSet.uncoveredCount(100, 300))
+        // Credit a sub-range strictly inside the middle gap [400, 600) between [100, 250) and [1000, 1300)
+        assertEquals(100, reverseSet.creditUncovered(400, 600, 100))
+        assertEquals(100, reverseSet.uncoveredCount(400, 600))
+        assertEquals(500, reverseSet.uncoveredCount(250, 1_000) - 150) // [250,400)=150 + [500,1000)=500 -> 650 total
+    }
+
+    @Test
     fun readerSessionDurationTracker_pausesInBackgroundExcludesSleepHoursAndDedupsChapterPages() {
         val tracker = ReaderSessionDurationTracker(
             initialCid = 101,
@@ -3101,59 +3297,64 @@ class UnifiedReaderScreenTest {
         assertTrue(tracker.isRunning)
         assertEquals(101, tracker.activeCid)
 
-        tracker.recordPageVisited(cid = 101, pageIndexInChapter = 0, characterCountOnPage = 400)
-        // Duplicate visit on same page must not double-count characters
-        tracker.recordPageVisited(cid = 101, pageIndexInChapter = 0, characterCountOnPage = 400)
-        // Invalid cid / zero-char page ignored
-        tracker.recordPageVisited(cid = 0, pageIndexInChapter = 1, characterCountOnPage = 200)
-        tracker.recordPageVisited(cid = 101, pageIndexInChapter = 1, characterCountOnPage = 0)
+        tracker.onPageEntered(cid = 101, charStart = 0, charEnd = 400, nowElapsedMs = 1_000L)
+        // Redundant re-entry on exact same char range is a no-op
+        tracker.onPageEntered(cid = 101, charStart = 0, charEnd = 400, nowElapsedMs = 1_000L)
+        // Invalid / mismatched cid ignored
+        tracker.onPageEntered(cid = 0, charStart = 0, charEnd = 200, nowElapsedMs = 1_000L)
+        tracker.onPageEntered(cid = 999, charStart = 0, charEnd = 200, nowElapsedMs = 1_000L)
 
-        // Read 10.4s in foreground, then ON_PAUSE -> ON_STOP
-        tracker.onPaused(nowElapsedMs = 11_400L)
+        // Read 16.4s in foreground (16.4s * 25 chars/s = 410 >= 400), then ON_PAUSE -> ON_STOP
+        tracker.onPaused(nowElapsedMs = 17_400L)
         assertFalse(tracker.isRunning)
         // Redundant pause is a no-op
-        tracker.onPaused(nowElapsedMs = 11_420L)
+        tracker.onPaused(nowElapsedMs = 17_420L)
 
         val stopFlush = tracker.consumeFlushable(
-            nowElapsedMs = 11_450L,
-            clearVisitedPages = false,
+            nowElapsedMs = 17_450L,
+            clearCreditedRanges = false,
             preserveSubSecondRemainder = true,
             stopRunning = true,
         )
         assertEquals(
-            FlushableReadingSession(cid = 101, durationSeconds = 10, charactersRead = 400),
+            FlushableReadingSession(cid = 101, durationSeconds = 16, charactersRead = 400),
             stopFlush,
         )
         assertFalse(tracker.isRunning)
 
         // 8 hours pass in background/deep sleep; flushing while paused must emit nothing
-        val afterEightHoursMs = 11_450L + 8L * 3_600_000L
+        val afterEightHoursMs = 17_450L + 8L * 3_600_000L
         assertNull(
             tracker.consumeFlushable(
                 nowElapsedMs = afterEightHoursMs,
-                clearVisitedPages = false,
+                clearCreditedRanges = false,
                 preserveSubSecondRemainder = true,
                 stopRunning = true,
             ),
         )
 
-        // Return to foreground: flipping back to page 0 must NOT double-count, new page 1 DOES count
+        // Return to foreground: staying on page 0 must NOT double-count, new page 1 DOES count
         tracker.onResumed(nowElapsedMs = afterEightHoursMs)
         assertTrue(tracker.isRunning)
         // Redundant resume while already running keeps the original start timestamp
         tracker.onResumed(nowElapsedMs = afterEightHoursMs + 500L)
-        tracker.recordPageVisited(cid = 101, pageIndexInChapter = 0, characterCountOnPage = 400)
-        tracker.recordPageVisited(cid = 101, pageIndexInChapter = 1, characterCountOnPage = 350)
+        tracker.onPageEntered(cid = 101, charStart = 0, charEnd = 400, nowElapsedMs = afterEightHoursMs)
+        // Spend 5s on already-read page 0, then flip to page 1 [400, 750) and read 15.8s (+ 400ms remainder = 21.2s -> 21s)
+        tracker.onPageEntered(
+            cid = 101,
+            charStart = 400,
+            charEnd = 750,
+            nowElapsedMs = afterEightHoursMs + 5_000L,
+        )
 
-        // Read 5.8s more (+ 400ms preserved remainder = 6.2s -> 6s) and exit reader
         val exitFlush = tracker.consumeFlushable(
-            nowElapsedMs = afterEightHoursMs + 5_800L,
-            clearVisitedPages = true,
+            nowElapsedMs = afterEightHoursMs + 20_800L,
+            clearCreditedRanges = true,
             preserveSubSecondRemainder = false,
             stopRunning = true,
         )
         assertEquals(
-            FlushableReadingSession(cid = 101, durationSeconds = 6, charactersRead = 350),
+            FlushableReadingSession(cid = 101, durationSeconds = 21, charactersRead = 350),
             exitFlush,
         )
         assertFalse(tracker.isRunning)
@@ -3166,34 +3367,34 @@ class UnifiedReaderScreenTest {
             initiallyResumed = true,
             initialElapsedMs = 0L,
         )
-        tracker.recordPageVisited(cid = 201, pageIndexInChapter = 0, characterCountOnPage = 300)
+        tracker.onPageEntered(cid = 201, charStart = 0, charEnd = 300, nowElapsedMs = 0L)
 
-        // 5s foreground -> 30s translucent overlay (ON_PAUSE without ON_STOP) -> 10s foreground
-        tracker.onPaused(nowElapsedMs = 5_000L)
-        tracker.onResumed(nowElapsedMs = 35_000L)
-        tracker.recordPageVisited(cid = 201, pageIndexInChapter = 1, characterCountOnPage = 250)
+        // 12s foreground -> 30s translucent overlay (ON_PAUSE without ON_STOP) -> 10s foreground on page 1
+        tracker.onPaused(nowElapsedMs = 12_000L)
+        tracker.onResumed(nowElapsedMs = 42_000L)
+        tracker.onPageEntered(cid = 201, charStart = 300, charEnd = 550, nowElapsedMs = 42_000L)
 
-        // Switching to chapter 202 flushes a single 15s segment and resets page deduplication
-        val chapterSwitchFlush = tracker.onChapterChanged(nextCid = 202, nowElapsedMs = 45_000L)
+        // Switching to chapter 202 flushes a single 22s segment (300 + 250 = 550 chars)
+        val chapterSwitchFlush = tracker.onChapterChanged(nextCid = 202, nowElapsedMs = 52_000L)
         assertEquals(
-            FlushableReadingSession(cid = 201, durationSeconds = 15, charactersRead = 550),
+            FlushableReadingSession(cid = 201, durationSeconds = 22, charactersRead = 550),
             chapterSwitchFlush,
         )
         assertEquals(202, tracker.activeCid)
         assertTrue(tracker.isRunning)
 
         // Same-chapter and invalid-cid calls are no-ops
-        assertNull(tracker.onChapterChanged(nextCid = 202, nowElapsedMs = 46_000L))
-        assertNull(tracker.onChapterChanged(nextCid = 0, nowElapsedMs = 46_000L))
+        assertNull(tracker.onChapterChanged(nextCid = 202, nowElapsedMs = 53_000L))
+        assertNull(tracker.onChapterChanged(nextCid = 0, nowElapsedMs = 53_000L))
 
-        tracker.recordPageVisited(cid = 202, pageIndexInChapter = 0, characterCountOnPage = 500)
+        tracker.onPageEntered(cid = 202, charStart = 0, charEnd = 500, nowElapsedMs = 52_000L)
         val finalFlush = tracker.consumeFlushable(
-            nowElapsedMs = 52_000L,
-            clearVisitedPages = true,
+            nowElapsedMs = 72_000L,
+            clearCreditedRanges = true,
             stopRunning = true,
         )
         assertEquals(
-            FlushableReadingSession(cid = 202, durationSeconds = 7, charactersRead = 500),
+            FlushableReadingSession(cid = 202, durationSeconds = 20, charactersRead = 500),
             finalFlush,
         )
     }
@@ -3207,11 +3408,13 @@ class UnifiedReaderScreenTest {
             initialElapsedMs = 1_000L,
         )
         assertFalse(bgTracker.isRunning)
+        // Page entered while unresumed must not accumulate dwell until ON_RESUME
+        bgTracker.onPageEntered(cid = 301, charStart = 0, charEnd = 0, nowElapsedMs = 1_000L)
         val twoHoursLater = 1_000L + 2L * 3_600_000L
         assertNull(
             bgTracker.consumeFlushable(
                 nowElapsedMs = twoHoursLater,
-                clearVisitedPages = false,
+                clearCreditedRanges = false,
                 preserveSubSecondRemainder = true,
                 stopRunning = true,
             ),
@@ -3222,38 +3425,45 @@ class UnifiedReaderScreenTest {
             FlushableReadingSession(cid = 301, durationSeconds = 12, charactersRead = 0),
             bgTracker.consumeFlushable(
                 nowElapsedMs = twoHoursLater + 12_050L,
-                clearVisitedPages = true,
+                clearCreditedRanges = true,
                 stopRunning = true,
             ),
         )
 
-        // Sub-second with chars rounds up to 1s and does NOT leave a remainder behind
-        val shortWithChars = ReaderSessionDurationTracker(
+        // Sub-second rapid flip on a 280-char page must be filtered as rapid flip (0 chars, <3s -> null)
+        val rapidBounce = ReaderSessionDurationTracker(
             initialCid = 302,
             initiallyResumed = true,
             initialElapsedMs = 0L,
         )
-        shortWithChars.recordPageVisited(cid = 302, pageIndexInChapter = 0, characterCountOnPage = 280)
-        shortWithChars.onPaused(nowElapsedMs = 400L)
-        assertEquals(
-            FlushableReadingSession(cid = 302, durationSeconds = 1, charactersRead = 280),
-            shortWithChars.consumeFlushable(
-                nowElapsedMs = 450L,
-                clearVisitedPages = false,
-                preserveSubSecondRemainder = true,
-                stopRunning = true,
-            ),
-        )
+        rapidBounce.onPageEntered(cid = 302, charStart = 0, charEnd = 280, nowElapsedMs = 0L)
+        rapidBounce.onPaused(nowElapsedMs = 400L)
         assertNull(
-            shortWithChars.consumeFlushable(
-                nowElapsedMs = 100_000L,
-                clearVisitedPages = true,
+            rapidBounce.consumeFlushable(
+                nowElapsedMs = 450L,
+                clearCreditedRanges = true,
                 stopRunning = true,
             ),
         )
 
-        // Sub-second with 0 chars preserves remainder across ON_STOP, accumulates after resume,
-        // and drops cleanly if disposed without returning
+        // Short chapter-ending page (20 chars read in 1.0s -> 1,200 chars/min <= 1,500) IS credited!
+        val shortEndingPage = ReaderSessionDurationTracker(
+            initialCid = 305,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        shortEndingPage.onPageEntered(cid = 305, charStart = 4_000, charEnd = 4_020, nowElapsedMs = 0L)
+        assertEquals(
+            FlushableReadingSession(cid = 305, durationSeconds = 1, charactersRead = 20),
+            shortEndingPage.consumeFlushable(
+                nowElapsedMs = 1_000L,
+                clearCreditedRanges = true,
+                stopRunning = true,
+            ),
+        )
+
+        // Sub-threshold 0-char pause preserves remainder across ON_STOP, accumulates after resume,
+        // and emits once total >= 3s (e.g. admiring an illustration page)
         val subSecondZeroChars = ReaderSessionDurationTracker(
             initialCid = 303,
             initiallyResumed = true,
@@ -3263,17 +3473,17 @@ class UnifiedReaderScreenTest {
         assertNull(
             subSecondZeroChars.consumeFlushable(
                 nowElapsedMs = 450L,
-                clearVisitedPages = false,
+                clearCreditedRanges = false,
                 preserveSubSecondRemainder = true,
                 stopRunning = true,
             ),
         )
         subSecondZeroChars.onResumed(nowElapsedMs = 50_000L)
         assertEquals(
-            FlushableReadingSession(cid = 303, durationSeconds = 1, charactersRead = 0),
+            FlushableReadingSession(cid = 303, durationSeconds = 3, charactersRead = 0),
             subSecondZeroChars.consumeFlushable(
-                nowElapsedMs = 50_700L,
-                clearVisitedPages = true,
+                nowElapsedMs = 52_700L,
+                clearCreditedRanges = true,
                 stopRunning = true,
             ),
         )
@@ -3290,9 +3500,348 @@ class UnifiedReaderScreenTest {
             FlushableReadingSession(cid = 304, durationSeconds = 3, charactersRead = 0),
             zeroCidTracker.consumeFlushable(
                 nowElapsedMs = 8_000L,
-                clearVisitedPages = true,
+                clearCreditedRanges = true,
                 stopRunning = true,
             ),
+        )
+    }
+
+    @Test
+    fun readerSessionDurationTracker_rapidFlippingAndSkimming_suppressesFakeHighSpeedChars() {
+        // Issue #243 scenario: user rapidly flips through 20 pages (500 chars each, 500ms/page = 10s)
+        // to recap an older chapter after a new update drops.
+        val rapidTracker = ReaderSessionDurationTracker(
+            initialCid = 401,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        var nowMs = 0L
+        for (pageIdx in 0 until 20) {
+            rapidTracker.onPageEntered(
+                cid = 401,
+                charStart = pageIdx * 500,
+                charEnd = (pageIdx + 1) * 500,
+                nowElapsedMs = nowMs,
+            )
+            nowMs += 500L
+        }
+        val rapidFlush = rapidTracker.consumeFlushable(
+            nowElapsedMs = nowMs,
+            clearCreditedRanges = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            "Rapidly flipping 20 pages in 10s must record 0 credited characters instead of 10,000",
+            FlushableReadingSession(cid = 401, durationSeconds = 10, charactersRead = 0),
+            rapidFlush,
+        )
+
+        // Brief skimming (3s per 600-char page across 5 pages = 15s total):
+        // capped strictly at 25 chars/sec (75 chars/page -> 375 chars max = 1,500 chars/min),
+        // never 3,000 chars (12,000 chars/min).
+        val skimTracker = ReaderSessionDurationTracker(
+            initialCid = 402,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        var skimMs = 0L
+        for (pageIdx in 0 until 5) {
+            skimTracker.onPageEntered(
+                cid = 402,
+                charStart = pageIdx * 600,
+                charEnd = (pageIdx + 1) * 600,
+                nowElapsedMs = skimMs,
+            )
+            skimMs += 3_000L
+        }
+        val skimFlush = skimTracker.consumeFlushable(
+            nowElapsedMs = skimMs,
+            clearCreditedRanges = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            FlushableReadingSession(cid = 402, durationSeconds = 15, charactersRead = 375),
+            skimFlush,
+        )
+    }
+
+    @Test
+    fun readerSessionDurationTracker_reflowAndCrossChapterFlipBack_neverDoubleCountCharacters() {
+        val tracker = ReaderSessionDurationTracker(
+            initialCid = 501,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        // Enter [0, 500), dwell 1s (< 1.5s threshold), then typography reflow narrows page to [0, 380).
+        // Overlapping reflow carries over the 1s dwell rather than dropping it as a rapid flip.
+        tracker.onPageEntered(cid = 501, charStart = 0, charEnd = 500, nowElapsedMs = 0L)
+        tracker.onPageEntered(cid = 501, charStart = 0, charEnd = 380, nowElapsedMs = 1_000L)
+        // User reads 15s more (total 16s dwell -> credits all 380 chars), then drags font slider repeatedly
+        tracker.onPageEntered(cid = 501, charStart = 0, charEnd = 340, nowElapsedMs = 16_000L)
+        tracker.onPageEntered(cid = 501, charStart = 0, charEnd = 360, nowElapsedMs = 16_500L)
+        tracker.onPageEntered(cid = 501, charStart = 0, charEnd = 380, nowElapsedMs = 17_000L)
+
+        // Switch to chapter 502: chapter 501 must credit exactly 380 chars (zero phantom reflow chars!)
+        val ch501Flush = tracker.onChapterChanged(nextCid = 502, nowElapsedMs = 18_000L)
+        assertEquals(
+            FlushableReadingSession(cid = 501, durationSeconds = 18, charactersRead = 380),
+            ch501Flush,
+        )
+
+        // Read chapter 502 [0, 400) for 20s, then flip BACK to chapter 501 [0, 380) for 15s to recap
+        tracker.onPageEntered(cid = 502, charStart = 0, charEnd = 400, nowElapsedMs = 18_000L)
+        val ch502Flush = tracker.onChapterChanged(nextCid = 501, nowElapsedMs = 38_000L)
+        assertEquals(
+            FlushableReadingSession(cid = 502, durationSeconds = 20, charactersRead = 400),
+            ch502Flush,
+        )
+
+        tracker.onPageEntered(cid = 501, charStart = 0, charEnd = 380, nowElapsedMs = 38_000L)
+        val revisitFlush = tracker.consumeFlushable(
+            nowElapsedMs = 53_000L,
+            clearCreditedRanges = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            "Re-reading already credited chapter 501 range in the same session must not double-count chars",
+            FlushableReadingSession(cid = 501, durationSeconds = 15, charactersRead = 0),
+            revisitFlush,
+        )
+    }
+
+    @Test
+    fun readerSessionDurationTracker_capsUnattendedIdleDwell_andExemptsTtsAndUserActivity() {
+        // 1. Unattended keep-screen-on: 2 hours stuck on one 500-char page caps at 300s (5 minutes)
+        val idleTracker = ReaderSessionDurationTracker(
+            initialCid = 601,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        idleTracker.onPageEntered(cid = 601, charStart = 0, charEnd = 500, nowElapsedMs = 0L)
+        val idleFlush = idleTracker.consumeFlushable(
+            nowElapsedMs = 2L * 3_600_000L,
+            clearCreditedRanges = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            FlushableReadingSession(cid = 601, durationSeconds = 300, charactersRead = 500),
+            idleFlush,
+        )
+
+        // 2. Active user interaction refreshes the 5-minute idle window
+        val activeTracker = ReaderSessionDurationTracker(
+            initialCid = 602,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        activeTracker.onPageEntered(cid = 602, charStart = 0, charEnd = 500, nowElapsedMs = 0L)
+        activeTracker.onUserActivity(nowElapsedMs = 240_000L) // 4 min
+        val activeFlush = activeTracker.consumeFlushable(
+            nowElapsedMs = 480_000L, // +4 min = 8 min total
+            clearCreditedRanges = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            FlushableReadingSession(cid = 602, durationSeconds = 480, charactersRead = 500),
+            activeFlush,
+        )
+
+        // 3. Active TTS playback is exempt from idle cap; after TTS stops, idle cap resumes
+        val ttsTracker = ReaderSessionDurationTracker(
+            initialCid = 603,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        ttsTracker.onPageEntered(cid = 603, charStart = 0, charEnd = 500, nowElapsedMs = 0L)
+        ttsTracker.onTtsSpeakingChanged(isSpeaking = true, nowElapsedMs = 0L)
+        // Redundant toggle is a no-op
+        ttsTracker.onTtsSpeakingChanged(isSpeaking = true, nowElapsedMs = 60_000L)
+        // 15 minutes of continuous TTS listening without touch
+        ttsTracker.onTtsSpeakingChanged(isSpeaking = false, nowElapsedMs = 900_000L)
+        // Then user falls asleep for 2 hours after TTS finishes -> capped to +300s (total 1200s)
+        val ttsFlush = ttsTracker.consumeFlushable(
+            nowElapsedMs = 900_000L + 2L * 3_600_000L,
+            clearCreditedRanges = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            FlushableReadingSession(cid = 603, durationSeconds = 1_200, charactersRead = 500),
+            ttsFlush,
+        )
+
+        // 4. Partial credit across ON_STOP -> ON_RESUME on the same 500-char page sums to exact 500
+        val partialTracker = ReaderSessionDurationTracker(
+            initialCid = 604,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        partialTracker.onPageEntered(cid = 604, charStart = 0, charEnd = 500, nowElapsedMs = 0L)
+        partialTracker.onPaused(nowElapsedMs = 10_000L) // 10s * 25 = 250 chars credited
+        val firstHalf = partialTracker.consumeFlushable(
+            nowElapsedMs = 10_000L,
+            clearCreditedRanges = false,
+            preserveSubSecondRemainder = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            FlushableReadingSession(cid = 604, durationSeconds = 10, charactersRead = 250),
+            firstHalf,
+        )
+        partialTracker.onResumed(nowElapsedMs = 100_000L)
+        val secondHalf = partialTracker.consumeFlushable(
+            nowElapsedMs = 115_000L, // +15s -> remaining 250 chars credited (never >500 total)
+            clearCreditedRanges = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            FlushableReadingSession(cid = 604, durationSeconds = 15, charactersRead = 250),
+            secondHalf,
+        )
+
+        // 5. Stalled TTS engine on a single page with keep-screen-on caps at 2 hours (7,200s) (#246)
+        val stalledTtsTracker = ReaderSessionDurationTracker(
+            initialCid = 605,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        stalledTtsTracker.onPageEntered(cid = 605, charStart = 0, charEnd = 500, nowElapsedMs = 0L)
+        // Sitting idle for 4 min before starting TTS gets a fresh 2-hour TTS budget upon start
+        stalledTtsTracker.onTtsSpeakingChanged(isSpeaking = true, nowElapsedMs = 240_000L)
+        val stalledTtsFlush = stalledTtsTracker.consumeFlushable(
+            nowElapsedMs = 240_000L + 10L * 3_600_000L,
+            clearCreditedRanges = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            FlushableReadingSession(cid = 605, durationSeconds = 7_440, charactersRead = 500),
+            stalledTtsFlush,
+        )
+
+        // 6. Marathon continuous session on one chapter hard-caps at 6 hours (21,600s) so live
+        // sessions can never exceed the read-time outlier drop ceiling (#246)
+        val marathonTracker = ReaderSessionDurationTracker(
+            initialCid = 606,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        marathonTracker.onPageEntered(cid = 606, charStart = 0, charEnd = 500, nowElapsedMs = 0L)
+        marathonTracker.onTtsSpeakingChanged(isSpeaking = true, nowElapsedMs = 0L)
+        var elapsed = 0L
+        for (segment in 1..4) {
+            elapsed += 2L * 3_600_000L // 4 x 2h = 8h with page transitions refreshing the 2h TTS cap
+            marathonTracker.onPageEntered(
+                cid = 606,
+                charStart = segment * 500,
+                charEnd = (segment + 1) * 500,
+                nowElapsedMs = elapsed,
+            )
+        }
+        val marathonFlush = marathonTracker.consumeFlushable(
+            nowElapsedMs = elapsed + 3_600_000L,
+            clearCreditedRanges = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            FlushableReadingSession(
+                cid = 606,
+                durationSeconds = ReaderSessionDurationTracker.MAX_SINGLE_SESSION_DURATION_SECONDS,
+                charactersRead = 1_500, // 3 pages read within the 6h budget; post-cap page credited 0
+            ),
+            marathonFlush,
+        )
+    }
+
+    @Test
+    fun readerSessionDurationTracker_chapterRangeCache_evictsOldestBeyondLruLimitWithoutCrashing() {
+        val tracker = ReaderSessionDurationTracker(
+            initialCid = 1,
+            initiallyResumed = true,
+            initialElapsedMs = 0L,
+        )
+        var nowMs = 0L
+        for (cid in 1..40) {
+            if (cid > 1) {
+                tracker.onChapterChanged(nextCid = cid, nowElapsedMs = nowMs)
+            }
+            tracker.onPageEntered(cid = cid, charStart = 0, charEnd = 100, nowElapsedMs = nowMs)
+            nowMs += 5_000L
+        }
+        val finalFlush = tracker.consumeFlushable(
+            nowElapsedMs = nowMs,
+            clearCreditedRanges = true,
+            stopRunning = true,
+        )
+        assertEquals(
+            FlushableReadingSession(cid = 40, durationSeconds = 5, charactersRead = 100),
+            finalFlush,
+        )
+    }
+
+    @Test
+    fun unifiedReaderScreen_rapidFlippingAcrossPages_recordsZeroInflatedCharacters() {
+        runBlocking {
+            seedDualColumnChapter(aid = 2604, vid = 964, cid = 9641, novelTitle = "快翻过滤集成测试")
+        }
+        val lifecycleOwner = ControlledLifecycleOwner(Lifecycle.State.RESUMED)
+        var fakeElapsedMs = 1_000L
+        var showReader by mutableStateOf(true)
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    if (showReader) {
+                        UnifiedReaderScreen(
+                            launchRequest = ReaderLaunchRequest(
+                                aid = 2604,
+                                vid = 964,
+                                cid = 9641,
+                                novelTitle = "快翻过滤集成测试",
+                                volumeTitle = "第一卷",
+                                chapterTitle = "第一章 双栏序幕",
+                            ),
+                            database = database,
+                            catalogGateway = fakeGateway,
+                            novelTocSyncRepository = tocSyncRepository,
+                            preferences = Wenku8UserPreferences(
+                                readerPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
+                            ),
+                            onReaderTypographyChanged = { _, _, _, _ -> },
+                            onNavigateBack = {},
+                            lineBreaker = DeterministicCellLineBreaker,
+                            monotonicClockElapsedMs = { fakeElapsedMs },
+                            localEpochDayProvider = { 20_504L },
+                            ioDispatcher = Dispatchers.Main.immediate,
+                            computeDispatcher = Dispatchers.Main.immediate,
+                        )
+                    }
+                }
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule.onAllNodesWithTag(ReaderTestTags.VIEWPORT_CONTAINER).fetchSemanticsNodes().isNotEmpty() &&
+                runBlocking { database.readingProgressDao().getProgressForNovel(2604)?.cid == 9641 }
+        }
+
+        // Rapidly flip forward 8 pages at 500ms/page (4 seconds total) — simulating Issue #243 recap flip
+        repeat(8) {
+            fakeElapsedMs += 500L
+            composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput {
+                click(Offset(width * 0.9f, height * 0.5f))
+            }
+            composeTestRule.waitForIdle()
+        }
+        fakeElapsedMs += 400L
+        composeTestRule.runOnIdle { showReader = false }
+        composeTestRule.waitForIdle()
+
+        val sessions = runBlocking { database.readingSessionDao().getAllSessions() }
+        assertEquals(1, sessions.size)
+        assertEquals(4, sessions[0].durationSeconds)
+        assertEquals(
+            "Rapidly flipping pages (<1.5s/page) must credit 0 characters instead of inflating count",
+            0,
+            sessions[0].charactersRead,
         )
     }
 
@@ -3367,7 +3916,8 @@ class UnifiedReaderScreenTest {
         composeTestRule.waitForIdle()
         assertEquals(1, runBlocking { database.readingSessionDao().getAllSessions() }.size)
 
-        // 3. Return to foreground (ON_START -> ON_RESUME), read 20s, flip 1 page, read 15s, then exit
+        // 3. Return to foreground (ON_START -> ON_RESUME), stay 10s on page 0, flip to page 1 and
+        //    read 20s, then flip back to page 0 for 5s and exit
         composeTestRule.runOnIdle {
             lifecycleOwner.handleEvent(Lifecycle.Event.ON_START)
             fakeElapsedMs += 500L
@@ -3375,18 +3925,20 @@ class UnifiedReaderScreenTest {
         }
         composeTestRule.waitForIdle()
 
-        fakeElapsedMs += 20_000L
+        fakeElapsedMs += 10_000L
         composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput {
             click(Offset(width * 0.9f, height * 0.5f))
         }
         composeTestRule.waitForIdle()
+        // Actually dwell 20s reading page 1 before flipping back to page 0
+        fakeElapsedMs += 20_000L
         // Flip back to page 0 briefly to prove page 0 characters are NOT double-counted across ON_STOP
         composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput {
             click(Offset(width * 0.1f, height * 0.5f))
         }
         composeTestRule.waitForIdle()
 
-        fakeElapsedMs += 15_000L
+        fakeElapsedMs += 5_000L
         composeTestRule.runOnIdle { showReader = false }
         composeTestRule.waitForIdle()
 
@@ -3401,7 +3953,7 @@ class UnifiedReaderScreenTest {
             allSessions.sumOf { it.durationSeconds },
         )
         assertTrue(
-            "Second session should record newly visited page 2 chars without recounting page 0",
+            "Second session should record newly read page 1 chars without recounting page 0",
             allSessions[1].charactersRead in 1 until (firstPageChars * 2),
         )
     }
@@ -3775,6 +4327,805 @@ class UnifiedReaderScreenTest {
     }
 
     @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h915dp")
+    fun largeRoundedCorners_portraitSingleColumnAndContinuousScroll_indentCaptionsHorizontallyWithoutVerticalLoss() {
+        seedTwoChapterNovel()
+        var pageTurnMode by mutableStateOf(ReaderPageTurnMode.COVER_SLIDE)
+        composeTestRule.setContent {
+            val density = LocalDensity.current
+            val largeCornerPx = with(density) { 44.dp.toPx() }
+            CompositionLocalProvider(
+                LocalReaderDisplayCornerRadiiOverride provides ReaderDisplayCornerRadiiPx(
+                    topLeftPx = largeCornerPx,
+                    topRightPx = largeCornerPx,
+                    bottomLeftPx = largeCornerPx,
+                    bottomRightPx = largeCornerPx,
+                ),
+            ) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    UnifiedReaderScreen(
+                        launchRequest = ReaderLaunchRequest(
+                            aid = 1587,
+                            vid = 701,
+                            cid = 7011,
+                            novelTitle = "大R角竖屏避让测试",
+                            volumeTitle = "第一卷",
+                            chapterTitle = "第一章 序幕",
+                        ),
+                        database = database,
+                        catalogGateway = fakeGateway,
+                        novelTocSyncRepository = tocSyncRepository,
+                        preferences = Wenku8UserPreferences(
+                            readerPageTurnMode = pageTurnMode,
+                            readerColumnMode = ReaderColumnMode.SINGLE,
+                            readerPageEdgeDistanceDp = 0,
+                        ),
+                        onReaderTypographyChanged = { _, _, _, _ -> },
+                        onNavigateBack = {},
+                        lineBreaker = DeterministicCellLineBreaker,
+                        ioDispatcher = Dispatchers.Main.immediate,
+                        computeDispatcher = Dispatchers.Main.immediate,
+                    )
+                }
+            }
+        }
+
+        // 1. Single-column paged mode
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        val viewport = composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).getUnclippedBoundsInRoot()
+        val headerTitle = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL).getUnclippedBoundsInRoot()
+        val footerProgress = composeTestRule.onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL).getUnclippedBoundsInRoot()
+        val clock = composeTestRule.onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL).getUnclippedBoundsInRoot()
+
+        val progressStartInsetDp = (footerProgress.left - viewport.left).value
+        val clockEndInsetDp = (viewport.right - clock.right).value
+        val headerStartInsetDp = (headerTitle.left - viewport.left).value
+        val bottomGapBelowClockDp = (viewport.bottom - clock.bottom).value
+
+        assertTrue(
+            "Large-R portrait footer progress must indent past 44dp corner arc (> 30dp); got ${progressStartInsetDp}dp",
+            progressStartInsetDp > 30f,
+        )
+        assertTrue(
+            "Large-R portrait footer clock must indent past 44dp corner arc (> 30dp); got ${clockEndInsetDp}dp",
+            clockEndInsetDp > 30f,
+        )
+        assertTrue(
+            "Without a top cutout, header title must also clear the 44dp top-left corner (> 30dp); got ${headerStartInsetDp}dp",
+            headerStartInsetDp > 30f,
+        )
+        assertTrue(
+            "Option A must keep compact #233 bottom gap (<= 6.5dp) without vertical loss; got ${bottomGapBelowClockDp}dp",
+            bottomGapBelowClockDp <= 6.5f,
+        )
+
+        // 2. Continuous-scroll mode
+        composeTestRule.runOnIdle { pageTurnMode = ReaderPageTurnMode.CONTINUOUS_SCROLL }
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        val scrollHeaderTitle = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL).getUnclippedBoundsInRoot()
+        val scrollFooterProgress = composeTestRule.onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL).getUnclippedBoundsInRoot()
+        val scrollClock = composeTestRule.onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL).getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "Continuous-scroll header title must clear 44dp top-left corner (> 30dp); got ${(scrollHeaderTitle.left - viewport.left).value}dp",
+            (scrollHeaderTitle.left - viewport.left).value > 30f,
+        )
+        assertTrue(
+            "Continuous-scroll footer progress must clear 44dp bottom-left corner (> 30dp); got ${(scrollFooterProgress.left - viewport.left).value}dp",
+            (scrollFooterProgress.left - viewport.left).value > 30f,
+        )
+        assertTrue(
+            "Continuous-scroll clock must clear 44dp bottom-right corner (> 30dp); got ${(viewport.right - scrollClock.right).value}dp",
+            (viewport.right - scrollClock.right).value > 30f,
+        )
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w840dp-h390dp")
+    fun largeRoundedCorners_dualColumnWithLandscapeCutout_indentsUnprotectedEdgeWithoutDoublePaddingCutoutSide() {
+        val chapter = OrderedChapterWithVolume(
+            aid = 1587,
+            vid = 701,
+            cid = 7011,
+            volumeOrder = 0,
+            chapterOrder = 0,
+            volumeTitle = "第一卷",
+            chapterTitle = "第一章 横屏双栏避让",
+            isIllustrationChapter = false,
+        )
+        val rawBody = buildString {
+            appendLine("第一卷 第一章 横屏双栏避让")
+            repeat(30) { idx ->
+                appendLine("　　这是横屏双栏圆角避让测试的第${idx + 1}段正文内容，用来确保双栏两页都能完整排版。")
+            }
+        }
+        val ast = WenkuChapterParser.parse(
+            rawChapterText = rawBody,
+            aid = chapter.aid,
+            vid = chapter.vid,
+            cid = chapter.cid,
+            volumeTitle = chapter.volumeTitle,
+            chapterTitle = chapter.chapterTitle,
+        )
+        val config = ReaderLayoutConfig(
+            viewportWidthPx = 800,
+            viewportHeightPx = 390,
+            fontSizePx = 18f,
+            lineDistancePx = 8f,
+            paragraphDistancePx = 10f,
+            pageEdgeDistancePx = 12f,
+            headerReservePx = 26f,
+            footerReservePx = 26f,
+            columnCount = 2,
+            columnGapPx = 32f,
+        )
+        val layout = StaticLayoutPaginator(DeterministicCellLineBreaker).paginate(ast, config)
+        val snapshot = ReaderWindowSnapshot(
+            aid = chapter.aid,
+            orderedToc = listOf(chapter),
+            currentTocIndex = 0,
+            currentSlot = ChapterWindowSlot.Loaded(chapter = chapter, layout = layout),
+            layoutConfig = config,
+            activeVirtualPageIndex = 0,
+        )
+        val palette = resolveReaderVisualPalette(
+            paperPreset = ReaderPaperPreset.PARCHMENT,
+            isEinkMode = false,
+            customBackgroundPath = "",
+            customFontPath = "",
+        )
+        val leftLandscapeCutout = 40.dp
+
+        composeTestRule.setContent {
+            val density = LocalDensity.current
+            val cornerPx = with(density) { 44.dp.toPx() }
+            val leftCutoutPx = with(density) { leftLandscapeCutout.toPx() }
+            val captionGeometry = resolveReaderCaptionGeometry(
+                density = density,
+                cornerRadiiPx = ReaderDisplayCornerRadiiPx(
+                    topLeftPx = cornerPx,
+                    topRightPx = cornerPx,
+                    bottomLeftPx = cornerPx,
+                    bottomRightPx = cornerPx,
+                ),
+                outerSafeInsetsPx = ReaderOuterSafeInsetsPx(leftPx = leftCutoutPx),
+                viewportWidthPx = with(density) { (840.dp - leftLandscapeCutout).toPx().toInt() },
+                viewportHeightPx = with(density) { 390.dp.toPx().toInt() },
+            )
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                val pagerState = rememberPagerState(initialPage = 0) { snapshot.totalVirtualPages.coerceAtLeast(1) }
+                ReaderViewportHost(
+                    pageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
+                    snapshot = snapshot,
+                    pagerState = pagerState,
+                    palette = palette,
+                    fontSizeSp = 18,
+                    lineDistanceDp = 8,
+                    paragraphDistanceDp = 10,
+                    pageEdgeDistanceDp = 12,
+                    leftEdgeBrightnessDragEnabled = false,
+                    contentSafeInsets = WindowInsets(left = leftLandscapeCutout),
+                    captionGeometry = captionGeometry,
+                    isDualColumnSpread = true,
+                    novelTitle = "双栏大R角测试",
+                    onTapZoneAction = {},
+                    onBrightnessDragDelta = {},
+                    onIllustrationClicked = { _, _ -> },
+                    onContinuousScrollAnchorChanged = { _, _ -> },
+                    onRequestNextChapterInContinuousMode = {},
+                    onRequestPrevChapterInContinuousMode = {},
+                    onRetryFailedSlot = {},
+                    onOpenNetworkDiagnostics = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        val viewport = composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).getUnclippedBoundsInRoot()
+        val pageCanvas = composeTestRule.onNodeWithTag("${ReaderTestTags.PAGE_CANVAS_PREFIX}CURRENT_0").getUnclippedBoundsInRoot()
+        val leftHeader = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL).getUnclippedBoundsInRoot()
+        val rightHeader = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_END_LABEL).getUnclippedBoundsInRoot()
+        val leftFooter = composeTestRule.onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL).getUnclippedBoundsInRoot()
+        val rightClock = composeTestRule.onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL).getUnclippedBoundsInRoot()
+
+        // Left side is already shifted 40dp by landscape camera cutout -> inside the canvas, padding stays at base 16dp (no double padding!).
+        assertEquals(16f, (leftHeader.left - pageCanvas.left).value, 1.5f)
+        assertEquals(16f, (leftFooter.left - pageCanvas.left).value, 1.5f)
+
+        // Right side has 0 cutout -> BOTH top-right header AND bottom-right clock indent past the 44dp rounded corner (> 30dp)!
+        assertTrue(
+            "Dual-column top-right header must indent past 44dp corner (> 30dp); got ${(viewport.right - rightHeader.right).value}dp",
+            (viewport.right - rightHeader.right).value > 30f,
+        )
+        assertTrue(
+            "Dual-column bottom-right clock must indent past 44dp corner (> 30dp); got ${(viewport.right - rightClock.right).value}dp",
+            (viewport.right - rightClock.right).value > 30f,
+        )
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h915dp")
+    fun negativeHeaderVerticalInset_liftsHeaderIntoTopCutoutBandAndReEngagesCornerAvoidanceAcrossAllReaderModes() {
+        val chapter = OrderedChapterWithVolume(
+            aid = 1587,
+            vid = 701,
+            cid = 7012,
+            volumeOrder = 0,
+            chapterOrder = 0,
+            volumeTitle = "第一卷",
+            chapterTitle = "第一章 挖孔区页眉上移",
+            isIllustrationChapter = false,
+        )
+        val rawBody = buildString {
+            appendLine("第一卷 第一章 挖孔区页眉上移")
+            repeat(30) { idx ->
+                appendLine("　　这是顶部挖孔屏负值上移测试的第${idx + 1}段正文内容，正文必须严格留在挖孔之下。")
+            }
+        }
+        val ast = WenkuChapterParser.parse(
+            rawChapterText = rawBody,
+            aid = chapter.aid,
+            vid = chapter.vid,
+            cid = chapter.cid,
+            volumeTitle = chapter.volumeTitle,
+            chapterTitle = chapter.chapterTitle,
+        )
+        val singleConfig = ReaderLayoutConfig(
+            viewportWidthPx = 412,
+            viewportHeightPx = 875,
+            fontSizePx = 18f,
+            lineDistancePx = 8f,
+            paragraphDistancePx = 10f,
+            pageEdgeDistancePx = 12f,
+            headerReservePx = 26f,
+            footerReservePx = 26f,
+            columnCount = 1,
+        )
+        val dualConfig = singleConfig.copy(columnCount = 2, columnGapPx = 24f)
+        val singleSnapshot = ReaderWindowSnapshot(
+            aid = chapter.aid,
+            orderedToc = listOf(chapter),
+            currentTocIndex = 0,
+            currentSlot = ChapterWindowSlot.Loaded(
+                chapter = chapter,
+                layout = StaticLayoutPaginator(DeterministicCellLineBreaker).paginate(ast, singleConfig),
+            ),
+            layoutConfig = singleConfig,
+            activeVirtualPageIndex = 0,
+        )
+        val dualSnapshot = ReaderWindowSnapshot(
+            aid = chapter.aid,
+            orderedToc = listOf(chapter),
+            currentTocIndex = 0,
+            currentSlot = ChapterWindowSlot.Loaded(
+                chapter = chapter,
+                layout = StaticLayoutPaginator(DeterministicCellLineBreaker).paginate(ast, dualConfig),
+            ),
+            layoutConfig = dualConfig,
+            activeVirtualPageIndex = 0,
+        )
+        val palette = resolveReaderVisualPalette(
+            paperPreset = ReaderPaperPreset.PARCHMENT,
+            isEinkMode = false,
+            customBackgroundPath = "",
+            customFontPath = "",
+        )
+        val topPunchHoleCutout = 40.dp
+        var pageTurnMode by mutableStateOf(ReaderPageTurnMode.COVER_SLIDE)
+        var dualColumn by mutableStateOf(false)
+        var headerVerticalInsetDp by mutableStateOf(0)
+
+        composeTestRule.setContent {
+            val density = LocalDensity.current
+            val cornerPx = with(density) { 44.dp.toPx() }
+            val topCutoutPx = with(density) { topPunchHoleCutout.toPx() }
+            val captionGeometry = resolveReaderCaptionGeometry(
+                density = density,
+                cornerRadiiPx = ReaderDisplayCornerRadiiPx(
+                    topLeftPx = cornerPx,
+                    topRightPx = cornerPx,
+                    bottomLeftPx = cornerPx,
+                    bottomRightPx = cornerPx,
+                ),
+                outerSafeInsetsPx = ReaderOuterSafeInsetsPx(topPx = topCutoutPx),
+                maxHeaderTopCutoutLiftPx = topCutoutPx,
+                viewportWidthPx = with(density) { 412.dp.toPx().toInt() },
+                viewportHeightPx = with(density) { (915.dp - topPunchHoleCutout).toPx().toInt() },
+                captionLayout = ReaderCaptionLayoutConfig(
+                    autoAvoidCorners = true,
+                    headerVerticalInsetDp = headerVerticalInsetDp,
+                ),
+            )
+            val activeSnapshot = if (dualColumn) dualSnapshot else singleSnapshot
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                val pagerState = rememberPagerState(initialPage = 0) { activeSnapshot.totalVirtualPages.coerceAtLeast(1) }
+                ReaderViewportHost(
+                    pageTurnMode = pageTurnMode,
+                    snapshot = activeSnapshot,
+                    pagerState = pagerState,
+                    palette = palette,
+                    fontSizeSp = 18,
+                    lineDistanceDp = 8,
+                    paragraphDistanceDp = 10,
+                    pageEdgeDistanceDp = 12,
+                    leftEdgeBrightnessDragEnabled = false,
+                    contentSafeInsets = WindowInsets(top = topPunchHoleCutout),
+                    captionGeometry = captionGeometry,
+                    isDualColumnSpread = dualColumn,
+                    novelTitle = "挖孔上移验证",
+                    onTapZoneAction = {},
+                    onBrightnessDragDelta = {},
+                    onIllustrationClicked = { _, _ -> },
+                    onContinuousScrollAnchorChanged = { _, _ -> },
+                    onRequestNextChapterInContinuousMode = {},
+                    onRequestPrevChapterInContinuousMode = {},
+                    onRetryFailedSlot = {},
+                    onOpenNetworkDiagnostics = {},
+                )
+            }
+        }
+
+        // 0. Baseline (`0 dp`): header sits below the 40dp top cutout -> already below 44dp top corner arc (base 16dp)
+        composeTestRule.waitForIdle()
+        val viewport = composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).getUnclippedBoundsInRoot()
+        val baselineHeader = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION).getUnclippedBoundsInRoot()
+        val baselineTitle = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL).getUnclippedBoundsInRoot()
+        assertEquals(40f, (baselineHeader.top - viewport.top).value, 1.5f)
+        assertEquals(16f, (baselineTitle.left - viewport.left).value, 1.5f)
+
+        // 1. Single-column paged with `-36 dp`: header lifts UP into the 40dp cutout band (~4dp from top,
+        //    so text sits at y=8dp where 44dp circular chord + 6dp buffer = ~25dp > 16dp baseline), and at
+        //    full lift `-40 dp` (y=4dp) Option A auto-indents past 30dp!
+        composeTestRule.runOnIdle { headerVerticalInsetDp = -36 }
+        composeTestRule.waitForIdle()
+        val liftedSingleHeader = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION).getUnclippedBoundsInRoot()
+        val liftedSingleTitle = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL).getUnclippedBoundsInRoot()
+        val singleCanvas = composeTestRule.onNodeWithTag("${ReaderTestTags.PAGE_CANVAS_PREFIX}CURRENT_0").getUnclippedBoundsInRoot()
+        assertEquals(4f, (liftedSingleHeader.top - viewport.top).value, 1.5f)
+        assertEquals(40f, (singleCanvas.top - viewport.top).value, 1.5f)
+        assertTrue(
+            "Single-column -36dp lifted header must re-engage 44dp top-left corner avoidance (> 23dp vs 16dp baseline); got ${(liftedSingleTitle.left - viewport.left).value}dp",
+            (liftedSingleTitle.left - viewport.left).value > 23f,
+        )
+
+        // Full lift (`-40 dp` -> header top at 0dp, text at y=4dp -> indent > 30dp across all 3 reader modes!)
+        composeTestRule.runOnIdle { headerVerticalInsetDp = -40 }
+        composeTestRule.waitForIdle()
+        val fullLiftSingleHeader = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION).getUnclippedBoundsInRoot()
+        val fullLiftSingleTitle = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL).getUnclippedBoundsInRoot()
+        assertEquals(0f, (fullLiftSingleHeader.top - viewport.top).value, 1.5f)
+        assertTrue(
+            "Single-column full-lift header must indent past 44dp top-left corner (> 30dp); got ${(fullLiftSingleTitle.left - viewport.left).value}dp",
+            (fullLiftSingleTitle.left - viewport.left).value > 30f,
+        )
+
+        // 2. Dual-column paged with `-40 dp`: lifted header sits at top of cutout band and BOTH top corners auto-indent (> 30dp)!
+        composeTestRule.runOnIdle { dualColumn = true }
+        composeTestRule.waitForIdle()
+        val liftedDualHeader = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION).getUnclippedBoundsInRoot()
+        val liftedDualLeft = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL).getUnclippedBoundsInRoot()
+        val liftedDualRight = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_END_LABEL).getUnclippedBoundsInRoot()
+        assertEquals(0f, (liftedDualHeader.top - viewport.top).value, 1.5f)
+        assertTrue(
+            "Dual-column lifted left header must clear 44dp top-left corner (> 30dp); got ${(liftedDualLeft.left - viewport.left).value}dp",
+            (liftedDualLeft.left - viewport.left).value > 30f,
+        )
+        assertTrue(
+            "Dual-column lifted right header must clear 44dp top-right corner (> 30dp); got ${(viewport.right - liftedDualRight.right).value}dp",
+            (viewport.right - liftedDualRight.right).value > 30f,
+        )
+
+        // 3. Continuous-scroll with `-40 dp`: header lifts into cutout band & clears corners while LazyColumn stays at 40dp!
+        composeTestRule.runOnIdle {
+            dualColumn = false
+            pageTurnMode = ReaderPageTurnMode.CONTINUOUS_SCROLL
+        }
+        composeTestRule.waitForIdle()
+        val liftedScrollHeader = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION).getUnclippedBoundsInRoot()
+        val liftedScrollTitle = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL).getUnclippedBoundsInRoot()
+        val scrollListBounds = composeTestRule.onNodeWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST).getUnclippedBoundsInRoot()
+        assertEquals(0f, (liftedScrollHeader.top - viewport.top).value, 1.5f)
+        assertEquals(
+            "Continuous-scroll prose list must remain strictly below the 40dp top cutout",
+            40f,
+            (scrollListBounds.top - viewport.top).value,
+            1.5f,
+        )
+        assertTrue(
+            "Continuous-scroll lifted header must clear 44dp top-left corner (> 30dp); got ${(liftedScrollTitle.left - viewport.left).value}dp",
+            (liftedScrollTitle.left - viewport.left).value > 30f,
+        )
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h915dp")
+    fun captionCalibrationCard_withActiveTopCutout_capsSliderMinToCutoutHeightAndShowsNegativeRangeCues() {
+        var config by mutableStateOf(ReaderCaptionLayoutConfig.Default)
+        var target by mutableStateOf(ReaderCaptionCalibrationTarget.FOOTER)
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                ReaderCaptionCalibrationCard(
+                    config = config,
+                    activeTarget = target,
+                    onSelectTarget = { target = it },
+                    hasDetectedRoundedCorners = true,
+                    isCornerApiSupported = true,
+                    maxHeaderCutoutLiftDp = 36,
+                    maxHeightDp = 560.dp,
+                    onConfigChanged = { config = it },
+                    onCommitChanges = {},
+                    onResetDefaults = { config = ReaderCaptionLayoutConfig.Default },
+                    onDone = {},
+                )
+            }
+        }
+
+        // Footer tab: SecondaryTabRow is displayed, vertical slider stays 0..24dp, '-' disabled at 0, no modified dots yet.
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_TAB_ROW).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_FOOTER_CHIP).assertIsSelected()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_TARGET_FOOTER_MODIFIED_DOT, useUnmergedTree = true).assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_TARGET_HEADER_MODIFIED_DOT, useUnmergedTree = true).assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_HEADER_NEGATIVE_HINT).assertCountEquals(0)
+        composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_dec").assertIsNotEnabled()
+        val footerVerticalRange = composeTestRule
+            .onNodeWithTag(ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET)
+            .fetchSemanticsNode()
+            .config[SemanticsProperties.ProgressBarRangeInfo]
+            .range
+        assertEquals(0f..24f, footerVerticalRange)
+
+        // Header tab: dynamic negative floor matches active 36dp top cutout, explicit range cues appear, '-' enabled at 0!
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_HEADER_CHIP).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_HEADER_NEGATIVE_HINT).assertIsDisplayed()
+        composeTestRule.onNodeWithText("-36 dp（进挖孔）").assertIsDisplayed()
+        composeTestRule.onNodeWithText("支持负值：可上移至顶部挖孔区（最多 -36 dp），正文仍避让摄像头").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_dec").assertIsEnabled()
+
+        val headerVerticalRange = composeTestRule
+            .onNodeWithTag(ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET)
+            .fetchSemanticsNode()
+            .config[SemanticsProperties.ProgressBarRangeInfo]
+            .range
+        assertEquals(-36f..24f, headerVerticalRange)
+
+        // Stepping '-' from 0 dp enters negative range cleanly with signed label (never '+-'), shows header dot, and enables Reset!
+        repeat(12) {
+            composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_dec").performClick()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(-12, config.headerVerticalInsetDp)
+        composeTestRule.onNodeWithText("距顶边留白 (-12 dp)").assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_HEADER_MODIFIED_DOT, useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_TARGET_FOOTER_MODIFIED_DOT, useUnmergedTree = true).assertCountEquals(0)
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_RESET_BUTTON).assertIsEnabled()
+
+        // Switching back to Footer tab preserves the Header modified-dot badge so users remember the other edge was customized.
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_FOOTER_CHIP).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_HEADER_MODIFIED_DOT, useUnmergedTree = true).assertIsDisplayed()
+
+        // Reset returns cleanly to defaults and clears the modified-dot badge.
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_RESET_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(ReaderCaptionLayoutConfig.Default, config)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_TARGET_HEADER_MODIFIED_DOT, useUnmergedTree = true).assertCountEquals(0)
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_HEADER_CHIP).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("距顶边留白 (0 dp)").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h915dp")
+    fun captionCalibrationCard_opensCenteredWithoutCoveringHeaderOrFooter_updatesLiveBoundsAndResets() {
+        seedTwoChapterNovel()
+        var prefs by mutableStateOf(
+            Wenku8UserPreferences(
+                readerPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
+                readerColumnMode = ReaderColumnMode.SINGLE,
+                readerPageEdgeDistanceDp = 0,
+            ),
+        )
+        val emittedCaptionLayouts = mutableListOf<ReaderCaptionLayoutConfig>()
+
+        composeTestRule.setContent {
+            val density = LocalDensity.current
+            val largeCornerPx = with(density) { 44.dp.toPx() }
+            CompositionLocalProvider(
+                LocalReaderDisplayCornerRadiiOverride provides ReaderDisplayCornerRadiiPx(
+                    topLeftPx = largeCornerPx,
+                    topRightPx = largeCornerPx,
+                    bottomLeftPx = largeCornerPx,
+                    bottomRightPx = largeCornerPx,
+                ),
+            ) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    UnifiedReaderScreen(
+                        launchRequest = ReaderLaunchRequest(
+                            aid = 1587,
+                            vid = 701,
+                            cid = 7011,
+                            novelTitle = "信息栏实时校准测试",
+                            volumeTitle = "第一卷",
+                            chapterTitle = "第一章 序幕",
+                        ),
+                        database = database,
+                        catalogGateway = fakeGateway,
+                        novelTocSyncRepository = tocSyncRepository,
+                        preferences = prefs,
+                        onReaderTypographyChanged = { _, _, _, _ -> },
+                        onReaderCaptionLayoutChanged = { updated ->
+                            emittedCaptionLayouts += updated
+                            prefs = prefs.copy(
+                                readerCaptionAutoAvoidCorners = updated.autoAvoidCorners,
+                                readerCaptionHeaderHorizontalInsetDp = updated.headerHorizontalInsetDp,
+                                readerCaptionHeaderVerticalInsetDp = updated.headerVerticalInsetDp,
+                                readerCaptionFooterHorizontalInsetDp = updated.footerHorizontalInsetDp,
+                                readerCaptionFooterVerticalInsetDp = updated.footerVerticalInsetDp,
+                            )
+                        },
+                        onNavigateBack = {},
+                        lineBreaker = DeterministicCellLineBreaker,
+                        ioDispatcher = Dispatchers.Main.immediate,
+                        computeDispatcher = Dispatchers.Main.immediate,
+                    )
+                }
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+
+        // Open HUD -> Typography Studio -> tap quiet "调整" entry to launch Centered Calibration Card
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput {
+            click(Offset(width * 0.5f, height * 0.5f))
+        }
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).performClick()
+        composeTestRule.onNodeWithTag(ReaderTestTags.OPEN_CAPTION_CALIBRATION_BUTTON).performScrollTo().performClick()
+
+        // HUD & bottom typography panel must close; centered calibration card must NOT overlap header or footer!
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.TYPOGRAPHY_PANEL).assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.HUD_TOP_BAR).assertCountEquals(0)
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_CARD).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_FOOTER_CHIP).assertIsSelected()
+
+        val viewport = composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).getUnclippedBoundsInRoot()
+        val headerBounds = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION).getUnclippedBoundsInRoot()
+        val footerBounds = composeTestRule.onNodeWithTag(ReaderTestTags.READER_FOOTER_CAPTION).getUnclippedBoundsInRoot()
+        val cardBounds = composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_CARD).getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "Centered calibration card top (${cardBounds.top}) must stay strictly below header bottom (${headerBounds.bottom})",
+            cardBounds.top > headerBounds.bottom,
+        )
+        assertTrue(
+            "Centered calibration card bottom (${cardBounds.bottom}) must stay strictly above footer top (${footerBounds.top})",
+            cardBounds.bottom < footerBounds.top,
+        )
+
+        // Baseline auto-avoidance keeps footer indented > 30dp on 44dp corners
+        val initialProgressLeft = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
+            .getUnclippedBoundsInRoot()
+            .left.value
+        assertTrue("Initial auto corner indent must exceed 30dp; got $initialProgressLeft", initialProgressLeft > 30f)
+
+        // Toggle auto-avoid OFF -> both header and footer snap back to base 16dp
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_AUTO_AVOID_CORNERS_SWITCH).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(ReaderCaptionLayoutConfig(autoAvoidCorners = false), emittedCaptionLayouts.last())
+        val manualZeroFooterLeft = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
+            .getUnclippedBoundsInRoot()
+            .left.value
+        val manualZeroHeaderTitle = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL)
+            .getUnclippedBoundsInRoot()
+        assertEquals(16f, manualZeroFooterLeft - viewport.left.value, 1.5f)
+        assertEquals(16f, manualZeroHeaderTitle.left.value - viewport.left.value, 1.5f)
+
+        // Step FOOTER horizontal +5dp and vertical +6dp -> ONLY footer moves; top header stays pinned at 16dp!
+        repeat(5) {
+            composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_HORIZONTAL_INSET}_inc").performClick()
+        }
+        repeat(6) {
+            composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_inc").performClick()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(
+            ReaderCaptionLayoutConfig(
+                autoAvoidCorners = false,
+                headerHorizontalInsetDp = 0,
+                headerVerticalInsetDp = 0,
+                footerHorizontalInsetDp = 5,
+                footerVerticalInsetDp = 6,
+            ),
+            emittedCaptionLayouts.last(),
+        )
+
+        val footerSteppedProgress = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
+            .getUnclippedBoundsInRoot()
+        val footerSteppedClock = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL)
+            .getUnclippedBoundsInRoot()
+        val headerAfterFooterStep = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL)
+            .getUnclippedBoundsInRoot()
+        assertEquals(21f, footerSteppedProgress.left.value - viewport.left.value, 1.5f)
+        assertTrue(
+            "Footer vertical +6dp lift must raise clock bottom >= 9.5dp; got ${(viewport.bottom - footerSteppedClock.bottom).value}dp",
+            (viewport.bottom - footerSteppedClock.bottom).value >= 9.5f,
+        )
+        assertEquals(
+            "Adjusting footer must NOT indent the top header",
+            16f,
+            headerAfterFooterStep.left.value - viewport.left.value,
+            1.5f,
+        )
+        assertEquals(
+            "Adjusting footer must NOT push down the top header",
+            manualZeroHeaderTitle.top.value,
+            headerAfterFooterStep.top.value,
+            1f,
+        )
+
+        // Switch to HEADER tab -> negative-range cues appear, '-' is enabled at 0dp, step into negative then back to +4dp!
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_HEADER_NEGATIVE_HINT).assertCountEquals(0)
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_HEADER_CHIP).performClick()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_HEADER_CHIP).assertIsSelected()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_HEADER_NEGATIVE_HINT).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_dec").assertIsEnabled()
+        repeat(6) {
+            composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_dec").performClick()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(-6, emittedCaptionLayouts.last().headerVerticalInsetDp)
+        repeat(7) {
+            composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_HORIZONTAL_INSET}_inc").performClick()
+        }
+        repeat(10) {
+            composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_inc").performClick()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(
+            ReaderCaptionLayoutConfig(
+                autoAvoidCorners = false,
+                headerHorizontalInsetDp = 7,
+                headerVerticalInsetDp = 4,
+                footerHorizontalInsetDp = 5,
+                footerVerticalInsetDp = 6,
+            ),
+            emittedCaptionLayouts.last(),
+        )
+
+        val headerSteppedTitle = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL)
+            .getUnclippedBoundsInRoot()
+        val footerAfterHeaderStep = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
+            .getUnclippedBoundsInRoot()
+        assertEquals(23f, headerSteppedTitle.left.value - viewport.left.value, 1.5f)
+        assertTrue(
+            "Header vertical +4dp must move header title down by ~4dp",
+            headerSteppedTitle.top.value - manualZeroHeaderTitle.top.value >= 3f,
+        )
+        assertEquals(
+            "Adjusting header must NOT disturb footer horizontal position",
+            21f,
+            footerAfterHeaderStep.left.value - viewport.left.value,
+            1.5f,
+        )
+
+        // Reset restores ReaderCaptionLayoutConfig.Default and auto corner indent resumes
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_RESET_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(ReaderCaptionLayoutConfig.Default, emittedCaptionLayouts.last())
+        val resetProgressLeft = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
+            .getUnclippedBoundsInRoot()
+            .left.value
+        assertTrue("After reset, auto corner indent must resume (> 30dp); got $resetProgressLeft", resetProgressLeft > 30f)
+
+        // Done closes the centered card cleanly
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_DONE_BUTTON).performClick()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_CALIBRATION_CARD).assertCountEquals(0)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w840dp-h390dp")
+    fun captionCalibrationCard_onShortLandscapePhone_neverCoversHeaderOrFooter_andDismissesOnOutsideTap() {
+        seedTwoChapterNovel()
+        composeTestRule.setContent {
+            val density = LocalDensity.current
+            val largeCornerPx = with(density) { 44.dp.toPx() }
+            CompositionLocalProvider(
+                LocalReaderDisplayCornerRadiiOverride provides ReaderDisplayCornerRadiiPx(
+                    topLeftPx = largeCornerPx,
+                    topRightPx = largeCornerPx,
+                    bottomLeftPx = largeCornerPx,
+                    bottomRightPx = largeCornerPx,
+                ),
+            ) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    UnifiedReaderScreen(
+                        launchRequest = ReaderLaunchRequest(
+                            aid = 1587,
+                            vid = 701,
+                            cid = 7011,
+                            novelTitle = "横屏校准防遮挡测试",
+                            volumeTitle = "第一卷",
+                            chapterTitle = "第一章 序幕",
+                        ),
+                        database = database,
+                        catalogGateway = fakeGateway,
+                        novelTocSyncRepository = tocSyncRepository,
+                        preferences = Wenku8UserPreferences(
+                            readerPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
+                            readerColumnMode = ReaderColumnMode.SINGLE,
+                            readerPageEdgeDistanceDp = 0,
+                        ),
+                        onReaderTypographyChanged = { _, _, _, _ -> },
+                        onNavigateBack = {},
+                        lineBreaker = DeterministicCellLineBreaker,
+                        ioDispatcher = Dispatchers.Main.immediate,
+                        computeDispatcher = Dispatchers.Main.immediate,
+                    )
+                }
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.READER_FOOTER_CAPTION)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+
+        // Open HUD -> Typography Studio -> Calibration Card on a short 390dp landscape phone
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput {
+            click(Offset(width * 0.5f, height * 0.5f))
+        }
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).performClick()
+        composeTestRule.onNodeWithTag(ReaderTestTags.OPEN_CAPTION_CALIBRATION_BUTTON).performScrollTo().performClick()
+
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_CARD).assertIsDisplayed()
+        val headerBounds = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION).getUnclippedBoundsInRoot()
+        val footerBounds = composeTestRule.onNodeWithTag(ReaderTestTags.READER_FOOTER_CAPTION).getUnclippedBoundsInRoot()
+        val cardBounds = composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_CARD).getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "Landscape calibration card top (${cardBounds.top}) must remain below header bottom (${headerBounds.bottom})",
+            cardBounds.top >= headerBounds.bottom,
+        )
+        assertTrue(
+            "Landscape calibration card bottom (${cardBounds.bottom}) must remain above footer top (${footerBounds.top})",
+            cardBounds.bottom <= footerBounds.top,
+        )
+
+        // Tapping outside the centered card dismisses calibration without triggering a page turn
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput {
+            click(Offset(width * 0.05f, height * 0.5f))
+        }
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_CALIBRATION_CARD).assertCountEquals(0)
+    }
+
+    @Test
     fun readerFlowBodyStyleAndContinuousScrollPadding_matchPagedSemanticsDownToZero() {
         val density1x = Density(density = 3f, fontScale = 1.0f)
         val zeroLineHeight = resolveReaderFlowLineHeightSp(
@@ -3858,6 +5209,43 @@ class UnifiedReaderScreenTest {
         assertEquals(8.dp, eightDpEdgePadding.calculateEndPadding(LayoutDirection.Ltr))
         assertEquals(33.dp, eightDpEdgePadding.calculateTopPadding())
         assertEquals(33.dp, eightDpEdgePadding.calculateBottomPadding())
+
+        // Tablet wide margin is honored on a wide container, and defensively clamped on a narrow pane
+        val wideTabletPadding = resolveContinuousScrollContentPadding(
+            pageEdgeDistanceDp = 96,
+            captionEdgeReserveDp = 25.dp,
+            fontSizeSp = 72,
+            maxContainerWidthDp = 1080.dp,
+        )
+        assertEquals(96.dp, wideTabletPadding.calculateStartPadding(LayoutDirection.Ltr))
+        assertEquals(96.dp, wideTabletPadding.calculateEndPadding(LayoutDirection.Ltr))
+
+        val narrowPanePadding = resolveContinuousScrollContentPadding(
+            pageEdgeDistanceDp = 96,
+            captionEdgeReserveDp = 25.dp,
+            fontSizeSp = 72,
+            maxContainerWidthDp = 320.dp,
+        )
+        assertEquals(52.dp, narrowPanePadding.calculateStartPadding(LayoutDirection.Ltr))
+        assertEquals(52.dp, narrowPanePadding.calculateEndPadding(LayoutDirection.Ltr))
+
+        // Continuous-scroll readable width stays 680dp for normal sizes and expands up to 1080dp for large tablet fonts
+        assertEquals(
+            CONTINUOUS_SCROLL_MAX_READABLE_WIDTH_DP,
+            resolveContinuousScrollMaxReadableWidthDp(fontSizeSp = 18, pageEdgeDistanceDp = 8),
+        )
+        assertEquals(
+            CONTINUOUS_SCROLL_MAX_READABLE_WIDTH_DP,
+            resolveContinuousScrollMaxReadableWidthDp(fontSizeSp = 28, pageEdgeDistanceDp = 16),
+        )
+        assertEquals(
+            824.dp,
+            resolveContinuousScrollMaxReadableWidthDp(fontSizeSp = 36, pageEdgeDistanceDp = 16),
+        )
+        assertEquals(
+            CONTINUOUS_SCROLL_LARGE_FONT_MAX_READABLE_WIDTH_DP,
+            resolveContinuousScrollMaxReadableWidthDp(fontSizeSp = 64, pageEdgeDistanceDp = 64),
+        )
     }
 
     @Test
@@ -4133,6 +5521,1309 @@ class UnifiedReaderScreenTest {
     class ReaderMultiWindowTestActivity : androidx.activity.ComponentActivity() {
         var inMultiWindow: Boolean = false
         override fun isInMultiWindowMode(): Boolean = inMultiWindow
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Split-screen / multi-window regression tests (#37)
+    // ---------------------------------------------------------------------------------------------
+
+    /** Host activity of the current composition; captured for Robolectric multi-window control. */
+    private var paneHostActivity: Activity? = null
+
+    /** Compose view of the current composition; captured to deliver window insets in tests. */
+    private var paneComposeView: View? = null
+
+    @Composable
+    private fun CapturePaneHost() {
+        val ctx = LocalContext.current
+        if (paneHostActivity == null) {
+            paneHostActivity = generateSequence(ctx) { (it as? ContextWrapper)?.baseContext }
+                .filterIsInstance<Activity>()
+                .firstOrNull()
+            paneComposeView = LocalView.current
+        }
+    }
+
+    private fun twoChapterLaunchRequest() = ReaderLaunchRequest(
+        aid = 1587,
+        vid = 501,
+        cid = 6001,
+        novelTitle = "无职转生",
+        volumeTitle = "第一卷",
+        chapterTitle = "第一章 序章",
+    )
+
+    /** A novel whose only chapter must come from the gateway, so every open of it is a counted request. */
+    private fun seedRemoteChapterNovel(aid: Int, vid: Int, cid: Int, title: String) = runBlocking {
+        database.novelDao().upsertNovel(
+            NovelEntity(
+                aid = aid,
+                title = title,
+                author = "测试作者",
+                inBookshelf = true,
+                metaSyncedAtMs = 1_000L,
+            ),
+        )
+        tocSyncRepository.syncNovelIndexAtomically(
+            aid = aid,
+            language = Wenku8API.AppLanguage.SC,
+            requestStartedAtMs = 2_000L,
+            parsedVolumes = listOf(
+                ParsedVolumeToc(
+                    vid = vid,
+                    volumeTitle = "第一卷",
+                    chapters = listOf(ParsedChapterToc(cid = cid, chapterTitle = "第一章 远端加载")),
+                ),
+            ),
+        )
+        fakeGateway.gatedChapterResponses[cid] = CompletableDeferred()
+    }
+
+    /** Lets the chapter gated by [seedRemoteChapterNovel] finish loading. */
+    private fun releaseGatedChapter(cid: Int, paragraphCount: Int = 20) = composeTestRule.runOnIdle {
+        fakeGateway.gatedChapterResponses.getValue(cid).complete(
+            buildString {
+                appendLine("第一卷 第一章 远端加载")
+                repeat(paragraphCount) { idx ->
+                    appendLine("　　第${idx + 1}段远端正文，用于验证分屏与多窗口下阅读器的状态保持和排版正确。")
+                }
+            },
+        )
+    }
+
+    /** A cached novel with [chapterCount] chapters, so its table-of-contents sheet is taller than half a pane. */
+    private fun seedManyChapterNovel(aid: Int, vid: Int, chapterCount: Int, firstCid: Int) = runBlocking {
+        database.novelDao().upsertNovel(
+            NovelEntity(
+                aid = aid,
+                title = "多章节目录测试",
+                author = "测试作者",
+                inBookshelf = true,
+                metaSyncedAtMs = 1_000L,
+            ),
+        )
+        tocSyncRepository.syncNovelIndexAtomically(
+            aid = aid,
+            language = Wenku8API.AppLanguage.SC,
+            requestStartedAtMs = 2_000L,
+            parsedVolumes = listOf(
+                ParsedVolumeToc(
+                    vid = vid,
+                    volumeTitle = "第一卷",
+                    chapters = (1..chapterCount).map { index ->
+                        ParsedChapterToc(cid = firstCid + index - 1, chapterTitle = "第${index}章 测试章节")
+                    },
+                ),
+            ),
+        )
+        val body = buildString {
+            appendLine("第一卷 第一章 测试章节")
+            repeat(20) { idx -> appendLine("　　这是第${idx + 1}段测试正文，用于让目录测试的首章可以直接从本地缓存打开。") }
+        }
+        database.chapterContentDao().upsertChapterContent(
+            ChapterContentEntity(
+                cid = firstCid,
+                aid = aid,
+                contentLang = Wenku8API.AppLanguage.SC.name,
+                contentText = body,
+                byteLength = body.toByteArray().size,
+                sha256Checksum = "sha_toc_${firstCid}",
+                downloadedAtMs = 1_700_000_000_000L,
+            ),
+        )
+    }
+
+    @Composable
+    private fun ReaderScreenHost(launchRequest: ReaderLaunchRequest) {
+        Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+            UnifiedReaderScreen(
+                launchRequest = launchRequest,
+                database = database,
+                catalogGateway = fakeGateway,
+                novelTocSyncRepository = tocSyncRepository,
+                preferences = Wenku8UserPreferences(
+                    readerPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
+                ),
+                onReaderTypographyChanged = { _, _, _, _ -> },
+                onNavigateBack = {},
+                lineBreaker = DeterministicCellLineBreaker,
+                ioDispatcher = Dispatchers.Main.immediate,
+                computeDispatcher = Dispatchers.Main.immediate,
+            )
+        }
+    }
+
+    /**
+     * Hosts the reader inside a [Box] of the given (state-readable) size so a test can emulate an app
+     * pane of any shape: a short split-screen half, a not-yet-measured `0 x 0` frame, a live resize.
+     */
+    private fun setReaderInSizedPane(
+        width: () -> Dp,
+        height: () -> Dp,
+        launchRequest: ReaderLaunchRequest = twoChapterLaunchRequest(),
+        show: () -> Boolean = { true },
+    ) {
+        composeTestRule.setContent {
+            CapturePaneHost()
+            Box(modifier = Modifier.size(width = width(), height = height())) {
+                if (show()) {
+                    ReaderScreenHost(launchRequest)
+                }
+            }
+        }
+    }
+
+    /** Hosts the reader so that it fills the whole activity window (whose size comes from `@Config`). */
+    private fun setReaderFillingWindow(launchRequest: ReaderLaunchRequest = twoChapterLaunchRequest()) {
+        composeTestRule.setContent {
+            CapturePaneHost()
+            ReaderScreenHost(launchRequest)
+        }
+    }
+
+    /** Moves the host activity in or out of multi-window mode the way the framework does, in place. */
+    private fun switchMultiWindowMode(isInMultiWindowMode: Boolean) {
+        val activity = requireNotNull(paneHostActivity)
+        composeTestRule.runOnUiThread {
+            Shadows.shadowOf(activity).setInMultiWindowMode(isInMultiWindowMode)
+            activity.onMultiWindowModeChanged(isInMultiWindowMode)
+        }
+        composeTestRule.waitForIdle()
+    }
+
+    private fun isSystemBarVisible(@WindowInsetsCompat.Type.InsetsType type: Int): Boolean {
+        val rootInsets = ViewCompat.getRootWindowInsets(requireNotNull(paneHostActivity).window.decorView)
+        assertNotNull("Robolectric must expose root window insets for this assertion to be meaningful", rootInsets)
+        return rootInsets!!.isVisible(type)
+    }
+
+    /** Delivers window insets to the composition, as the framework does when the real window's insets change. */
+    private fun dispatchWindowInsets(insets: WindowInsetsCompat) = composeTestRule.runOnUiThread {
+        requireNotNull(paneComposeView).dispatchApplyWindowInsets(requireNotNull(insets.toWindowInsets()))
+    }
+
+    private fun waitForFirstPage() {
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag("${ReaderTestTags.PAGE_CANVAS_PREFIX}CURRENT_0")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+    }
+
+    /** From the page canvas summary `"<chapter> 第 <index> / <total> 页 …"`: the chapter's page count. */
+    private fun currentChapterPageCount(): Int {
+        val summary = composeTestRule
+            .onNodeWithTag("${ReaderTestTags.PAGE_CANVAS_PREFIX}CURRENT_0")
+            .fetchSemanticsNode()
+            .config[SemanticsProperties.ContentDescription]
+            .first()
+        return requireNotNull(Regex("第 \\d+ / (\\d+) 页").find(summary)) {
+            "Unexpected page canvas summary: $summary"
+        }.groupValues[1].toInt()
+    }
+
+    /** The persisted reading position as a comparable text anchor (paragraph, character). */
+    private fun readingProgressOf(aid: Int): ReadingAnchor = runBlocking {
+        val progress = requireNotNull(database.readingProgressDao().getProgressForNovel(aid))
+        ReadingAnchor(paragraphIndex = progress.paragraphIndex, charOffset = progress.charOffset)
+    }
+
+    /** Opens the HUD and then the typography studio from its floating toolbar. */
+    private fun openTypographyStudio() {
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput { click(center) }
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).performClick()
+        composeTestRule.waitForIdle()
+    }
+
+    @Test
+    fun multiWindowModeHotSwitch_releasesAndRetakesSystemBars_withoutReopeningTheChapter() {
+        val aid = 2602
+        val cid = 9621
+        seedRemoteChapterNovel(aid = aid, vid = 962, cid = cid, title = "分屏热切换测试")
+        setReaderInSizedPane(
+            width = { 412.dp },
+            height = { 620.dp },
+            launchRequest = ReaderLaunchRequest(
+                aid = aid,
+                vid = 962,
+                cid = cid,
+                novelTitle = "分屏热切换测试",
+                volumeTitle = "第一卷",
+                chapterTitle = "第一章 远端加载",
+            ),
+        )
+        releaseGatedChapter(cid)
+        waitForFirstPage()
+        assertFalse(
+            "Fullscreen reader owns the bars and hides the navigation bar",
+            isSystemBarVisible(WindowInsetsCompat.Type.navigationBars()),
+        )
+
+        // Entering split-screen / freeform mode does not recreate the Activity (`configChanges`), so
+        // the reader stays mounted and is only told about the new mode.
+        switchMultiWindowMode(isInMultiWindowMode = true)
+        assertTrue(
+            "Entering multi-window must hand the navigation bar back to the system",
+            isSystemBarVisible(WindowInsetsCompat.Type.navigationBars()),
+        )
+        assertTrue(
+            "Entering multi-window must hand the status bar back to the system",
+            isSystemBarVisible(WindowInsetsCompat.Type.statusBars()),
+        )
+
+        // Leaving multi-window without an orientation change (e.g. a Fold side-by-side split closed
+        // back to fullscreen): immersive reading has to take the bars over again.
+        switchMultiWindowMode(isInMultiWindowMode = false)
+        assertFalse(
+            "Leaving multi-window must hide the navigation bar again",
+            isSystemBarVisible(WindowInsetsCompat.Type.navigationBars()),
+        )
+
+        // One reader instance survived the whole round trip: the chapter was never opened twice.
+        assertEquals(1, fakeGateway.fetchCountByCid[cid])
+        composeTestRule.onNodeWithTag("${ReaderTestTags.PAGE_CANVAS_PREFIX}CURRENT_0").assertIsDisplayed()
+    }
+
+    @Test
+    fun multiWindowModeAtOpen_neverTakesOverTheSystemBars() {
+        seedTwoChapterNovel()
+        var showReader by mutableStateOf(false)
+        setReaderInSizedPane(width = { 412.dp }, height = { 620.dp }, show = { showReader })
+        composeTestRule.waitForIdle()
+
+        // The activity is already in split-screen / freeform mode before the reader is composed.
+        switchMultiWindowMode(isInMultiWindowMode = true)
+        composeTestRule.runOnIdle { showReader = true }
+        waitForFirstPage()
+        assertTrue(
+            "A reader opened in multi-window must leave the navigation bar to the system",
+            isSystemBarVisible(WindowInsetsCompat.Type.navigationBars()),
+        )
+        assertTrue(
+            "A reader opened in multi-window must leave the status bar to the system",
+            isSystemBarVisible(WindowInsetsCompat.Type.statusBars()),
+        )
+
+        // Nothing was ever taken over, so leaving must not touch the bars either.
+        composeTestRule.runOnIdle { showReader = false }
+        composeTestRule.waitForIdle()
+        assertTrue(isSystemBarVisible(WindowInsetsCompat.Type.navigationBars()))
+        assertTrue(isSystemBarVisible(WindowInsetsCompat.Type.statusBars()))
+    }
+
+    @Test
+    fun zeroSizeUnmeasuredFrame_doesNotOpenChapterAgainstAFabricatedViewport() {
+        val aid = 2601
+        val cid = 9611
+        seedRemoteChapterNovel(aid = aid, vid = 961, cid = cid, title = "未测量首帧测试")
+
+        var boxWidth by mutableStateOf(0.dp)
+        var boxHeight by mutableStateOf(0.dp)
+        setReaderInSizedPane(
+            width = { boxWidth },
+            height = { boxHeight },
+            launchRequest = ReaderLaunchRequest(
+                aid = aid,
+                vid = 961,
+                cid = cid,
+                novelTitle = "未测量首帧测试",
+                volumeTitle = "第一卷",
+                chapterTitle = "第一章 远端加载",
+            ),
+        )
+        // The pane is still `0 x 0` on the first frames ("not measured yet").
+        composeTestRule.waitForIdle()
+
+        // No page may be laid out and no chapter may be opened against a fabricated viewport that
+        // never existed on screen (the old `320`/`360` px floors invented a `320 x 360` layout).
+        assertEquals(0, fakeGateway.fetchCountByCid[cid] ?: 0)
+        assertTrue(
+            "No page may be laid out before the pane has been measured",
+            composeTestRule
+                .onAllNodesWithTag("${ReaderTestTags.PAGE_CANVAS_PREFIX}CURRENT_0")
+                .fetchSemanticsNodes()
+                .isEmpty(),
+        )
+
+        // Real bounds arrive: the chapter opens exactly once, against the real viewport.
+        composeTestRule.runOnIdle {
+            boxWidth = 412.dp
+            boxHeight = 300.dp
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(1, fakeGateway.fetchCountByCid[cid])
+        releaseGatedChapter(cid)
+        waitForFirstPage()
+        assertEquals(1, fakeGateway.fetchCountByCid[cid])
+    }
+
+    @Test
+    fun transientZeroSizeFrameWhileReading_keepsTheReaderMounted_soItsSearchSheetStaysComposed() {
+        val aid = 2603
+        val cid = 9631
+        seedRemoteChapterNovel(aid = aid, vid = 963, cid = cid, title = "阅读中途未测量帧测试")
+
+        var boxWidth by mutableStateOf(412.dp)
+        var boxHeight by mutableStateOf(620.dp)
+        setReaderInSizedPane(
+            width = { boxWidth },
+            height = { boxHeight },
+            launchRequest = ReaderLaunchRequest(
+                aid = aid,
+                vid = 963,
+                cid = cid,
+                novelTitle = "阅读中途未测量帧测试",
+                volumeTitle = "第一卷",
+                chapterTitle = "第一章 远端加载",
+            ),
+        )
+        releaseGatedChapter(cid)
+        waitForFirstPage()
+
+        // Open the in-book search sheet and type a query into it.
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput {
+            click(Offset(width * 0.5f, height * 0.5f))
+        }
+        composeTestRule.onNodeWithTag(ReaderTestTags.HUD_SEARCH_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.SEARCH_INPUT).performTextInput("分屏")
+
+        // A frame without size while a split-screen divider settles or a freeform window is
+        // collapsed. The whole reader subtree — the open search sheet included — must stay
+        // mounted: unmounting it unloads every `remember`-ed UI state and, for an open sheet,
+        // visibly unloads the dialog the user is working in.
+        composeTestRule.runOnIdle {
+            boxWidth = 0.dp
+            boxHeight = 0.dp
+        }
+        composeTestRule.waitForIdle()
+        assertTrue(
+            "The reader subtree (open search sheet included) must stay composed while the pane is unmeasured",
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.SEARCH_INPUT)
+                .fetchSemanticsNodes()
+                .isNotEmpty(),
+        )
+
+        // Real bounds arrive: the reader resumes exactly where it was, sheet and query intact.
+        composeTestRule.runOnIdle {
+            boxWidth = 412.dp
+            boxHeight = 620.dp
+        }
+        composeTestRule.waitForIdle()
+        val input = composeTestRule.onNodeWithTag(ReaderTestTags.SEARCH_INPUT).assertIsDisplayed()
+        assertEquals(
+            "The typed query must survive the unmeasured frame",
+            "分屏",
+            input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text,
+        )
+    }
+
+    @Test
+    fun shortSplitScreenPane_isPaginatedForItsRealHeight_insteadOfAFixedFloor() {
+        seedTwoChapterNovel()
+        var boxHeight by mutableStateOf(200.dp)
+        setReaderInSizedPane(width = { 412.dp }, height = { boxHeight })
+
+        // Robolectric runs at `mdpi` (`1dp == 1px`): a 200dp pane is shorter than the old 360px floor.
+        waitForFirstPage()
+        val shortPanePageCount = currentChapterPageCount()
+
+        // `360px` was the old minimum height: a shorter pane used to be paginated as if it were
+        // exactly this tall, so its pages overflowed the pane and lost their bottom lines.
+        composeTestRule.runOnIdle { boxHeight = 360.dp }
+        composeTestRule.waitForIdle()
+        val floorHeightPageCount = currentChapterPageCount()
+
+        assertTrue(
+            "A 200dp pane must hold more pages than a 360dp one (short=$shortPanePageCount, " +
+                "floor=$floorHeightPageCount); equal counts mean the short pane was paginated " +
+                "for the floored height",
+            shortPanePageCount > floorHeightPageCount,
+        )
+
+        // Pagination tracks the real height in both directions.
+        composeTestRule.runOnIdle { boxHeight = 200.dp }
+        composeTestRule.waitForIdle()
+        assertEquals(shortPanePageCount, currentChapterPageCount())
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h892dp")
+    fun paneSmallerThanItsInsets_fallsBackToAMinimumUsableViewport_afterGracePeriod() {
+        val aid = 2605
+        val cid = 9651
+        seedRemoteChapterNovel(aid = aid, vid = 965, cid = cid, title = "矮窗格回退测试")
+
+        // Start unmeasured (0 x 0) until multi-window insets arrive, then settle at a non-zero
+        // 60dp pane that is still smaller than its 72dp of system bars (60 - 72 < 0) with no
+        // further resize coming, so the viewport stays permanently negative.
+        var boxHeight by mutableStateOf(0.dp)
+        setReaderInSizedPane(
+            width = { 412.dp },
+            height = { boxHeight },
+            launchRequest = ReaderLaunchRequest(
+                aid = aid,
+                vid = 965,
+                cid = cid,
+                novelTitle = "矮窗格回退测试",
+                volumeTitle = "第一卷",
+                chapterTitle = "第一章 远端加载",
+            ),
+        )
+        // Virtual time only moves via advanceTimeBy from here, so the grace assertions below are exact.
+        composeTestRule.mainClock.autoAdvance = false
+        try {
+            composeTestRule.waitForIdle()
+            switchMultiWindowMode(true)
+            dispatchWindowInsets(
+                WindowInsetsCompat.Builder()
+                    .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, 24, 0, 0))
+                    .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 0, 48))
+                    .setVisible(WindowInsetsCompat.Type.systemBars(), true)
+                    .build(),
+            )
+            composeTestRule.runOnIdle { boxHeight = 60.dp }
+            composeTestRule.waitForIdle()
+
+            composeTestRule.mainClock.advanceTimeBy(UNMEASURED_VIEWPORT_GRACE_MS - 100)
+            composeTestRule.waitForIdle()
+            assertEquals(
+                "Nothing may open while the viewport is unmeasured, even permanently",
+                0,
+                fakeGateway.fetchCountByCid[cid] ?: 0,
+            )
+
+            composeTestRule.mainClock.advanceTimeBy(UNMEASURED_VIEWPORT_GRACE_MS)
+            composeTestRule.waitForIdle()
+            assertEquals(
+                "The chapter must open against the minimum usable viewport once the grace period lapses",
+                1,
+                fakeGateway.fetchCountByCid[cid],
+            )
+            // The grace assertions are proven; restore frame auto-advance so the text pipeline can
+            // lay out and compose the first page.
+            composeTestRule.mainClock.autoAdvance = true
+            releaseGatedChapter(cid)
+            composeTestRule.waitForIdle()
+            // The clamped viewport (160dp) is taller than the host window (60dp): the composed page
+            // is clipped, so only existence — not display — can be asserted here.
+            composeTestRule
+                .onNodeWithTag("${ReaderTestTags.PAGE_CANVAS_PREFIX}CURRENT_0")
+                .assertExists()
+        } finally {
+            composeTestRule.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
+    fun reflowDuringPartialSwipe_anchorsToThePageBeingRead_notTheSwipeTarget() {
+        seedTwoChapterNovel()
+        var boxHeight by mutableStateOf(892.dp)
+        setReaderInSizedPane(width = { 412.dp }, height = { boxHeight })
+        waitForFirstPage()
+        val firstPageAnchor = readingProgressOf(1587)
+
+        // Turn to page 2, so the reader sits between a previous and a next page.
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput {
+            click(Offset(width * 0.9f, height * 0.5f))
+        }
+        composeTestRule.waitForIdle()
+        val secondPageAnchor = readingProgressOf(1587)
+        assertTrue("Expected to be past the first page before the swipe", secondPageAnchor > firstPageAnchor)
+        val pageCountBeforeReflow = currentChapterPageCount()
+
+        composeTestRule.mainClock.autoAdvance = false
+        try {
+            // Drag 20% toward the next page and hold. That is past Pager's 56dp position threshold
+            // (~13.6% of the 412dp page), where `targetPage` already flips to the next page, while
+            // `currentPage` — which only flips at 50% — is still the page being read.
+            composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER).performTouchInput {
+                down(Offset(width * 0.70f, centerY))
+                moveBy(Offset(-width * 0.20f, 0f), delayMillis = 32)
+            }
+            composeTestRule.mainClock.advanceTimeBy(32)
+
+            // A viewport change (split-screen divider drag, system bars, rotation) lands mid-swipe.
+            composeTestRule.runOnUiThread { boxHeight = 600.dp }
+            repeat(12) { composeTestRule.mainClock.advanceTimeBy(32) }
+
+            // The viewport change must actually have re-paginated: shrinking the pane makes every
+            // page strictly shorter, so the total page count strictly grows. Without this guard the
+            // anchor assertions below would pass trivially against an unchanged layout.
+            val pageCountAfterReflow = currentChapterPageCount()
+            assertTrue(
+                "The mid-swipe viewport change must have re-paginated " +
+                    "($pageCountBeforeReflow -> $pageCountAfterReflow pages)",
+                pageCountAfterReflow > pageCountBeforeReflow,
+            )
+
+            // The reflowed active page is persisted as soon as the new snapshot is published.
+            // Shrinking the pane makes every new page strictly shorter than an old one, so the page
+            // that CONTAINS the first character of the page being read starts after the old page 1
+            // start and at or before the old page 2 start. Anchoring to the swipe TARGET (old page
+            // 3) instead lands strictly after the old page 2 start.
+            val anchorAfterMidSwipeReflow = readingProgressOf(1587)
+            assertTrue(
+                "Mid-swipe reflow must keep the page being read: expected anchor in " +
+                    "($firstPageAnchor, $secondPageAnchor], got $anchorAfterMidSwipeReflow",
+                anchorAfterMidSwipeReflow > firstPageAnchor && anchorAfterMidSwipeReflow <= secondPageAnchor,
+            )
+
+            composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER).performTouchInput { up() }
+            repeat(40) { composeTestRule.mainClock.advanceTimeBy(32) }
+        } finally {
+            composeTestRule.mainClock.autoAdvance = true
+        }
+        composeTestRule.waitForIdle()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h380dp")
+    fun shortSplitScreenPane_typographyStudio_staysBelowTopHudBarInsteadOfCoveringIt() {
+        seedTwoChapterNovel()
+        setReaderFillingWindow()
+        waitForFirstPage()
+        openTypographyStudio()
+        assertTypographyStudioStaysBelowTopHudBar()
+        composeTestRule.onNodeWithTag(ReaderTestTags.SLIDER_FONT_SIZE).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h380dp")
+    fun shortSplitScreenPane_withBottomNavigationBar_typographyStudioStaysBelowTopHudBar() {
+        seedTwoChapterNovel()
+        setReaderFillingWindow()
+        waitForFirstPage()
+        openTypographyStudio()
+
+        // Bottom half of a top/bottom split-screen: the system keeps a 24dp status bar and a 48dp
+        // three-button navigation bar on screen. Both push the HUD stack inwards, so the panel's
+        // height cap has to account for them as well.
+        // (Delivered after the studio is open: Robolectric re-dispatches the window's real, empty
+        // insets on its next traversal, which would undo an earlier delivery.)
+        dispatchWindowInsets(
+            WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, 24, 0, 0))
+                .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 0, 48))
+                .setVisible(WindowInsetsCompat.Type.systemBars(), true)
+                .build(),
+        )
+        composeTestRule.waitForIdle()
+        assertTypographyStudioStaysBelowTopHudBar()
+    }
+
+    /**
+     * Overlap check only. The font-size slider's reachability is asserted separately in
+     * [shortSplitScreenPane_typographyStudio_staysBelowTopHudBarInsteadOfCoveringIt]: with both
+     * system bar insets reserved, the capped panel is shorter than its content and scrolls
+     * internally, so a strict displayed-assertion on the slider would be flaky by design.
+     */
+    private fun assertTypographyStudioStaysBelowTopHudBar() {
+        val topHudBounds = composeTestRule.onNodeWithTag(ReaderTestTags.HUD_TOP_BAR).getUnclippedBoundsInRoot()
+        val panelBounds = composeTestRule.onNodeWithTag(ReaderTestTags.TYPOGRAPHY_PANEL).getUnclippedBoundsInRoot()
+        assertTrue(
+            "Typography studio must start below the top HUD bar (hudBottom=${topHudBounds.bottom}, " +
+                "panelTop=${panelBounds.top})",
+            panelBounds.top >= topHudBounds.bottom,
+        )
+        composeTestRule.onNodeWithTag(ReaderTestTags.HUD_BACK_BUTTON).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h300dp")
+    fun shortSplitScreenPane_inBookSearchSheet_fitsThePaneAndKeepsItsInputVisible() {
+        seedTwoChapterNovel()
+        setReaderFillingWindow()
+        waitForFirstPage()
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput { click(center) }
+        composeTestRule.onNodeWithTag(ReaderTestTags.HUD_SEARCH_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag(ReaderTestTags.SEARCH_INPUT).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.SEARCH_SCOPE_CURRENT_CHIP).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h380dp")
+    fun shortSplitScreenPane_tableOfContentsSheet_opensFullyExpanded() {
+        val firstCid = 7101
+        seedManyChapterNovel(aid = 2604, vid = 964, chapterCount = 24, firstCid = firstCid)
+        setReaderFillingWindow(
+            ReaderLaunchRequest(
+                aid = 2604,
+                vid = 964,
+                cid = firstCid,
+                novelTitle = "多章节目录测试",
+                volumeTitle = "第一卷",
+                chapterTitle = "第一章 测试章节",
+            ),
+        )
+        waitForFirstPage()
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput { click(center) }
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TOC).performClick()
+        composeTestRule.waitForIdle()
+
+        // The sheet is taller than half of the 380dp pane. Fully expanded its title sits near the
+        // top of the pane, instead of at the half-height "partially expanded" stop that leaves
+        // most of the chapters below the fold.
+        val headerBounds = composeTestRule.onNodeWithTag(ReaderTestTags.TOC_HEADER_TITLE).getUnclippedBoundsInRoot()
+        assertTrue(
+            "Table of contents must open fully expanded, its title is at top=${headerBounds.top}",
+            headerBounds.top < 100.dp,
+        )
+        composeTestRule.onNodeWithTag(ReaderTestTags.TOC_CHAPTER_ITEM_PREFIX + firstCid).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(
+            ReaderTestTags.TOC_CURRENT_BADGE_PREFIX + firstCid,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        assertEquals(
+            "Only the active reading chapter should render the current-reading badge in Reader TOC",
+            0,
+            composeTestRule.onAllNodesWithTag(
+                ReaderTestTags.TOC_CURRENT_BADGE_PREFIX + (firstCid + 1),
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().size,
+        )
+    }
+
+    @Test
+    fun readerTypographyPanel_onPhone_usesCompactCaps_allowsPlusStepperOverflow_andPreservesRestoredTabletValues() {
+        seedTwoChapterNovel()
+        var currentPrefs by mutableStateOf(Wenku8UserPreferences())
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme {
+                UnifiedReaderScreen(
+                    launchRequest = ReaderLaunchRequest(
+                        aid = 1587,
+                        vid = 600,
+                        cid = 6001,
+                        novelTitle = "狼与香辛料",
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一章 旅途的开始",
+                    ),
+                    database = database,
+                    catalogGateway = fakeGateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    preferences = currentPrefs,
+                    onReaderTypographyChanged = { size, line, para, edge ->
+                        currentPrefs = currentPrefs.copy(
+                            readerFontSizeSp = size,
+                            readerLineDistanceDp = line,
+                            readerParagraphDistanceDp = para,
+                            readerPageEdgeDistanceDp = edge,
+                        )
+                    },
+                    onNavigateBack = {},
+                    lineBreaker = DeterministicCellLineBreaker,
+                    ioDispatcher = Dispatchers.Main.immediate,
+                    computeDispatcher = Dispatchers.Main.immediate,
+                )
+            }
+        }
+
+        waitForFirstPage()
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput { click(center) }
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).performClick()
+        composeTestRule.onNodeWithTag(ReaderTestTags.TYPOGRAPHY_PANEL).assertIsDisplayed()
+
+        fun sliderRangeOf(tag: String): ClosedFloatingPointRange<Float> =
+            composeTestRule
+                .onNodeWithTag(tag)
+                .fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo]
+                .range
+
+        // Compact phone tier defaults: 36sp / 32dp / 48dp / 32dp
+        assertEquals(8f..36f, sliderRangeOf(ReaderTestTags.SLIDER_FONT_SIZE))
+        assertEquals(0f..32f, sliderRangeOf(ReaderTestTags.SLIDER_LINE_DISTANCE))
+        assertEquals(0f..48f, sliderRangeOf(ReaderTestTags.SLIDER_PARAGRAPH_DISTANCE))
+        assertEquals(0f..32f, sliderRangeOf(ReaderTestTags.SLIDER_PAGE_EDGE))
+
+        // At compact cap (36sp), '+' stepper can step beyond tier cap to 37sp without slider jump
+        currentPrefs = currentPrefs.copy(readerFontSizeSp = 36)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_FONT_SIZE}_inc").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(37, currentPrefs.readerFontSizeSp)
+        assertEquals(8f..37f, sliderRangeOf(ReaderTestTags.SLIDER_FONT_SIZE))
+
+        // '-' steps cleanly back to 36sp and restores compact range
+        composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_FONT_SIZE}_dec").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(36, currentPrefs.readerFontSizeSp)
+        assertEquals(8f..36f, sliderRangeOf(ReaderTestTags.SLIDER_FONT_SIZE))
+
+        // Tablet backup value (52sp) restored on phone stays intact without truncation; dragging left locks scale mid-drag
+        currentPrefs = currentPrefs.copy(readerFontSizeSp = 52)
+        composeTestRule.waitForIdle()
+        assertEquals(8f..52f, sliderRangeOf(ReaderTestTags.SLIDER_FONT_SIZE))
+        composeTestRule.onNodeWithTag(ReaderTestTags.SLIDER_FONT_SIZE).performScrollTo().performTouchInput {
+            down(Offset(width * 0.92f, centerY))
+            moveBy(Offset(-width * 0.55f, 0f))
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTIVE_SLIDER_OPAQUE_CAPSULE).assertIsDisplayed()
+        assertEquals(8f..52f, sliderRangeOf(ReaderTestTags.SLIDER_FONT_SIZE))
+        composeTestRule.onNodeWithTag(ReaderTestTags.SLIDER_FONT_SIZE).performTouchInput { up() }
+        composeTestRule.waitForIdle()
+        assertTrue(
+            "Expected font size to drop below 36sp after dragging left, got ${currentPrefs.readerFontSizeSp}",
+            currentPrefs.readerFontSizeSp < 36,
+        )
+        assertEquals(8f..36f, sliderRangeOf(ReaderTestTags.SLIDER_FONT_SIZE))
+
+        // At absolute global max (72sp), '+' button disables cleanly
+        currentPrefs = currentPrefs.copy(readerFontSizeSp = Wenku8UserPreferences.MAX_READER_FONT_SIZE_SP)
+        composeTestRule.waitForIdle()
+        assertEquals(8f..72f, sliderRangeOf(ReaderTestTags.SLIDER_FONT_SIZE))
+        val incAtMax = composeTestRule
+            .onNodeWithTag("${ReaderTestTags.SLIDER_FONT_SIZE}_inc")
+            .fetchSemanticsNode()
+        assertTrue(
+            "Expected '+' button to be disabled at global max 72sp",
+            androidx.compose.ui.semantics.SemanticsProperties.Disabled in incAtMax.config,
+        )
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w1024dp-h640dp")
+    fun readerTypographyPanel_onMediumTablet_expandsSliderCapsAutomatically() {
+        seedTwoChapterNovel()
+        var currentPrefs by mutableStateOf(Wenku8UserPreferences(readerFontSizeSp = 56))
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme {
+                UnifiedReaderScreen(
+                    launchRequest = ReaderLaunchRequest(
+                        aid = 1587,
+                        vid = 600,
+                        cid = 6001,
+                        novelTitle = "狼与香辛料",
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一章 旅途的开始",
+                    ),
+                    database = database,
+                    catalogGateway = fakeGateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    preferences = currentPrefs,
+                    onReaderTypographyChanged = { size, line, para, edge ->
+                        currentPrefs = currentPrefs.copy(
+                            readerFontSizeSp = size,
+                            readerLineDistanceDp = line,
+                            readerParagraphDistanceDp = para,
+                            readerPageEdgeDistanceDp = edge,
+                        )
+                    },
+                    onNavigateBack = {},
+                    lineBreaker = DeterministicCellLineBreaker,
+                    ioDispatcher = Dispatchers.Main.immediate,
+                    computeDispatcher = Dispatchers.Main.immediate,
+                )
+            }
+        }
+
+        waitForFirstPage()
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput { click(center) }
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).performClick()
+        composeTestRule.onNodeWithTag(ReaderTestTags.TYPOGRAPHY_PANEL).assertIsDisplayed()
+
+        fun sliderRangeOf(tag: String): ClosedFloatingPointRange<Float> =
+            composeTestRule
+                .onNodeWithTag(tag)
+                .fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo]
+                .range
+
+        assertEquals(8f..56f, sliderRangeOf(ReaderTestTags.SLIDER_FONT_SIZE))
+        assertEquals(0f..48f, sliderRangeOf(ReaderTestTags.SLIDER_LINE_DISTANCE))
+        assertEquals(0f..72f, sliderRangeOf(ReaderTestTags.SLIDER_PARAGRAPH_DISTANCE))
+        assertEquals(0f..64f, sliderRangeOf(ReaderTestTags.SLIDER_PAGE_EDGE))
+
+        // '+' at medium-tablet tier cap (56sp) can still step to 57sp
+        composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_FONT_SIZE}_inc").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(57, currentPrefs.readerFontSizeSp)
+        assertEquals(8f..57f, sliderRangeOf(ReaderTestTags.SLIDER_FONT_SIZE))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w1280dp-h900dp")
+    fun readerTypographyPanel_onExpandedTablet_uses72SpCapsAndWidensContinuousScrollForLargeFont() {
+        runBlocking {
+            seedDualColumnChapter(aid = 2495, vid = 995, cid = 9951, novelTitle = "超大平板大字号验证")
+        }
+        var currentPrefs by mutableStateOf(
+            Wenku8UserPreferences(
+                readerPageTurnMode = ReaderPageTurnMode.CONTINUOUS_SCROLL,
+                readerFontSizeSp = 64,
+                readerPageEdgeDistanceDp = 64,
+            ),
+        )
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme {
+                UnifiedReaderScreen(
+                    launchRequest = ReaderLaunchRequest(
+                        aid = 2495,
+                        vid = 995,
+                        cid = 9951,
+                        novelTitle = "超大平板大字号验证",
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一章 大屏卷轴",
+                    ),
+                    database = database,
+                    catalogGateway = fakeGateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    preferences = currentPrefs,
+                    onReaderTypographyChanged = { size, line, para, edge ->
+                        currentPrefs = currentPrefs.copy(
+                            readerFontSizeSp = size,
+                            readerLineDistanceDp = line,
+                            readerParagraphDistanceDp = para,
+                            readerPageEdgeDistanceDp = edge,
+                        )
+                    },
+                    onNavigateBack = {},
+                    lineBreaker = DeterministicCellLineBreaker,
+                    ioDispatcher = Dispatchers.Main.immediate,
+                    computeDispatcher = Dispatchers.Main.immediate,
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule.onAllNodesWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST).fetchSemanticsNodes().isNotEmpty()
+        }
+        val listBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST)
+            .getUnclippedBoundsInRoot()
+        val listWidthDp = listBounds.right.value - listBounds.left.value
+        assertTrue(
+            "Expected continuous scroll list at 64sp on 1280dp tablet to widen beyond 680dp (got ${listWidthDp}dp)",
+            listWidthDp > 900f && listWidthDp <= 1081f,
+        )
+
+        composeTestRule.onNodeWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST).performTouchInput { click(center) }
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).performClick()
+        composeTestRule.onNodeWithTag(ReaderTestTags.TYPOGRAPHY_PANEL).assertIsDisplayed()
+
+        fun sliderRangeOf(tag: String): ClosedFloatingPointRange<Float> =
+            composeTestRule
+                .onNodeWithTag(tag)
+                .fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo]
+                .range
+
+        assertEquals(8f..72f, sliderRangeOf(ReaderTestTags.SLIDER_FONT_SIZE))
+        assertEquals(0f..64f, sliderRangeOf(ReaderTestTags.SLIDER_LINE_DISTANCE))
+        assertEquals(0f..96f, sliderRangeOf(ReaderTestTags.SLIDER_PARAGRAPH_DISTANCE))
+        assertEquals(0f..96f, sliderRangeOf(ReaderTestTags.SLIDER_PAGE_EDGE))
+    }
+
+    @Test
+    fun typographyPanel_missingDocumentsUi_showsSnackbarInsteadOfCrashing() {
+        seedTwoChapterNovel()
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val launchAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val throwingRegistryOwner = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry: ActivityResultRegistry = object : ActivityResultRegistry() {
+                override fun <I : Any?, O : Any?> onLaunch(
+                    requestCode: Int,
+                    contract: ActivityResultContract<I, O>,
+                    input: I,
+                    options: ActivityOptionsCompat?,
+                ) {
+                    launchAttempts.incrementAndGet()
+                    throw ActivityNotFoundException("No DocumentsUI installed")
+                }
+            }
+        }
+        val storageRepo = StorageAndCacheRepository(
+            database = database,
+            cacheRootProvider = { context.cacheDir },
+            assetRootsProvider = { listOf(context.filesDir) },
+            ioDispatcher = Dispatchers.Main.immediate,
+        )
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides throwingRegistryOwner) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    UnifiedReaderScreen(
+                        launchRequest = ReaderLaunchRequest(
+                            aid = 1587,
+                            vid = 501,
+                            cid = 6001,
+                            novelTitle = "无职转生",
+                            volumeTitle = "第一卷",
+                            chapterTitle = "第一章 序章",
+                        ),
+                        database = database,
+                        catalogGateway = fakeGateway,
+                        novelTocSyncRepository = tocSyncRepository,
+                        storageAndCacheRepository = storageRepo,
+                        preferences = Wenku8UserPreferences(),
+                        onReaderTypographyChanged = { _, _, _, _ -> },
+                        onNavigateBack = {},
+                        lineBreaker = DeterministicCellLineBreaker,
+                        ioDispatcher = Dispatchers.Main.immediate,
+                        computeDispatcher = Dispatchers.Main.immediate,
+                    )
+                }
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        // Tap center to reveal HUD, then open Typography Studio.
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput { click(center) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.TYPOGRAPHY_PANEL).assertIsDisplayed()
+
+        val noPickerText = context.getString(R.string.saf_file_picker_unavailable)
+
+        // Scroll the outer verticalScroll of Typography Studio down to the asset pickers first
+        // (the font chip sits inside an inner horizontalScroll row).
+        composeTestRule.onNodeWithTag(ReaderTestTags.OPEN_APPEARANCE_STUDIO_BUTTON).performScrollTo()
+        composeTestRule.waitForIdle()
+
+        // 1. Custom font picker inside Reader Typography Studio
+        composeTestRule.onNodeWithText(context.getString(R.string.profile_reader_font_pick))
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, launchAttempts.get())
+        composeTestRule.onNodeWithText(noPickerText).assertIsDisplayed()
+
+        // 2. Custom background picker inside live ReaderAppearanceStudioCard (#254, #122)
+        composeTestRule.onNodeWithTag(ReaderTestTags.OPEN_APPEARANCE_STUDIO_BUTTON)
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_STUDIO_CARD).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_PICK_BG_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(2, launchAttempts.get())
+        composeTestRule.onNodeWithText(noPickerText).assertIsDisplayed()
+    }
+
+    @Test
+    fun darkGlobalThemeWithParchmentPaper_keepsGlobalDarkAndLiveAppearanceStudioControlsWork() {
+        seedTwoChapterNovel()
+        var currentPrefs by mutableStateOf(
+            Wenku8UserPreferences(
+                themeMode = Wenku8ThemeMode.CARBON_NIGHT,
+                readerPaperPreset = ReaderPaperPreset.CARBON_NIGHT,
+                lastDayPaperPreset = ReaderPaperPreset.PARCHMENT,
+            ),
+        )
+        var themeModeMutations = 0
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = currentPrefs.themeMode) {
+                UnifiedReaderScreen(
+                    launchRequest = ReaderLaunchRequest(
+                        aid = 1587,
+                        vid = 501,
+                        cid = 6001,
+                        novelTitle = "无职转生",
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一章 序章",
+                    ),
+                    database = database,
+                    catalogGateway = fakeGateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    preferences = currentPrefs,
+                    onReaderTypographyChanged = { _, _, _, _ -> },
+                    onReaderAppearanceChanged = { appearance ->
+                        currentPrefs = currentPrefs.copy(
+                            readerPaperPreset = appearance.paperPreset,
+                            readerCustomBackgroundPath = appearance.customBackgroundPath,
+                            readerCustomBackgroundEnabled = appearance.customBackgroundEnabled,
+                            readerCustomBackgroundIsDark = appearance.customBackgroundIsDark,
+                            readerCustomBackgroundScrimLevel = appearance.customBackgroundScrimLevel,
+                            readerDayTextColorArgb = appearance.dayTextColorArgb,
+                            readerNightTextColorArgb = appearance.nightTextColorArgb,
+                        )
+                    },
+                    onToggleReaderDayNight = {
+                        currentPrefs = org.mewx.wenku8.data.local.preferences
+                            .computeToggledReaderDayNightPreferences(currentPrefs)
+                    },
+                    onThemeModeSelected = {
+                        themeModeMutations += 1
+                    },
+                    onNavigateBack = {},
+                    lineBreaker = DeterministicCellLineBreaker,
+                    ioDispatcher = Dispatchers.Main.immediate,
+                    computeDispatcher = Dispatchers.Main.immediate,
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Open HUD -> Typography Studio -> pick PARCHMENT while global theme is CARBON_NIGHT (#254)
+        composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER).performTouchInput { click(center) }
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule
+            .onNodeWithTag("${ReaderTestTags.PAPER_PRESET_CHIP_PREFIX}${ReaderPaperPreset.PARCHMENT.name}")
+            .performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(ReaderPaperPreset.PARCHMENT, currentPrefs.readerPaperPreset)
+        assertEquals(Wenku8ThemeMode.CARBON_NIGHT, currentPrefs.themeMode)
+        assertEquals(0, themeModeMutations)
+
+        // HUD top bar remains dark (zero flashbang for dark-theme user reading Parchment!)
+        val hudBitmap = composeTestRule.onNodeWithTag(ReaderTestTags.HUD_TOP_BAR)
+            .captureToImage()
+            .asAndroidBitmap()
+        val px = hudBitmap.getPixel(hudBitmap.width / 2, hudBitmap.height / 2)
+        val hudLuma = (0.299f * AndroidColor.red(px) + 0.587f * AndroidColor.green(px) + 0.114f * AndroidColor.blue(px)) / 255f
+        assertTrue("Expected dark HUD over Parchment when global theme is dark, luma=$hudLuma", hudLuma < 0.30f)
+
+        // 2. Open live ReaderAppearanceStudioCard -> switch to PURE_AMOLED -> switch to Ink tab -> pick pure_white (#122)
+        composeTestRule.onNodeWithTag(ReaderTestTags.OPEN_APPEARANCE_STUDIO_BUTTON)
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_STUDIO_CARD).assertIsDisplayed()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.HUD_TOP_BAR).assertCountEquals(0)
+
+        composeTestRule
+            .onNodeWithTag("${ReaderTestTags.PAPER_PRESET_CHIP_PREFIX}${ReaderPaperPreset.PURE_AMOLED.name}")
+            .performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(ReaderPaperPreset.PURE_AMOLED, currentPrefs.readerPaperPreset)
+
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_TAB_INK).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("${ReaderTestTags.APPEARANCE_INK_SWATCH_PREFIX}pure_white").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(0xFFFFFFFFL, currentPrefs.readerNightTextColorArgb)
+        assertEquals(0L, currentPrefs.readerDayTextColorArgb)
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_TAB_INK_MODIFIED_DOT, useUnmergedTree = true)
+            .assertIsDisplayed()
+
+        // Done dismisses card cleanly and leaves global theme untouched
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_STUDIO_DONE_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.APPEARANCE_STUDIO_CARD).assertCountEquals(0)
+        assertEquals(Wenku8ThemeMode.CARBON_NIGHT, currentPrefs.themeMode)
+        assertEquals(0, themeModeMutations)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h892dp-night")
+    fun systemDarkThemeWithParchmentPaper_keepsParchmentCanvasAndDarkHudWithoutOverriding() {
+        seedTwoChapterNovel()
+        val prefs = Wenku8UserPreferences(
+            themeMode = Wenku8ThemeMode.SYSTEM,
+            readerPaperPreset = ReaderPaperPreset.PARCHMENT,
+        )
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = prefs.themeMode) {
+                UnifiedReaderScreen(
+                    launchRequest = ReaderLaunchRequest(
+                        aid = 1587,
+                        vid = 501,
+                        cid = 6001,
+                        novelTitle = "无职转生",
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一章 序章",
+                    ),
+                    database = database,
+                    catalogGateway = fakeGateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    preferences = prefs,
+                    onReaderTypographyChanged = { _, _, _, _ -> },
+                    onNavigateBack = {},
+                    lineBreaker = DeterministicCellLineBreaker,
+                    ioDispatcher = Dispatchers.Main.immediate,
+                    computeDispatcher = Dispatchers.Main.immediate,
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+
+        // Even under OS Night Mode + SYSTEM global theme, Parchment canvas renders warm parchment (bright luma > 0.55)
+        val viewportBmp = composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER)
+            .captureToImage()
+            .asAndroidBitmap()
+        val bgPx = viewportBmp.getPixel(viewportBmp.width / 2, (viewportBmp.height * 0.85f).toInt())
+        val bgLuma = (0.299f * AndroidColor.red(bgPx) + 0.587f * AndroidColor.green(bgPx) + 0.114f * AndroidColor.blue(bgPx)) / 255f
+        assertTrue("Expected warm Parchment canvas under SYSTEM dark mode (#254), got luma=$bgLuma", bgLuma > 0.55f)
+
+        // Opening HUD still uses dark global SYSTEM theme (zero flashbang!)
+        composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER).performTouchInput { click(center) }
+        composeTestRule.waitForIdle()
+        val hudBmp = composeTestRule.onNodeWithTag(ReaderTestTags.HUD_TOP_BAR)
+            .captureToImage()
+            .asAndroidBitmap()
+        val hudPx = hudBmp.getPixel(hudBmp.width / 2, hudBmp.height / 2)
+        val hudLuma = (0.299f * AndroidColor.red(hudPx) + 0.587f * AndroidColor.green(hudPx) + 0.114f * AndroidColor.blue(hudPx)) / 255f
+        assertTrue("Expected dark HUD under SYSTEM dark mode, got luma=$hudLuma", hudLuma < 0.30f)
+    }
+
+    @Test
+    fun customDarkBackgroundImageWithWhiteInk_rendersBlackCanvasAndWhiteTextWithoutBeigeWashout() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val blackBgFile = File.createTempFile("wenku8_issue122_black_bg_", ".png", context.cacheDir)
+        try {
+            val bmp = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply {
+                eraseColor(AndroidColor.BLACK)
+            }
+            blackBgFile.outputStream().use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out) }
+            bmp.recycle()
+
+            assertTrue(analyzeCustomBackgroundIsDark(blackBgFile))
+
+            val chapter = OrderedChapterWithVolume(
+                aid = 1220,
+                vid = 101,
+                volumeOrder = 0,
+                volumeTitle = "第一卷",
+                cid = 1221,
+                chapterOrder = 0,
+                chapterTitle = "序章",
+                isIllustrationChapter = false,
+            )
+            val config = ReaderLayoutConfig(
+                viewportWidthPx = 412,
+                viewportHeightPx = 892,
+                fontSizePx = 30f,
+                lineDistancePx = 10f,
+                paragraphDistancePx = 12f,
+                pageEdgeDistancePx = 16f,
+            )
+            val ast = WenkuChapterParser.parse(
+                rawChapterText = "第一卷 序章\n　　黑底白字测试。",
+                aid = chapter.aid,
+                vid = chapter.vid,
+                cid = chapter.cid,
+                volumeTitle = chapter.volumeTitle,
+                chapterTitle = chapter.chapterTitle,
+            )
+            val page = ReaderPage(
+                cid = chapter.cid,
+                pageIndexInChapter = 0,
+                totalPagesInChapter = 1,
+                startAnchor = ReadingAnchor(),
+                endAnchor = ReadingAnchor(),
+                characterCountOnPage = 20,
+                isFullBleedArtbookPage = true,
+                elements = listOf(
+                    ReaderPageElement.TextLine(
+                        blockIndex = 1,
+                        rawStartChar = 0,
+                        rawEndChar = 16,
+                        text = "████████████████",
+                        xPx = 40f,
+                        topYPx = 220f,
+                        baselineYPx = 248f,
+                        heightPx = 34f,
+                        fontSizePx = 30f,
+                    ),
+                ),
+            )
+            val snapshot = ReaderWindowSnapshot(
+                aid = chapter.aid,
+                orderedToc = listOf(chapter),
+                currentTocIndex = 0,
+                currentSlot = ChapterWindowSlot.Loaded(
+                    chapter = chapter,
+                    layout = PaginatedChapterLayout(ast = ast, config = config, pages = listOf(page)),
+                ),
+                layoutConfig = config,
+                activeVirtualPageIndex = 0,
+            )
+            val palette = resolveReaderVisualPalette(
+                appearance = org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig(
+                    paperPreset = ReaderPaperPreset.PARCHMENT,
+                    customBackgroundPath = blackBgFile.absolutePath,
+                    customBackgroundEnabled = true,
+                    customBackgroundIsDark = true,
+                    customBackgroundScrimLevel = org.mewx.wenku8.reader.model.ReaderBackgroundScrimLevel.NONE,
+                    nightTextColorArgb = 0xFFFFFFFFL,
+                ),
+                isEinkMode = false,
+                customFontPath = "",
+            )
+
+            composeTestRule.setContent {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.CLASSIC_BLUE) {
+                    val pagerState = rememberPagerState(initialPage = 0) { snapshot.totalVirtualPages }
+                    ReaderViewportHost(
+                        pageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
+                        snapshot = snapshot,
+                        pagerState = pagerState,
+                        palette = palette,
+                        fontSizeSp = 30,
+                        lineDistanceDp = 10,
+                        paragraphDistanceDp = 12,
+                        pageEdgeDistanceDp = 16,
+                        leftEdgeBrightnessDragEnabled = false,
+                        contentSafeInsets = WindowInsets(0, 0, 0, 0),
+                        onTapZoneAction = {},
+                        onBrightnessDragDelta = {},
+                        onIllustrationClicked = { _, _ -> },
+                        onContinuousScrollAnchorChanged = { _, _ -> },
+                        onRequestNextChapterInContinuousMode = {},
+                        onRequestPrevChapterInContinuousMode = {},
+                        onRetryFailedSlot = {},
+                        onOpenNetworkDiagnostics = {},
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            val rendered = composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER)
+                .captureToImage()
+                .asAndroidBitmap()
+            // Background area well below text must stay dark (no beige/light washout!)
+            val bgPx = rendered.getPixel(rendered.width / 2, (rendered.height * 0.80f).toInt())
+            val bgLuma = (AndroidColor.red(bgPx) + AndroidColor.green(bgPx) + AndroidColor.blue(bgPx)) / 3
+            assertTrue("Expected dark background under black custom wallpaper (#122), got luma=$bgLuma", bgLuma < 35)
+
+            // Text line area [220..258] must contain crisp bright white ink pixels!
+            var brightWhitePixels = 0
+            for (y in 215 until minOf(270, rendered.height)) {
+                for (x in 35 until minOf(rendered.width - 20, 380)) {
+                    val p = rendered.getPixel(x, y)
+                    if (AndroidColor.red(p) > 220 && AndroidColor.green(p) > 220 && AndroidColor.blue(p) > 220) {
+                        brightWhitePixels++
+                    }
+                }
+            }
+            assertTrue("Expected bright white text pixels over black custom wallpaper (#122), got $brightWhitePixels", brightWhitePixels > 50)
+        } finally {
+            blackBgFile.delete()
+        }
     }
 }
 

@@ -36,8 +36,8 @@ android {
         // requires minSdk 24 (Android 7.0 Nougat) per AndroidX's 2026 baseline.
         minSdkVersion rootProject.minSdkVersion
         targetSdkVersion rootProject.targetSdkVersion
-        versionCode 110
-        versionName "2.2.0"
+        versionCode 113
+        versionName "2.3.0"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -89,10 +89,14 @@ android {
         'default' {
             dimension "channel"
             buildConfigField "String", "DISTRIBUTION_CHANNEL", "\"default\""
+            // Email verification entry mode: "visible" | "hidden" | "neutral_visible" | "disabled".
+            buildConfigField "String", "DONOR_ENTRY_MODE", "\"visible\""
         }
         playstore {
             dimension "channel"
             buildConfigField "String", "DISTRIBUTION_CHANNEL", "\"playstore\""
+            // Email verification entry mode: "hidden" | "neutral_visible" | "disabled".
+            buildConfigField "String", "DONOR_ENTRY_MODE", "\"hidden\""
         }
     }
 

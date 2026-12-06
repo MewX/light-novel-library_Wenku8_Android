@@ -1069,4 +1069,178 @@ class CloudflareAcceleratedCallFactoryTest {
                 }
             }
         }
+
+    @Test
+    fun non2xxOrHtmlFallbackDoesNotHardBypass_newCandidateClearsStaticBypass_andHtmlCaptiveAdvancesMirror() {
+        MockWebServer().use { systemOrigin ->
+            MockWebServer().use { pinnedEdge ->
+                systemOrigin.start(InetAddress.getByName("127.0.0.1"), 0)
+                val sharedPort = systemOrigin.port
+                pinnedEdge.start(InetAddress.getByName("127.0.0.2"), sharedPort)
+
+                val pinnedBytes = IpLiteralParser.parseNumericIpBytes("127.0.0.2", requirePublicUnicast = false)!!
+                val systemBytes = IpLiteralParser.parseNumericIpBytes("127.0.0.1", requirePublicUnicast = false)!!
+                val monoClock = AtomicLong(1_000_000L)
+                val activeEdgeRef = AtomicReference<ActiveCloudflareEdgeRoute?>(
+                    ActiveCloudflareEdgeRoute(
+                        generationId = 10L,
+                        candidateId = "cf-bad-edge",
+                        rawIpBytes = pinnedBytes,
+                    ),
+                )
+                val notifiedHosts = mutableListOf<String>()
+                val fakeSystemDns = Dns { host -> listOf(InetAddress.getByAddress(host, systemBytes)) }
+
+                val factory = CloudflareAcceleratedCallFactory(
+                    edgeRouteProvider = { activeEdgeRef.get() },
+                    systemDns = fakeSystemDns,
+                    onDirectMediaNetworkFailure = { host -> notifiedHosts.add(host) },
+                    monotonicClockMillis = { monoClock.get() },
+                )
+
+                // 1. Pinned IP fails with IO error, and System DNS returns HTTP 403 block page ->
+                //    MUST NOT poison `img.wenku8.com` into a transient/hard bypass!
+                pinnedEdge.enqueue(MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build())
+                systemOrigin.enqueue(
+                    MockResponse.Builder()
+                        .code(403)
+                        .addHeader("Content-Type", "text/html")
+                        .body("<html>blocked</html>")
+                        .build(),
+                )
+                factory.newCall(
+                    Request.Builder()
+                        .url("http://img.wenku8.com:$sharedPort/image/1/100/100s.jpg")
+                        .get()
+                        .build(),
+                ).execute().use { resp ->
+                    assertEquals(403, resp.code)
+                }
+                assertFalse(
+                    "HTTP 403 System DNS response must not blame pinned edge IP",
+                    factory.isHostCurrentlyBypassed("img.wenku8.com"),
+                )
+
+                // 2. Even if `img.wenku8.com` gets hard-bypassed on `cf-bad-edge` (CF 530),
+                //    switching to a brand-new candidate (`cf-fresh-edge`) clears static Wenku8 host bypass
+                //    while preserving unrelated third-party non-CF host bypass!
+                pinnedEdge.enqueue(
+                    MockResponse.Builder()
+                        .code(530)
+                        .addHeader("Server", "cloudflare")
+                        .body("Error 1016")
+                        .build(),
+                )
+                systemOrigin.enqueue(
+                    MockResponse.Builder()
+                        .code(200)
+                        .addHeader("Content-Type", "image/jpeg")
+                        .body("COVER-SYSTEM")
+                        .build(),
+                )
+                factory.newCall(
+                    Request.Builder()
+                        .url("http://img.wenku8.com:$sharedPort/image/1/101/101s.jpg")
+                        .get()
+                        .build(),
+                ).execute().close()
+                assertTrue(factory.isHostCurrentlyBypassed("img.wenku8.com"))
+
+                pinnedEdge.enqueue(
+                    MockResponse.Builder()
+                        .code(530)
+                        .addHeader("Server", "cloudflare")
+                        .body("Error 1016")
+                        .build(),
+                )
+                systemOrigin.enqueue(MockResponse.Builder().code(200).body("NON-CF-OK").build())
+                factory.newCall(
+                    Request.Builder()
+                        .url("http://oss.non-cf.example:$sharedPort/file.bin")
+                        .get()
+                        .build(),
+                ).execute().close()
+                assertTrue(factory.isHostCurrentlyBypassed("oss.non-cf.example"))
+
+                // Switch to fresh candidate IP -> requesting img.wenku8.com DIRECTLY clears its stale
+                // hard bypass and immediately routes over the new pinned edge!
+                activeEdgeRef.set(
+                    ActiveCloudflareEdgeRoute(
+                        generationId = 11L,
+                        candidateId = "cf-fresh-edge",
+                        rawIpBytes = pinnedBytes,
+                    ),
+                )
+                pinnedEdge.enqueue(
+                    MockResponse.Builder()
+                        .code(200)
+                        .addHeader("Server", "cloudflare")
+                        .addHeader("Content-Type", "image/jpeg")
+                        .body("COVER-ON-FRESH-EDGE")
+                        .build(),
+                )
+                factory.newCall(
+                    Request.Builder()
+                        .url("http://img.wenku8.com:$sharedPort/image/1/102/102s.jpg")
+                        .get()
+                        .build(),
+                ).execute().use { resp ->
+                    assertEquals(200, resp.code)
+                    assertEquals("COVER-ON-FRESH-EDGE", resp.body.string())
+                }
+                assertFalse(
+                    "New edge candidate must clear stale hard bypass on img.wenku8.com",
+                    factory.isHostCurrentlyBypassed("img.wenku8.com"),
+                )
+                assertTrue(
+                    "Unrelated third-party non-CF host must remain bypassed",
+                    factory.isHostCurrentlyBypassed("oss.non-cf.example"),
+                )
+
+                // 3. MirrorFallbackCall advances past HTTP 200 text/html captive portal to healthy mirror #2!
+                activeEdgeRef.set(null)
+                systemOrigin.enqueue(
+                    MockResponse.Builder()
+                        .code(200)
+                        .addHeader("Content-Type", "text/html; charset=utf-8")
+                        .body("<html>ISP Captive Portal</html>")
+                        .build(),
+                )
+                systemOrigin.enqueue(
+                    MockResponse.Builder()
+                        .code(200)
+                        .addHeader("Content-Type", "image/jpeg")
+                        .body("REAL-JPEG-MIRROR-2")
+                        .build(),
+                )
+                factory.newCall(
+                    Request.Builder()
+                        .url("http://pic.wenku8.com:$sharedPort/pictures/3/3770/141001/7.jpg")
+                        .get()
+                        .build(),
+                ).execute().use { resp ->
+                    assertEquals(200, resp.code)
+                    assertEquals("REAL-JPEG-MIRROR-2", resp.body.string())
+                    assertEquals("pic.wenku8.com", resp.request.url.host)
+                }
+
+                // 4. Exhausting all mirrors on unpinned System DNS notifies `onDirectMediaNetworkFailure` once!
+                factory.clearHostBypasses()
+                notifiedHosts.clear()
+                repeat(3) {
+                    systemOrigin.enqueue(MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build())
+                }
+                val threw = runCatching {
+                    factory.newCall(
+                        Request.Builder()
+                            .url("http://pic.wenku8.com:$sharedPort/pictures/3/3770/141001/8.jpg")
+                            .get()
+                            .build(),
+                    ).execute().close()
+                }.isFailure
+                assertTrue(threw)
+                assertEquals(1, notifiedHosts.size)
+            }
+        }
+    }
 }

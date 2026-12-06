@@ -25,6 +25,7 @@ import org.mewx.wenku8.data.repository.ServerNoticeAndUpdateRepository
 import org.mewx.wenku8.data.update.AppUpdateAutoPrompt
 import org.mewx.wenku8.data.update.AppUpdateCoordinator
 import org.mewx.wenku8.data.update.AppUpdateUiState
+import org.mewx.wenku8.data.update.DirectUpdateFailureReason
 import org.mewx.wenku8.ui.navigation.AdaptiveMainScaffold
 import org.mewx.wenku8.ui.navigation.DefaultHomeDestination
 import org.mewx.wenku8.ui.navigation.MainScaffoldTestTags
@@ -295,6 +296,155 @@ class AppUpdateUiIntegrationTest {
         assertEquals(0, launchFlexibleCount)
     }
 
+    @Test
+    fun directFlavorSupportsInAppDownloadDialogProgressCancelReadySnackbarAndPermissionDialog() {
+        val fakeCoordinator = FakeAppUpdateCoordinator(isPlayStoreChannel = false).apply {
+            onCheck = { isUserInitiated ->
+                if (!isUserInitiated) {
+                    mutableUiState.value = AppUpdateUiState.UpdateAvailable(
+                        currentVersionCode = 112,
+                        targetVersionCode = 113,
+                        isPlayStoreManaged = false,
+                        downloadPageUrl = ServerNoticeAndUpdateRepository.BLOG_DOWNLOAD_URL,
+                        versionName = "2.2.3",
+                        sizeBytes = 12L * 1024L * 1024L,
+                        releaseNotesSc = "新增应用内直接更新体验",
+                        supportsInAppDownload = true,
+                    )
+                    mutableBadge.value = true
+                    mutableAutoPrompt.value = AppUpdateAutoPrompt.DirectDownloadDialog(
+                        currentVersionCode = 112,
+                        targetVersionCode = 113,
+                        downloadPageUrl = ServerNoticeAndUpdateRepository.BLOG_DOWNLOAD_URL,
+                        versionName = "2.2.3",
+                        sizeBytes = 12L * 1024L * 1024L,
+                        releaseNotesSc = "新增应用内直接更新体验",
+                        supportsInAppDownload = true,
+                    )
+                }
+            }
+        }
+        val openedUrls = mutableListOf<String>()
+
+        composeRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.CLASSIC_BLUE) {
+                AdaptiveMainScaffold(
+                    preferredHomeDestination = DefaultHomeDestination.LATEST,
+                    isNetworkAvailableOnColdStart = true,
+                    currentThemeMode = Wenku8ThemeMode.CLASSIC_BLUE,
+                    onThemeModeSelected = {},
+                    onDefaultHomeSelected = {},
+                    appUpdateCoordinator = fakeCoordinator,
+                    onOpenDirectUpdateUrl = { openedUrls.add(it) },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+
+        // 1. In-app update dialog renders version name, 12.0 MB size, release notes, and "立即更新"
+        composeRule.onNodeWithTag(ProfileAccountTestTags.UPDATE_AVAILABLE_DIALOG).assertIsDisplayed()
+        composeRule.onNodeWithText("12.0 MB", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("新增应用内直接更新体验", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("立即更新").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, fakeCoordinator.startDirectDownloadCalls)
+        assertTrue(openedUrls.isEmpty())
+
+        // 2. Download completes -> direct-flavor Snackbar prompts "立即安装"
+        fakeCoordinator.mutableUiState.value = AppUpdateUiState.ReadyToInstall
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag(MainScaffoldTestTags.UPDATE_READY_SNACKBAR)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeRule.onNodeWithText("立即安装").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, fakeCoordinator.completeUpdateCalls)
+
+        // 3. Missing Android 8+ install permission -> shows guidance dialog and opens Settings
+        fakeCoordinator.mutableAutoPrompt.value = AppUpdateAutoPrompt.InstallPermissionRequired(
+            restrictedByDevicePolicy = false,
+            fallbackDownloadPageUrl = ServerNoticeAndUpdateRepository.BLOG_DOWNLOAD_URL,
+            targetVersionCode = 113,
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(ProfileAccountTestTags.UPDATE_INSTALL_PERMISSION_DIALOG).assertIsDisplayed()
+        composeRule.onNodeWithTag(ProfileAccountTestTags.UPDATE_INSTALL_PERMISSION_CONFIRM_BUTTON).performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, fakeCoordinator.openPermissionSettingsCalls)
+
+        // 4. Device-policy restricted -> offers browser fallback button
+        fakeCoordinator.mutableAutoPrompt.value = AppUpdateAutoPrompt.InstallPermissionRequired(
+            restrictedByDevicePolicy = true,
+            fallbackDownloadPageUrl = ServerNoticeAndUpdateRepository.BLOG_DOWNLOAD_URL,
+            targetVersionCode = 113,
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(ProfileAccountTestTags.UPDATE_INSTALL_PERMISSION_CONFIRM_BUTTON).performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(ServerNoticeAndUpdateRepository.BLOG_DOWNLOAD_URL), openedUrls)
+    }
+
+    @Test
+    fun appUpdateCheckCardSupportsDirectDownloadCancelAndTypedFailureFallback() {
+        var currentState by mutableStateOf<AppUpdateUiState>(
+            AppUpdateUiState.UpdateAvailable(
+                currentVersionCode = 112,
+                targetVersionCode = 113,
+                isPlayStoreManaged = false,
+                downloadPageUrl = ServerNoticeAndUpdateRepository.BLOG_DOWNLOAD_URL,
+                versionName = "2.2.3",
+                supportsInAppDownload = true,
+            ),
+        )
+        var startDirectCalls = 0
+        var cancelCalls = 0
+        val fallbackUrls = mutableListOf<String>()
+
+        composeRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.CLASSIC_BLUE) {
+                AppUpdateCheckCard(
+                    uiState = currentState,
+                    onCheckForUpdate = {},
+                    onCompleteUpdate = {},
+                    isPlayStoreChannel = false,
+                    onStartDirectUpdateDownload = { startDirectCalls++ },
+                    onCancelUpdateDownload = { cancelCalls++ },
+                    onOpenDownloadUrl = { fallbackUrls.add(it) },
+                )
+            }
+        }
+
+        // Direct in-app UpdateAvailable -> "立即更新"
+        composeRule.onNodeWithText("v2.2.3", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag(ProfileAccountTestTags.CHECK_UPDATE_BUTTON).performClick()
+        assertEquals(1, startDirectCalls)
+
+        // Downloading -> displays MB progress and cancel button
+        currentState = AppUpdateUiState.Downloading(
+            bytesDownloaded = 6L * 1024L * 1024L,
+            totalBytes = 12L * 1024L * 1024L,
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("50%", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("6.0 MB", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag(ProfileAccountTestTags.UPDATE_CANCEL_DOWNLOAD_BUTTON).performClick()
+        assertEquals(1, cancelCalls)
+
+        // Failed with typed reason + release-page fallback
+        currentState = AppUpdateUiState.Failed(
+            canOpenPlayStoreFallback = false,
+            fallbackDownloadPageUrl = ServerNoticeAndUpdateRepository.BLOG_DOWNLOAD_URL,
+            failureReason = DirectUpdateFailureReason.BINARY_UNAVAILABLE,
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(ProfileAccountTestTags.UPDATE_DIRECT_FALLBACK_BUTTON)
+            .assertIsDisplayed()
+            .performClick()
+        assertEquals(listOf(ServerNoticeAndUpdateRepository.BLOG_DOWNLOAD_URL), fallbackUrls)
+    }
+
     private class FakeAppUpdateCoordinator(
         override val isPlayStoreChannel: Boolean,
     ) : AppUpdateCoordinator {
@@ -311,6 +461,9 @@ class AppUpdateUiIntegrationTest {
         val dismissCalls = mutableListOf<Boolean>()
         var clearBadgeCalls = 0
         var completeUpdateCalls = 0
+        var startDirectDownloadCalls = 0
+        var cancelDownloadCalls = 0
+        var openPermissionSettingsCalls = 0
 
         override suspend fun checkForUpdate(isUserInitiated: Boolean) {
             checkCalls.add(isUserInitiated)
@@ -320,6 +473,21 @@ class AppUpdateUiIntegrationTest {
         override suspend fun onHostResumed() = Unit
 
         override fun startFlexibleUpdate(launcher: ActivityResultLauncher<IntentSenderRequest>): Boolean = true
+
+        override fun startDirectUpdateDownload(): Boolean {
+            startDirectDownloadCalls++
+            return true
+        }
+
+        override fun cancelUpdateDownload() {
+            cancelDownloadCalls++
+        }
+
+        override fun openInstallPermissionSettings(): Boolean {
+            openPermissionSettingsCalls++
+            mutableAutoPrompt.value = null
+            return true
+        }
 
         override suspend fun onUpdateFlowResult(resultCode: Int) = Unit
 

@@ -13,8 +13,10 @@ import com.google.android.libraries.ads.mobile.sdk.common.ResponseInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.mewx.wenku8.util.CrashReporter
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 /**
@@ -101,6 +103,7 @@ object ServerSupportBannerPreloader {
     private val recycledByPlacement = ConcurrentHashMap<InlineBannerPlacement, RecycledBannerEntry>()
     private val readyCountFlows = InlineBannerPlacement.entries.associateWith { MutableStateFlow(0) }
     private val consentAllowed = AtomicBoolean(false)
+    private val teardownGeneration = AtomicLong(0L)
 
     @Volatile
     internal var client: BannerPreloaderClient = RealBannerPreloaderClient
@@ -177,7 +180,8 @@ object ServerSupportBannerPreloader {
         val safeWidthDp = availableWidthDp.coerceAtLeast(160)
         val existingWidth = activeWidthByPlacement[placement]
         if (existingWidth != null && abs(existingWidth - safeWidthDp) < WIDTH_RECONFIGURE_THRESHOLD_DP) {
-            refreshReadyCountLocked(placement)
+            val expired = synchronized(lock) { refreshReadyCountLocked(placement) }
+            expired?.let(::destroyBannerAdOnMainThread)
             return true
         }
 
@@ -204,24 +208,26 @@ object ServerSupportBannerPreloader {
             bufferSize = bufferSize.coerceAtLeast(1),
         )
 
-        return synchronized(lock) {
+        val adsToDestroy = ArrayList<BannerAd>(2)
+        val started = synchronized(lock) {
             if (!consentAllowed.get()) {
                 return@synchronized false
             }
             val currentWidth = activeWidthByPlacement[placement]
             if (currentWidth != null && abs(currentWidth - safeWidthDp) < WIDTH_RECONFIGURE_THRESHOLD_DP) {
-                refreshReadyCountLocked(placement)
+                refreshReadyCountLocked(placement)?.let(adsToDestroy::add)
                 return@synchronized true
             }
+            teardownGeneration.incrementAndGet()
             if (currentWidth != null) {
                 runCatching { client.destroy(preloadId) }
                 activeWidthByPlacement.remove(placement)
-                discardIncompatibleRecycledLocked(placement, safeWidthDp)
+                discardIncompatibleRecycledLocked(placement, safeWidthDp)?.let(adsToDestroy::add)
             }
 
             val startMonoMs = monotonicTimeMsProvider()
             preloadStartMonoMsByPlacement[placement] = startMonoMs
-            val started = runCatching {
+            val didStart = runCatching {
                 client.start(
                     preloadId = preloadId,
                     config = config,
@@ -230,9 +236,10 @@ object ServerSupportBannerPreloader {
                             val nowMono = monotonicTimeMsProvider()
                             val refStart = preloadStartMonoMsByPlacement.put(placement, nowMono) ?: startMonoMs
                             val elapsedMs = (nowMono - refStart).coerceAtLeast(0L)
-                            synchronized(lock) {
+                            val expired = synchronized(lock) {
                                 refreshReadyCountLocked(placement)
                             }
+                            expired?.let(::destroyBannerAdOnMainThread)
                             runCatching {
                                 Log.d(
                                     TAG,
@@ -243,9 +250,10 @@ object ServerSupportBannerPreloader {
 
                         override fun onAdsExhausted(preloadId: String) {
                             preloadStartMonoMsByPlacement[placement] = monotonicTimeMsProvider()
-                            synchronized(lock) {
+                            val expired = synchronized(lock) {
                                 refreshReadyCountLocked(placement)
                             }
+                            expired?.let(::destroyBannerAdOnMainThread)
                             runCatching {
                                 Log.d(TAG, "Preload buffer exhausted for $placement [id=$preloadId]")
                             }
@@ -255,9 +263,10 @@ object ServerSupportBannerPreloader {
                             val nowMono = monotonicTimeMsProvider()
                             val refStart = preloadStartMonoMsByPlacement.put(placement, nowMono) ?: startMonoMs
                             val elapsedMs = (nowMono - refStart).coerceAtLeast(0L)
-                            synchronized(lock) {
+                            val expired = synchronized(lock) {
                                 refreshReadyCountLocked(placement)
                             }
+                            expired?.let(::destroyBannerAdOnMainThread)
                             runCatching {
                                 Log.d(
                                     TAG,
@@ -271,14 +280,19 @@ object ServerSupportBannerPreloader {
                 runCatching { Log.w(TAG, "BannerAdPreloader.start threw for $placement", t) }
             }.getOrDefault(false)
 
-            if (started) {
+            if (didStart) {
                 activeWidthByPlacement[placement] = safeWidthDp
             } else {
                 preloadStartMonoMsByPlacement.remove(placement)
             }
-            refreshReadyCountLocked(placement)
-            started
+            refreshReadyCountLocked(placement)?.let(adsToDestroy::add)
+            didStart
         }
+        adsToDestroy.forEach(::destroyBannerAdOnMainThread)
+        if (started) {
+            CrashReporter.log("BannerPreloader#start($placement, ${safeWidthDp}dp, buf=${config.bufferSize})")
+        }
+        return started
     }
 
     /**
@@ -300,6 +314,7 @@ object ServerSupportBannerPreloader {
         val safeWidthDp = requestedWidthDp.coerceAtLeast(160)
         val preloadId = preloadIdFor(placement)
         val nowMono = monotonicTimeMsProvider()
+        val adsToDestroy = ArrayList<BannerAd>(2)
         val polled = synchronized(lock) {
             // 1. Prefer a fresh unimpressed recycled ad if width-compatible.
             val recycled = recycledByPlacement[placement]
@@ -309,10 +324,10 @@ object ServerSupportBannerPreloader {
                 val isWidthCompatible = abs(recycled.widthDp - safeWidthDp) < WIDTH_RECONFIGURE_THRESHOLD_DP
                 if (!isFresh) {
                     recycledByPlacement.remove(placement)
-                    runCatching { recycled.bannerAd.destroy() }
+                    adsToDestroy.add(recycled.bannerAd)
                 } else if (isWidthCompatible) {
                     recycledByPlacement.remove(placement)
-                    refreshReadyCountLocked(placement)
+                    refreshReadyCountLocked(placement)?.let(adsToDestroy::add)
                     runCatching {
                         Log.d(TAG, "Preload HIT (recycled unimpressed) for $placement (${safeWidthDp}dp)")
                     }
@@ -340,9 +355,10 @@ object ServerSupportBannerPreloader {
                     preloadStartMonoMsByPlacement[placement] = nowMono
                 }
             }
-            refreshReadyCountLocked(placement)
+            refreshReadyCountLocked(placement)?.let(adsToDestroy::add)
             ad
         }
+        adsToDestroy.forEach(::destroyBannerAdOnMainThread)
         if (polled != null) {
             runCatching { Log.d(TAG, "Preload HIT for $placement (${safeWidthDp}dp)") }
         }
@@ -354,7 +370,7 @@ object ServerSupportBannerPreloader {
      * before the ad was ever displayed does not waste preloaded inventory.
      *
      * If consent has been revoked or another unimpressed ad is already stashed, the displaced ad
-     * is destroyed cleanly.
+     * is destroyed cleanly on the Main thread.
      */
     fun recycleUnimpressedAd(
         placement: InlineBannerPlacement,
@@ -362,10 +378,12 @@ object ServerSupportBannerPreloader {
         bannerAd: BannerAd,
     ) {
         val safeWidthDp = widthDp.coerceAtLeast(160)
+        val adsToDestroy = ArrayList<BannerAd>(2)
+        var recycled = false
         synchronized(lock) {
             if (!consentAllowed.get()) {
-                runCatching { bannerAd.destroy() }
-                return
+                adsToDestroy.add(bannerAd)
+                return@synchronized
             }
             val previous = recycledByPlacement.put(
                 placement,
@@ -376,12 +394,16 @@ object ServerSupportBannerPreloader {
                 ),
             )
             if (previous != null && previous.bannerAd !== bannerAd) {
-                runCatching { previous.bannerAd.destroy() }
+                adsToDestroy.add(previous.bannerAd)
             }
-            refreshReadyCountLocked(placement)
+            refreshReadyCountLocked(placement)?.let(adsToDestroy::add)
+            recycled = true
         }
-        runCatching {
-            Log.d(TAG, "Recycled unimpressed banner for $placement (${safeWidthDp}dp)")
+        adsToDestroy.forEach(::destroyBannerAdOnMainThread)
+        if (recycled) {
+            runCatching {
+                Log.d(TAG, "Recycled unimpressed banner for $placement (${safeWidthDp}dp)")
+            }
         }
     }
 
@@ -417,37 +439,56 @@ object ServerSupportBannerPreloader {
 
     fun stopPlacement(placement: InlineBannerPlacement) {
         val preloadId = preloadIdFor(placement)
-        synchronized(lock) {
+        val (recycledToDestroy, expectedGen) = synchronized(lock) {
             activeWidthByPlacement.remove(placement)
             preloadStartMonoMsByPlacement.remove(placement)
-            recycledByPlacement.remove(placement)?.let { runCatching { it.bannerAd.destroy() } }
-            runCatching { client.destroy(preloadId) }
-            refreshReadyCountLocked(placement)
+            val recycled = recycledByPlacement.remove(placement)?.bannerAd
+            readyCountFlows.getValue(placement).value = 0
+            recycled to teardownGeneration.incrementAndGet()
+        }
+        runOnMainThread {
+            recycledToDestroy?.let { runCatching { it.destroy() } }
+            if (teardownGeneration.get() == expectedGen || !activeWidthByPlacement.containsKey(placement)) {
+                runCatching { client.destroy(preloadId) }
+            }
         }
     }
 
     fun destroyAll() {
-        synchronized(lock) {
+        val (recycledSnapshot, expectedGen) = synchronized(lock) {
             activeWidthByPlacement.clear()
             preloadStartMonoMsByPlacement.clear()
-            val recycledSnapshot = recycledByPlacement.values.toList()
+            val snapshot = recycledByPlacement.values.toList()
             recycledByPlacement.clear()
-            recycledSnapshot.forEach { runCatching { it.bannerAd.destroy() } }
-            runCatching { client.destroyAll() }
             InlineBannerPlacement.entries.forEach { readyCountFlows.getValue(it).value = 0 }
+            snapshot to teardownGeneration.incrementAndGet()
+        }
+        runOnMainThread {
+            recycledSnapshot.forEach { runCatching { it.bannerAd.destroy() } }
+            if (teardownGeneration.get() == expectedGen) {
+                runCatching { client.destroyAll() }
+            }
         }
     }
 
-    private fun discardIncompatibleRecycledLocked(placement: InlineBannerPlacement, safeWidthDp: Int) {
-        val existing = recycledByPlacement[placement] ?: return
+    private fun destroyBannerAdOnMainThread(bannerAd: BannerAd) {
+        runOnMainThread {
+            runCatching { bannerAd.destroy() }
+        }
+    }
+
+    private fun discardIncompatibleRecycledLocked(placement: InlineBannerPlacement, safeWidthDp: Int): BannerAd? {
+        val existing = recycledByPlacement[placement] ?: return null
         if (abs(existing.widthDp - safeWidthDp) >= WIDTH_RECONFIGURE_THRESHOLD_DP) {
             recycledByPlacement.remove(placement)
-            runCatching { existing.bannerAd.destroy() }
+            return existing.bannerAd
         }
+        return null
     }
 
-    private fun refreshReadyCountLocked(placement: InlineBannerPlacement) {
+    private fun refreshReadyCountLocked(placement: InlineBannerPlacement): BannerAd? {
         val nowMono = monotonicTimeMsProvider()
+        var expiredToDestroy: BannerAd? = null
         val recycledCount = recycledByPlacement[placement]?.let { entry ->
             if (nowMono >= entry.recycledAtMonoMs &&
                 (nowMono - entry.recycledAtMonoMs) <= RECYCLED_AD_TTL_MS
@@ -455,7 +496,7 @@ object ServerSupportBannerPreloader {
                 1
             } else {
                 recycledByPlacement.remove(placement)
-                runCatching { entry.bannerAd.destroy() }
+                expiredToDestroy = entry.bannerAd
                 0
             }
         } ?: 0
@@ -466,22 +507,25 @@ object ServerSupportBannerPreloader {
             0
         }
         readyCountFlows.getValue(placement).value = sdkCount + recycledCount
+        return expiredToDestroy
     }
 
     internal fun resetForTests() {
-        synchronized(lock) {
+        val recycledSnapshot = synchronized(lock) {
             activeWidthByPlacement.clear()
             preloadStartMonoMsByPlacement.clear()
-            val recycledSnapshot = recycledByPlacement.values.toList()
+            val snapshot = recycledByPlacement.values.toList()
             recycledByPlacement.clear()
-            recycledSnapshot.forEach { runCatching { it.bannerAd.destroy() } }
             consentAllowed.set(false)
+            teardownGeneration.set(0L)
             client = RealBannerPreloaderClient
             isOnlineProvider = { hasActiveInternetCapability(it) }
             isGmsReadyProvider = { isGooglePlayServicesReady(it) }
             isDebugBuildProvider = { org.mewx.wenku8.BuildConfig.DEBUG }
             monotonicTimeMsProvider = { SystemClock.elapsedRealtime() }
             InlineBannerPlacement.entries.forEach { readyCountFlows.getValue(it).value = 0 }
+            snapshot
         }
+        recycledSnapshot.forEach { destroyBannerAdOnMainThread(it.bannerAd) }
     }
 }

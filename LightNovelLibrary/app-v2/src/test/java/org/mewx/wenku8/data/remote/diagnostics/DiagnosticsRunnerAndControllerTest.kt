@@ -924,6 +924,478 @@ class DiagnosticsRunnerAndControllerTest {
         assertEquals("162.159.135.88", cellActive.selectedIpLiteral)
     }
 
+    @Test
+    fun discoverPreservesWinningCandidateWhenLaterPeersTimeoutAndRetriesStaleWarmSocket() = runBlocking {
+        val nowWall = 1_762_740_000_000L
+        val monoClock = AtomicLong(10_000L)
+        val networkFlow = MutableStateFlow(
+            NetworkSnapshot(
+                internalNetworkHandleKey = "cell-cmcc",
+                isConnected = true,
+                underlyingTransports = setOf(UnderlyingTransportKind.CELLULAR),
+                isVpnActive = false,
+                isMetered = true,
+            ),
+        )
+        val fakeObserver = object : NetworkConnectivityObserver {
+            override fun currentSnapshot(): NetworkSnapshot = networkFlow.value
+            override fun observeDefaultNetworkSnapshots(): Flow<NetworkSnapshot> = networkFlow
+        }
+
+        val manifestRepo = ManifestRepository(
+            localStore = routingLocalStore,
+            wallClockEpochMillis = { nowWall },
+            monotonicClockMillis = { monoClock.get() },
+        )
+        manifestRepo.ingestManifestPayload(
+            rawJson = """
+                {
+                  "schema": "wenku8-ip-candidates-v1",
+                  "revision": "rev-warm-resilience",
+                  "hostname": "wenku8-relay.mewx.org",
+                  "enabled": true,
+                  "minAppVersionCode": 0,
+                  "rolloutPermille": 1000,
+                  "issuedAt": "2025-11-10T00:00:00Z",
+                  "expiresAt": "2025-11-10T12:00:00Z",
+                  "candidates": [
+                    { "id": "cf-v4-winner", "ip": "162.159.135.88" },
+                    { "id": "cf-v4-dead-1", "ip": "104.21.48.10" },
+                    { "id": "cf-v4-dead-2", "ip": "104.21.48.11" },
+                    { "id": "cf-v6-dead-3", "ip": "2606:4700:3030::11" }
+                  ]
+                }
+            """.trimIndent(),
+            expectedRelayHostname = "wenku8-relay.mewx.org",
+        )
+
+        var warmAttempts = 0
+        var deadProbes = 0
+        val transport = object : DiagnosticsProbeTransport {
+            override suspend fun executeProbe(
+                endpoint: ValidatedRelayEndpoint,
+                armConfig: ProbeArmConfig,
+                sampleIndex: Int,
+                explicitNonce: String?,
+            ): ProbeSampleResult {
+                val candidateId = (armConfig.dnsPolicy as? ProbeDnsPolicy.PinnedCandidate)?.candidateId
+                val isWarm = armConfig.armId.startsWith("discover_warm:")
+                if (candidateId == "cf-v4-winner") {
+                    monoClock.addAndGet(120L)
+                    if (isWarm) {
+                        warmAttempts += 1
+                        // First warm attempt sees a NAT-closed idle socket (reused=false),
+                        // second back-to-back attempt reuses the freshly opened socket (reused=true)!
+                        return syntheticProbeSample(
+                            index = sampleIndex,
+                            armId = armConfig.armId,
+                            candidateId = candidateId,
+                            succeeded = true,
+                            elapsedMs = 95L,
+                            reused = warmAttempts >= 2,
+                        )
+                    }
+                    return syntheticProbeSample(
+                        index = sampleIndex,
+                        armId = armConfig.armId,
+                        candidateId = candidateId,
+                        succeeded = true,
+                        elapsedMs = 120L,
+                        reused = false,
+                    )
+                }
+                deadProbes += 1
+                // Simulate 8s blackhole timeouts pushing screening past 16s
+                monoClock.addAndGet(8_000L)
+                return syntheticProbeSample(
+                    index = sampleIndex,
+                    armId = armConfig.armId,
+                    candidateId = candidateId,
+                    succeeded = false,
+                    elapsedMs = 8_000L,
+                    reused = false,
+                )
+            }
+        }
+
+        val controller = RelayRouteController(
+            applicationScope = storeScope,
+            endpointResolutionProvider = { DiagnosticsEndpointResolution.Available(testEndpoint) },
+            probeTransport = transport,
+            manifestRepository = manifestRepo,
+            routingLocalStore = routingLocalStore,
+            networkObserver = fakeObserver,
+            autoProbeGapMillis = 0L,
+            networkTransitionDebounceMillis = 0L,
+            initialAutoOptimizeEnabled = true,
+            allowAutoSelectOnEnable = true,
+            monotonicClockMillis = { monoClock.get() },
+            wallClockEpochMillis = { nowWall },
+        )
+
+        assertEquals(0L, controller.activeEdgeRouteGeneration.value)
+        val recorded = controller.discoverAndRecordPreferredCandidate(
+            applyIfEnabled = true,
+            invokedFromManualCheck = false,
+            userInitiated = true,
+            optInRouteEstablishment = true,
+        )
+        assertNotNull("Winner must not be discarded when later dead peers time out", recorded)
+        assertEquals("cf-v4-winner", recorded!!.candidateId)
+        assertEquals("Must retry stale warm socket once back-to-back", 2, warmAttempts)
+        assertTrue("Early stop after 2 consecutive dead peers must skip remaining dead peers", deadProbes <= 2)
+        assertTrue(controller.uiState.value is AutoRoutingModeState.OptimizedRouteActive)
+        assertTrue(
+            "activeEdgeRouteGeneration must advance when preferred IP activates",
+            controller.activeEdgeRouteGeneration.value > 0L,
+        )
+    }
+
+    @Test
+    fun coldStartOptInDiscoverySurvivesPowerSaveAndHungForegroundCallAndMediaRecoveryTriggersLease() = runBlocking {
+        val nowWall = 1_762_740_000_000L
+        val monoClock = AtomicLong(20_000L)
+        val networkFlow = MutableStateFlow(
+            NetworkSnapshot(
+                internalNetworkHandleKey = "cell-powersave",
+                isConnected = true,
+                underlyingTransports = setOf(UnderlyingTransportKind.CELLULAR),
+                isVpnActive = false,
+                isMetered = true,
+                isPowerSaveMode = true,
+                isDataSaverRestricted = true,
+            ),
+        )
+        val fakeObserver = object : NetworkConnectivityObserver {
+            override fun currentSnapshot(): NetworkSnapshot = networkFlow.value
+            override fun observeDefaultNetworkSnapshots(): Flow<NetworkSnapshot> = networkFlow
+        }
+
+        val manifestRepo = ManifestRepository(
+            localStore = routingLocalStore,
+            wallClockEpochMillis = { nowWall },
+            monotonicClockMillis = { monoClock.get() },
+        )
+        manifestRepo.ingestManifestPayload(
+            rawJson = """
+                {
+                  "schema": "wenku8-ip-candidates-v1",
+                  "revision": "rev-cold-start",
+                  "hostname": "wenku8-relay.mewx.org",
+                  "enabled": true,
+                  "minAppVersionCode": 0,
+                  "rolloutPermille": 1000,
+                  "issuedAt": "2025-11-10T00:00:00Z",
+                  "expiresAt": "2025-11-10T12:00:00Z",
+                  "candidates": [
+                    { "id": "cf-v4-good", "ip": "162.159.135.88" }
+                  ]
+                }
+            """.trimIndent(),
+            expectedRelayHostname = "wenku8-relay.mewx.org",
+        )
+
+        var bypassesClearedCount = 0
+        val transport = object : DiagnosticsProbeTransport {
+            override suspend fun executeProbe(
+                endpoint: ValidatedRelayEndpoint,
+                armConfig: ProbeArmConfig,
+                sampleIndex: Int,
+                explicitNonce: String?,
+            ): ProbeSampleResult {
+                val candidateId = (armConfig.dnsPolicy as? ProbeDnsPolicy.PinnedCandidate)?.candidateId
+                val isWarm = armConfig.armId.startsWith("discover_warm:")
+                return syntheticProbeSample(
+                    index = sampleIndex,
+                    armId = armConfig.armId,
+                    candidateId = candidateId,
+                    succeeded = true,
+                    elapsedMs = if (isWarm) 70L else 85L,
+                    reused = isWarm,
+                )
+            }
+        }
+
+        val controller = RelayRouteController(
+            applicationScope = storeScope,
+            endpointResolutionProvider = { DiagnosticsEndpointResolution.Available(testEndpoint) },
+            probeTransport = transport,
+            manifestRepository = manifestRepo,
+            routingLocalStore = routingLocalStore,
+            networkObserver = fakeObserver,
+            autoProbeGapMillis = 0L,
+            networkTransitionDebounceMillis = 0L,
+            directFailureRecoveryCooldownMillis = 1_000L,
+            onRouteBypassesShouldClear = { bypassesClearedCount += 1 },
+            initialAutoOptimizeEnabled = false,
+            allowAutoSelectOnEnable = true,
+            monotonicClockMillis = { monoClock.addAndGet(100L) },
+            wallClockEpochMillis = { nowWall },
+        )
+
+        // Simulate hung foreground System DNS API call + Power Save Mode during cold start
+        controller.onForegroundCallStarted()
+        controller.setAutoOptimizeEnabled(true)
+
+        val active = kotlinx.coroutines.withTimeout(5_000L) {
+            controller.uiState.first { it is AutoRoutingModeState.OptimizedRouteActive }
+        } as AutoRoutingModeState.OptimizedRouteActive
+        assertEquals("cf-v4-good", active.candidateId)
+        val genAfterColdStart = controller.activeEdgeRouteGeneration.value
+        assertTrue(genAfterColdStart > 0L)
+        controller.onForegroundCallFinished()
+
+        // Reset clears bypasses and drops lease without immediately running discovery
+        controller.resetToDefaultAndReevaluate(triggerTournamentNow = false)
+        assertTrue("resetToDefaultAndReevaluate must clear host bypasses", bypassesClearedCount >= 1)
+        assertNull(controller.currentActiveEdgeRouteOrNull())
+
+        // Direct image/media failure triggers bounded recovery and advances activeEdgeRouteGeneration
+        controller.triggerRecoveryIfEnabledWithoutLease()
+        val recovered = kotlinx.coroutines.withTimeout(5_000L) {
+            controller.uiState.first { it is AutoRoutingModeState.OptimizedRouteActive }
+        } as AutoRoutingModeState.OptimizedRouteActive
+        assertEquals("cf-v4-good", recovered.candidateId)
+        assertTrue(controller.activeEdgeRouteGeneration.value > genAfterColdStart)
+    }
+
+    @Test
+    fun quickCheckReplacesActiveCandidateWhenSuccessRateBelowFiftyPercent() = runBlocking {
+        val nowWall = 1_762_740_000_000L
+        val monoClock = AtomicLong(30_000L)
+        val networkFlow = MutableStateFlow(
+            NetworkSnapshot(
+                internalNetworkHandleKey = "cell-degraded",
+                isConnected = true,
+                underlyingTransports = setOf(UnderlyingTransportKind.CELLULAR),
+                isVpnActive = false,
+                isMetered = true,
+            ),
+        )
+        val fakeObserver = object : NetworkConnectivityObserver {
+            override fun currentSnapshot(): NetworkSnapshot = networkFlow.value
+            override fun observeDefaultNetworkSnapshots(): Flow<NetworkSnapshot> = networkFlow
+        }
+        val manifestRepo = ManifestRepository(
+            localStore = routingLocalStore,
+            wallClockEpochMillis = { nowWall },
+            monotonicClockMillis = { monoClock.get() },
+        )
+        manifestRepo.ingestManifestPayload(
+            rawJson = """
+                {
+                  "schema": "wenku8-ip-candidates-v1",
+                  "revision": "rev-degraded-reselect",
+                  "hostname": "wenku8-relay.mewx.org",
+                  "enabled": true,
+                  "minAppVersionCode": 0,
+                  "rolloutPermille": 1000,
+                  "issuedAt": "2025-11-10T00:00:00Z",
+                  "expiresAt": "2025-11-10T12:00:00Z",
+                  "candidates": [
+                    { "id": "cf-v4-flaky", "ip": "104.21.48.20" },
+                    { "id": "cf-v4-healthy", "ip": "162.159.135.99" }
+                  ]
+                }
+            """.trimIndent(),
+            expectedRelayHostname = "wenku8-relay.mewx.org",
+        )
+
+        var flakyInQuickCheck = false
+        val transport = object : DiagnosticsProbeTransport {
+            override suspend fun executeProbe(
+                endpoint: ValidatedRelayEndpoint,
+                armConfig: ProbeArmConfig,
+                sampleIndex: Int,
+                explicitNonce: String?,
+            ): ProbeSampleResult {
+                val candidateId = (armConfig.dnsPolicy as? ProbeDnsPolicy.PinnedCandidate)?.candidateId
+                val isWarm = armConfig.armId.startsWith("discover_warm:")
+                if (candidateId == "cf-v4-flaky") {
+                    if (flakyInQuickCheck) {
+                        // Only 3/10 succeed (30% < 50% threshold) -> must trigger replacement!
+                        val ok = sampleIndex <= 3
+                        return syntheticProbeSample(
+                            index = sampleIndex,
+                            armId = armConfig.armId,
+                            candidateId = candidateId,
+                            succeeded = ok,
+                            elapsedMs = if (ok) 150L else 3_000L,
+                            reused = ok && sampleIndex > 1,
+                        )
+                    }
+                    return syntheticProbeSample(
+                        index = sampleIndex,
+                        armId = armConfig.armId,
+                        candidateId = candidateId,
+                        succeeded = true,
+                        elapsedMs = 60L,
+                        reused = isWarm,
+                    )
+                }
+                return syntheticProbeSample(
+                    index = sampleIndex,
+                    armId = armConfig.armId,
+                    candidateId = candidateId,
+                    succeeded = true,
+                    elapsedMs = 95L,
+                    reused = isWarm,
+                )
+            }
+        }
+
+        val controller = RelayRouteController(
+            applicationScope = storeScope,
+            endpointResolutionProvider = { DiagnosticsEndpointResolution.Available(testEndpoint) },
+            probeTransport = transport,
+            manifestRepository = manifestRepo,
+            routingLocalStore = routingLocalStore,
+            networkObserver = fakeObserver,
+            autoProbeGapMillis = 0L,
+            networkTransitionDebounceMillis = 0L,
+            initialAutoOptimizeEnabled = true,
+            allowAutoSelectOnEnable = true,
+            monotonicClockMillis = { monoClock.get() },
+            wallClockEpochMillis = { nowWall },
+        )
+
+        // Initially selects `cf-v4-flaky` because it is faster (60ms vs 95ms)
+        val first = controller.discoverAndRecordPreferredCandidate(
+            applyIfEnabled = true,
+            invokedFromManualCheck = true,
+            userInitiated = true,
+        )
+        assertEquals("cf-v4-flaky", first?.candidateId)
+
+        // Now `cf-v4-flaky` degrades to 30% success rate; Quick Check must quarantine it & switch!
+        flakyInQuickCheck = true
+        val runner = DiagnosticsRunner(
+            probeTransport = transport,
+            networkObserver = fakeObserver,
+            monotonicClockMillis = { monoClock.get() },
+            wallClockEpochMillis = { nowWall },
+        )
+        val vm = org.mewx.wenku8.ui.diagnostics.NetworkDiagnosticsViewModel(
+            endpointResolutionProvider = { DiagnosticsEndpointResolution.Available(testEndpoint) },
+            diagnosticsRunner = runner,
+            relayRouteController = controller,
+            networkObserver = fakeObserver,
+            quickCheckInterSampleGapMillis = 0L,
+            comparisonInterSampleGapMillis = 0L,
+        )
+        vm.startQuickCheck()
+
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (System.currentTimeMillis() < deadline) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            val cur = controller.uiState.value
+            if (cur is AutoRoutingModeState.OptimizedRouteActive && cur.candidateId == "cf-v4-healthy") {
+                break
+            }
+            Thread.sleep(20L)
+        }
+        val switched = controller.uiState.value as AutoRoutingModeState.OptimizedRouteActive
+        assertEquals("cf-v4-healthy", switched.candidateId)
+        assertEquals("162.159.135.99", switched.selectedIpLiteral)
+    }
+
+    @Test
+    fun duplicateAutoOptimizeToggleWhileDiscoveryRunningPreservesComparingConnectionsState() = runBlocking {
+        val nowWall = 1_762_740_000_000L
+        val monoClock = AtomicLong(10_000L)
+        val networkFlow = MutableStateFlow(
+            NetworkSnapshot(
+                internalNetworkHandleKey = "cell-dup-toggle",
+                isConnected = true,
+                underlyingTransports = setOf(UnderlyingTransportKind.CELLULAR),
+            ),
+        )
+        val fakeObserver = object : NetworkConnectivityObserver {
+            override fun currentSnapshot(): NetworkSnapshot = networkFlow.value
+            override fun observeDefaultNetworkSnapshots(): Flow<NetworkSnapshot> = networkFlow
+        }
+        val manifestRepo = ManifestRepository(
+            localStore = routingLocalStore,
+            wallClockEpochMillis = { nowWall },
+            monotonicClockMillis = { monoClock.get() },
+        )
+        manifestRepo.ingestManifestPayload(
+            rawJson = """
+                {
+                  "schema": "wenku8-ip-candidates-v1",
+                  "revision": "rev-dup-toggle",
+                  "hostname": "wenku8-relay.mewx.org",
+                  "enabled": true,
+                  "minAppVersionCode": 0,
+                  "rolloutPermille": 1000,
+                  "issuedAt": "2025-11-10T00:00:00Z",
+                  "expiresAt": "2025-11-10T12:00:00Z",
+                  "candidates": [
+                    { "id": "cf-v4-slow-gate", "ip": "162.159.135.77" }
+                  ]
+                }
+            """.trimIndent(),
+            expectedRelayHostname = "wenku8-relay.mewx.org",
+        )
+        val probeGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val transport = object : DiagnosticsProbeTransport {
+            override suspend fun executeProbe(
+                endpoint: ValidatedRelayEndpoint,
+                armConfig: ProbeArmConfig,
+                sampleIndex: Int,
+                explicitNonce: String?,
+            ): ProbeSampleResult {
+                probeGate.await()
+                val candidateId = (armConfig.dnsPolicy as? ProbeDnsPolicy.PinnedCandidate)?.candidateId
+                return syntheticProbeSample(
+                    index = sampleIndex,
+                    armId = armConfig.armId,
+                    candidateId = candidateId,
+                    succeeded = true,
+                    elapsedMs = 70L,
+                    reused = armConfig.armId.startsWith("discover_warm:"),
+                )
+            }
+        }
+        val controller = RelayRouteController(
+            applicationScope = storeScope,
+            endpointResolutionProvider = { DiagnosticsEndpointResolution.Available(testEndpoint) },
+            probeTransport = transport,
+            manifestRepository = manifestRepo,
+            routingLocalStore = routingLocalStore,
+            networkObserver = fakeObserver,
+            autoProbeGapMillis = 0L,
+            initialAutoOptimizeEnabled = false,
+            allowAutoSelectOnEnable = true,
+            monotonicClockMillis = { monoClock.get() },
+            wallClockEpochMillis = { nowWall },
+        )
+
+        // First user toggle launches discovery and enters ComparingConnections
+        controller.onUserToggledAutoOptimize(true)
+        assertTrue(controller.uiState.value is AutoRoutingModeState.ComparingConnections)
+
+        // Second duplicate toggle + DataStore echo while discovery is still in flight MUST NOT
+        // clobber ComparingConnections back to EnabledUsingDefault!
+        controller.onUserToggledAutoOptimize(true)
+        controller.setAutoOptimizeEnabled(true)
+        assertTrue(
+            "Duplicate enable calls while discovery runs must preserve ComparingConnections",
+            controller.uiState.value is AutoRoutingModeState.ComparingConnections,
+        )
+
+        // Release discovery gate -> activates cleanly!
+        probeGate.complete(Unit)
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (System.currentTimeMillis() < deadline &&
+            controller.uiState.value !is AutoRoutingModeState.OptimizedRouteActive
+        ) {
+            Thread.sleep(10L)
+        }
+        assertTrue(controller.uiState.value is AutoRoutingModeState.OptimizedRouteActive)
+        assertTrue(controller.activeEdgeRouteGeneration.value > 0L)
+    }
+
     private fun syntheticProbeSample(
         index: Int,
         armId: String,

@@ -1,13 +1,23 @@
 package org.mewx.wenku8.data.repository
 
+import android.content.ContentResolver
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
 import androidx.room.withTransaction
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.mewx.wenku8.api.Wenku8API
@@ -25,6 +35,7 @@ import org.mewx.wenku8.data.local.db.entity.SearchHistoryEntity
 import org.mewx.wenku8.data.local.db.entity.VolumeEntity
 import org.mewx.wenku8.data.local.preferences.UserPreferencesRepository
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
+import org.mewx.wenku8.reader.model.ReaderBackgroundScrimLevel
 import org.mewx.wenku8.reader.model.ReaderColumnMode
 import org.mewx.wenku8.reader.model.ReaderPageTurnMode
 import org.mewx.wenku8.reader.model.ReaderPaperPreset
@@ -68,6 +79,17 @@ data class BackupImportSummary(
     val restoredImageFiles: Int,
 )
 
+enum class BackupArchiveActiveOperation {
+    EXPORTING,
+    IMPORTING,
+}
+
+sealed interface BackupArchiveOperationOutcome {
+    data class ExportSucceeded(val summary: BackupExportSummary) : BackupArchiveOperationOutcome
+    data class ImportSucceeded(val summary: BackupImportSummary) : BackupArchiveOperationOutcome
+    data object Failed : BackupArchiveOperationOutcome
+}
+
 /**
  * Portable `.wk8backup.zip` Export & Smart-Merge Import engine (`docs/designs/v2/09` §6).
  *
@@ -89,7 +111,143 @@ class BackupArchiveRepository(
     private val cacheRootProvider: () -> File,
     private val assetRootsProvider: () -> List<File>,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val applicationScope: CoroutineScope? = null,
 ) {
+    private val operationMutex = Mutex()
+    private val _activeOperationFlow = MutableStateFlow<BackupArchiveActiveOperation?>(null)
+    val activeOperationFlow: StateFlow<BackupArchiveActiveOperation?> = _activeOperationFlow.asStateFlow()
+
+    private val _operationOutcomeFlow = MutableStateFlow<BackupArchiveOperationOutcome?>(null)
+    val operationOutcomeFlow: StateFlow<BackupArchiveOperationOutcome?> = _operationOutcomeFlow.asStateFlow()
+
+    val hasApplicationScope: Boolean
+        get() = applicationScope != null
+
+    fun clearOperationOutcome() {
+        _operationOutcomeFlow.value = null
+    }
+
+    /**
+     * Runs a SAF backup export on [applicationScope] so navigating away from Storage & Backup
+     * settings never cancels a large `FULL_ARCHIVE` ZIP mid-write (`Issue #252`).
+     */
+    fun startExportToContentUri(
+        contentResolver: ContentResolver,
+        uri: Uri,
+        mode: BackupArchiveMode,
+    ): Job? {
+        val scope = applicationScope ?: return null
+        if (!operationMutex.tryLock()) return null
+        _operationOutcomeFlow.value = null
+        _activeOperationFlow.value = BackupArchiveActiveOperation.EXPORTING
+        val job = try {
+            scope.launch {
+                try {
+                    val result = exportToContentUri(
+                        contentResolver = contentResolver,
+                        uri = uri,
+                        mode = mode,
+                    )
+                    _operationOutcomeFlow.value = result.fold(
+                        onSuccess = { BackupArchiveOperationOutcome.ExportSucceeded(it) },
+                        onFailure = { BackupArchiveOperationOutcome.Failed },
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    _operationOutcomeFlow.value = BackupArchiveOperationOutcome.Failed
+                }
+            }
+        } catch (t: Throwable) {
+            _activeOperationFlow.value = null
+            operationMutex.unlock()
+            throw t
+        }
+        job.invokeOnCompletion {
+            _activeOperationFlow.value = null
+            operationMutex.unlock()
+        }
+        return job
+    }
+
+    /**
+     * Runs a SAF backup smart-merge import on [applicationScope] so navigating away from
+     * Storage & Backup settings never aborts an in-progress import (`Issue #252`).
+     */
+    fun startImportFromContentUri(
+        contentResolver: ContentResolver,
+        uri: Uri,
+    ): Job? {
+        val scope = applicationScope ?: return null
+        if (!operationMutex.tryLock()) return null
+        _operationOutcomeFlow.value = null
+        _activeOperationFlow.value = BackupArchiveActiveOperation.IMPORTING
+        val job = try {
+            scope.launch {
+                try {
+                    val result = importFromContentUri(
+                        contentResolver = contentResolver,
+                        uri = uri,
+                    )
+                    _operationOutcomeFlow.value = result.fold(
+                        onSuccess = { BackupArchiveOperationOutcome.ImportSucceeded(it) },
+                        onFailure = { BackupArchiveOperationOutcome.Failed },
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    _operationOutcomeFlow.value = BackupArchiveOperationOutcome.Failed
+                }
+            }
+        } catch (t: Throwable) {
+            _activeOperationFlow.value = null
+            operationMutex.unlock()
+            throw t
+        }
+        job.invokeOnCompletion {
+            _activeOperationFlow.value = null
+            operationMutex.unlock()
+        }
+        return job
+    }
+
+    internal suspend fun exportToContentUri(
+        contentResolver: ContentResolver,
+        uri: Uri,
+        mode: BackupArchiveMode,
+        dispatcher: CoroutineDispatcher = ioDispatcher,
+    ): Result<BackupExportSummary> = withContext(dispatcher) {
+        try {
+            val outStream = contentResolver.openOutputStream(uri)
+                ?: return@withContext Result.failure(IOException("Unable to open output stream for $uri"))
+            outStream.use { stream ->
+                exportBackupArchive(
+                    mode = mode,
+                    destinationStream = stream,
+                )
+            }
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            Result.failure(t)
+        }
+    }
+
+    internal suspend fun importFromContentUri(
+        contentResolver: ContentResolver,
+        uri: Uri,
+        dispatcher: CoroutineDispatcher = ioDispatcher,
+    ): Result<BackupImportSummary> = withContext(dispatcher) {
+        try {
+            val inStream = contentResolver.openInputStream(uri)
+                ?: return@withContext Result.failure(IOException("Unable to open input stream for $uri"))
+            inStream.use { stream ->
+                importBackupArchiveSmartMerge(stream)
+            }
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            Result.failure(t)
+        }
+    }
     companion object {
         const val BACKUP_SCHEMA_ID: String = "wenku8-v2-backup-v1"
         const val ENTRY_MANIFEST_JSON: String = "manifest.json"
@@ -102,6 +260,9 @@ class BackupArchiveRepository(
             "avatar.jpg",
             "notice_dismissed.sha256",
             "network_routing_local.preferences_pb",
+            org.mewx.wenku8.data.donor.DonorEntitlementStore.ENTITLEMENT_FILE_NAME,
+            org.mewx.wenku8.data.donor.AndroidDonorDeviceKeyManager.KEY_FILE_NAME,
+            org.mewx.wenku8.data.donor.AndroidDonorDeviceKeyManager.LEGACY_FALLBACK_KEY_FILE_NAME,
         )
 
         fun suggestedFileName(mode: BackupArchiveMode, nowMs: Long = System.currentTimeMillis()): String {
@@ -711,11 +872,23 @@ class BackupArchiveRepository(
             put("readerLineDistanceDp", prefs.readerLineDistanceDp)
             put("readerParagraphDistanceDp", prefs.readerParagraphDistanceDp)
             put("readerPageEdgeDistanceDp", prefs.readerPageEdgeDistanceDp)
+            put("readerCaptionAutoAvoidCorners", prefs.readerCaptionAutoAvoidCorners)
+            put("readerCaptionHeaderHorizontalInsetDp", prefs.readerCaptionHeaderHorizontalInsetDp)
+            put("readerCaptionHeaderVerticalInsetDp", prefs.readerCaptionHeaderVerticalInsetDp)
+            put("readerCaptionFooterHorizontalInsetDp", prefs.readerCaptionFooterHorizontalInsetDp)
+            put("readerCaptionFooterVerticalInsetDp", prefs.readerCaptionFooterVerticalInsetDp)
             put("readerCustomFontToken", portableCustomToken(prefs.readerCustomFontPath, CustomAssetSlot.READER_FONT))
             put("readerCustomBgToken", portableCustomToken(prefs.readerCustomBackgroundPath, CustomAssetSlot.READER_BACKGROUND))
+            put("readerCustomBackgroundEnabled", prefs.readerCustomBackgroundEnabled)
+            put("readerCustomBackgroundIsDark", prefs.readerCustomBackgroundIsDark)
+            put("readerCustomBackgroundScrimLevel", prefs.readerCustomBackgroundScrimLevel.name)
+            put("readerDayTextColorArgb", prefs.readerDayTextColorArgb)
+            put("readerNightTextColorArgb", prefs.readerNightTextColorArgb)
             put("readerPageTurnMode", prefs.readerPageTurnMode.name)
             put("readerColumnMode", prefs.readerColumnMode.name)
             put("readerPaperPreset", prefs.readerPaperPreset.name)
+            put("lastDayPaperPreset", prefs.lastDayPaperPreset.name)
+            put("lastNightPaperPreset", prefs.lastNightPaperPreset.name)
             put("readerKeepScreenOn", prefs.readerKeepScreenOn)
             put("readerEdgeBrightnessDragEnabled", prefs.readerEdgeBrightnessDragEnabled)
             put("volumeKeyPagingEnabled", prefs.volumeKeyPagingEnabled)
@@ -771,6 +944,26 @@ class BackupArchiveRepository(
         val paperPreset = runCatching {
             ReaderPaperPreset.valueOf(obj.optString("readerPaperPreset", fallbackPrefs.readerPaperPreset.name))
         }.getOrDefault(fallbackPrefs.readerPaperPreset)
+        val lastDayPaperPreset = runCatching {
+            ReaderPaperPreset.valueOf(obj.optString("lastDayPaperPreset", fallbackPrefs.lastDayPaperPreset.name))
+        }.getOrDefault(fallbackPrefs.lastDayPaperPreset).takeIf { !it.isDark } ?: ReaderPaperPreset.PARCHMENT
+        val lastNightPaperPreset = runCatching {
+            ReaderPaperPreset.valueOf(obj.optString("lastNightPaperPreset", fallbackPrefs.lastNightPaperPreset.name))
+        }.getOrDefault(fallbackPrefs.lastNightPaperPreset).takeIf { it.isDark } ?: ReaderPaperPreset.CARBON_NIGHT
+        val customBgScrimLevel = runCatching {
+            ReaderBackgroundScrimLevel.valueOf(
+                obj.optString("readerCustomBackgroundScrimLevel", fallbackPrefs.readerCustomBackgroundScrimLevel.name),
+            )
+        }.getOrDefault(fallbackPrefs.readerCustomBackgroundScrimLevel)
+        val resolvedCustomBgPath = resolveCustomToken(
+            obj.optString("readerCustomBgToken", ""),
+            CustomAssetSlot.READER_BACKGROUND,
+        )
+        val resolvedCustomBgEnabled = if (obj.has("readerCustomBackgroundEnabled")) {
+            obj.optBoolean("readerCustomBackgroundEnabled", false) && resolvedCustomBgPath.isNotBlank()
+        } else {
+            resolvedCustomBgPath.isNotBlank()
+        }
 
         return Wenku8UserPreferences(
             appLanguage = lang,
@@ -784,11 +977,47 @@ class BackupArchiveRepository(
             readerLineDistanceDp = obj.optInt("readerLineDistanceDp", fallbackPrefs.readerLineDistanceDp),
             readerParagraphDistanceDp = obj.optInt("readerParagraphDistanceDp", fallbackPrefs.readerParagraphDistanceDp),
             readerPageEdgeDistanceDp = obj.optInt("readerPageEdgeDistanceDp", fallbackPrefs.readerPageEdgeDistanceDp),
+            readerCaptionAutoAvoidCorners = obj.optBoolean(
+                "readerCaptionAutoAvoidCorners",
+                fallbackPrefs.readerCaptionAutoAvoidCorners,
+            ),
+            readerCaptionHeaderHorizontalInsetDp = if (obj.has("readerCaptionHeaderHorizontalInsetDp")) {
+                obj.optInt("readerCaptionHeaderHorizontalInsetDp", fallbackPrefs.readerCaptionHeaderHorizontalInsetDp)
+            } else {
+                obj.optInt("readerCaptionHorizontalInsetDp", fallbackPrefs.readerCaptionHeaderHorizontalInsetDp)
+            },
+            readerCaptionHeaderVerticalInsetDp = if (obj.has("readerCaptionHeaderVerticalInsetDp")) {
+                obj.optInt("readerCaptionHeaderVerticalInsetDp", fallbackPrefs.readerCaptionHeaderVerticalInsetDp)
+            } else {
+                obj.optInt("readerCaptionVerticalInsetDp", fallbackPrefs.readerCaptionHeaderVerticalInsetDp)
+            },
+            readerCaptionFooterHorizontalInsetDp = if (obj.has("readerCaptionFooterHorizontalInsetDp")) {
+                obj.optInt("readerCaptionFooterHorizontalInsetDp", fallbackPrefs.readerCaptionFooterHorizontalInsetDp)
+            } else {
+                obj.optInt("readerCaptionHorizontalInsetDp", fallbackPrefs.readerCaptionFooterHorizontalInsetDp)
+            },
+            readerCaptionFooterVerticalInsetDp = if (obj.has("readerCaptionFooterVerticalInsetDp")) {
+                obj.optInt("readerCaptionFooterVerticalInsetDp", fallbackPrefs.readerCaptionFooterVerticalInsetDp)
+            } else {
+                obj.optInt("readerCaptionVerticalInsetDp", fallbackPrefs.readerCaptionFooterVerticalInsetDp)
+            },
             readerCustomFontPath = resolveCustomToken(obj.optString("readerCustomFontToken", ""), CustomAssetSlot.READER_FONT),
-            readerCustomBackgroundPath = resolveCustomToken(obj.optString("readerCustomBgToken", ""), CustomAssetSlot.READER_BACKGROUND),
+            readerCustomBackgroundPath = resolvedCustomBgPath,
+            readerCustomBackgroundEnabled = resolvedCustomBgEnabled,
+            readerCustomBackgroundIsDark = obj.optBoolean(
+                "readerCustomBackgroundIsDark",
+                fallbackPrefs.readerCustomBackgroundIsDark,
+            ),
+            readerCustomBackgroundScrimLevel = customBgScrimLevel,
+            readerDayTextColorArgb = org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig
+                .normalizeOpaqueArgbOrZero(obj.optLong("readerDayTextColorArgb", fallbackPrefs.readerDayTextColorArgb)),
+            readerNightTextColorArgb = org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig
+                .normalizeOpaqueArgbOrZero(obj.optLong("readerNightTextColorArgb", fallbackPrefs.readerNightTextColorArgb)),
             readerPageTurnMode = pageTurnMode,
             readerColumnMode = columnMode,
             readerPaperPreset = paperPreset,
+            lastDayPaperPreset = lastDayPaperPreset,
+            lastNightPaperPreset = lastNightPaperPreset,
             readerKeepScreenOn = obj.optBoolean("readerKeepScreenOn", fallbackPrefs.readerKeepScreenOn),
             readerEdgeBrightnessDragEnabled = obj.optBoolean("readerEdgeBrightnessDragEnabled", fallbackPrefs.readerEdgeBrightnessDragEnabled),
             volumeKeyPagingEnabled = obj.optBoolean("volumeKeyPagingEnabled", fallbackPrefs.volumeKeyPagingEnabled),

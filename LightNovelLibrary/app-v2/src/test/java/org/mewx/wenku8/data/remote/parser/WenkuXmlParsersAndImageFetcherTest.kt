@@ -23,7 +23,9 @@ import org.mewx.wenku8.data.media.WenkuHttpsRedirectUpgradeInterceptor
 import org.mewx.wenku8.data.media.WenkuImageRequests
 import org.mewx.wenku8.data.media.WenkuImageUrlPolicy
 import org.mewx.wenku8.data.media.WenkuImageValidator
+import org.mewx.wenku8.data.media.WenkuImmutableImageCacheInterceptor
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -44,6 +46,471 @@ class WenkuXmlParsersAndImageFetcherTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
+
+    @Test
+    fun parseReviewReplyPage_malformedReply_keepsRecoverableReplies() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <page num="3"/>
+              <item timestamp="20240518143022">
+                <user uid="12345">奇诺旅人</user>
+                <content>正常回复</content>
+              </item>
+              <item timestamp="20240518150109">
+                <user uid="67890">艾尔梅斯</user>
+                <content>缺少结束标签</user>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        assertEquals(3, page!!.totalPages)
+        assertEquals(2, page.items.size)
+        assertEquals(12345, page.items[0].uid)
+        assertEquals("正常回复", page.items[0].content)
+        assertEquals(67890, page.items[1].uid)
+        assertEquals("艾尔梅斯", page.items[1].userName)
+        assertEquals("缺少结束标签", page.items[1].content)
+        assertEquals("2024-05-18 15:01", page.items[1].replyTimeFormatted)
+    }
+
+    @Test
+    fun parseReviewReplyPage_malformedReply_decodesTextAndIgnoresCdataMarkup() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <page num="2"/>
+              <item timestamp="20240518143022">
+                <user uid="1"><![CDATA[Tom & <Jerry>]]></user>
+                <content>A &amp; B &lt;c&gt; &#65;&#x42; <![CDATA[x &amp; <item> y]]></content>
+              </item>
+              <item timestamp="20240518150109">
+                <user uid="2">Bob</user>
+                <content>broken</user>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        assertEquals(2, page!!.totalPages)
+        assertEquals(2, page.items.size)
+        assertEquals("Tom & <Jerry>", page.items[0].userName)
+        assertEquals("A & B <c> AB x &amp; <item> y", page.items[0].content)
+        assertEquals("Bob", page.items[1].userName)
+        assertEquals("broken", page.items[1].content)
+    }
+
+    // Wenku8 converts GBK review text to UTF-8 inside CDATA. A value ending on a stray GBK lead
+    // byte merges with the first `]` of `]]>` (0xC3 0x5D is 羃, 0xB9 0x5D is 筣), leaving `]>`.
+
+    @Test
+    fun parseReviewReplyPage_brokenContentCloser_keepsEveryReplyAndFloorOrder() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <page num="2"/>
+              <item timestamp='20251231015321'>
+                <user uid='1001'><![CDATA[UserA]]></user>
+                <content><![CDATA[示例内容羃]></content>
+              </item>
+              <item timestamp='20260127211024'>
+                <user uid='1002'><![CDATA[UserB]]></user>
+                <content><![CDATA[下一条回复]]></content>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        assertEquals(2, page!!.totalPages)
+        assertEquals(2, page.items.size)
+        assertEquals(1001, page.items[0].uid)
+        assertEquals("UserA", page.items[0].userName)
+        assertEquals("示例内容羃", page.items[0].content)
+        assertEquals("2025-12-31 01:53", page.items[0].replyTimeFormatted)
+        assertEquals(1002, page.items[1].uid)
+        assertEquals("UserB", page.items[1].userName)
+        assertEquals("下一条回复", page.items[1].content)
+    }
+
+    @Test
+    fun parseReviewReplyPage_brokenUserCloser_keepsUserNameAndContent() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <item timestamp='20261126212957'>
+                <user uid='1003'><![CDATA[用户名筣]></user>
+                <content><![CDATA[正常回复]]></content>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        assertEquals(1, page!!.items.size)
+        assertEquals(1003, page.items[0].uid)
+        assertEquals("用户名筣", page.items[0].userName)
+        assertEquals("正常回复", page.items[0].content)
+    }
+
+    @Test
+    fun parseReviewReplyPage_brokenCloserNextToOtherDamage_doesNotLeakMarkupOrShiftFloors() {
+        // The missing `</content>` in the fourth item keeps the strict parser failing even after the
+        // closers are repaired, so this exercises the lenient fallback on both production shapes.
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <page num="3"/>
+              <item timestamp='20251231015321'>
+                <user uid='1001'><![CDATA[UserA]]></user>
+                <content><![CDATA[示例内容羃]></content>
+              </item>
+              <item timestamp='20260127211024'>
+                <user uid='1002'><![CDATA[UserB]]></user>
+                <content><![CDATA[下一条回复]]></content>
+              </item>
+              <item timestamp='20261126212957'>
+                <user uid='1003'><![CDATA[用户名筣]></user>
+                <content><![CDATA[正常回复]]></content>
+              </item>
+              <item timestamp='20261127000000'>
+                <user uid='1004'>UserD</user>
+                <content>no closing tag</user>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        assertEquals(3, page!!.totalPages)
+        assertEquals(listOf(1001, 1002, 1003, 1004), page.items.map { it.uid })
+        assertEquals(listOf("UserA", "UserB", "用户名筣", "UserD"), page.items.map { it.userName })
+        assertEquals(
+            listOf("示例内容羃", "下一条回复", "正常回复", "no closing tag"),
+            page.items.map { it.content },
+        )
+        page.items.forEach {
+            assertFalse(it.userName, it.userName.contains('<') || it.userName.contains("]>"))
+            assertFalse(it.content, it.content.contains('<') || it.content.contains("]>"))
+        }
+    }
+
+    @Test
+    fun parseReviewReplyPage_unclosedCdataOnFinalItem_isUnwrapped() {
+        // No later `]]>` exists, so nothing may be left of `<![CDATA[` or the broken `]>`. Entities
+        // inside the unclosed CDATA are literal text, like in a closed one.
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <item timestamp='20240518143022'>
+                <user uid='1'>Bob</user>
+                <content>broken</user>
+              </item>
+              <item timestamp='20240518150109'>
+                <user uid='2'><![CDATA[Amy]]></user>
+                <content><![CDATA[A &amp; B 羃]></content>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        assertEquals(2, page!!.items.size)
+        assertEquals("Amy", page.items[1].userName)
+        assertEquals("A &amp; B 羃", page.items[1].content)
+    }
+
+    @Test
+    fun parseReviewReplyPage_cdataWithoutAnyCloser_stopsAtTheTagBoundary() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <item timestamp='20240518143022'>
+                <user uid='1'><![CDATA[Bob</user>
+                <content><![CDATA[never closed</content>
+              </item>
+              <item timestamp='20240518150109'>
+                <user uid='2'>Amy</user>
+                <content>fine</content>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        assertEquals(2, page!!.items.size)
+        assertEquals("Bob", page.items[0].userName)
+        assertEquals("never closed", page.items[0].content)
+        assertEquals("Amy", page.items[1].userName)
+        assertEquals("fine", page.items[1].content)
+    }
+
+    @Test
+    fun parseReviewReplyPage_literalCdataCloserInsideValue_isKept() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <item timestamp='20240518143022'>
+                <user uid='1'>Bob</user>
+                <content><![CDATA[foo]]>bar]]></content>
+              </item>
+              <item timestamp='20240518150109'>
+                <user uid='2'>Amy</user>
+                <content>broken</user>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        assertEquals(2, page!!.items.size)
+        assertEquals("foo]]>bar", page.items[0].content)
+        assertEquals("broken", page.items[1].content)
+    }
+
+    @Test
+    fun parseReviewReplyPage_malformedMarkupWithoutWenkuEnvelope_returnsNull() {
+        val html = "<html><body><hr><item>foo</body></html>"
+        val feed = "<feed><entry><item>foo</feed>"
+
+        assertNull(WenkuXmlParsers.parseReviewReplyPage(html))
+        assertNull(WenkuXmlParsers.parseReviewReplyPage(feed))
+        // An HTML page that mentions a Wenku8 tag name is still not a reply page.
+        assertNull(
+            WenkuXmlParsers.parseReviewReplyPage(
+                "<!DOCTYPE html><html><body><page><item><user>x</body></html>",
+            ),
+        )
+    }
+
+    @Test
+    fun parseReviewReplyPage_malformedReply_skipsEmptyAndSelfClosingItems() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <item timestamp="20240518143022"/>trailing text
+              <item></item>
+              <item timestamp="20240518150109">
+                <user uid="2">Amy</user>
+                <content>broken</user>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        assertEquals(1, page!!.items.size)
+        assertEquals("Amy", page.items[0].userName)
+        assertEquals("broken", page.items[0].content)
+    }
+
+    @Test
+    fun parseReviewReplyPage_malformedReply_matchesWholeAttributeNames() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <page maxnum="99" num="4"/>
+              <item xtimestamp="20000101000000" timestamp="20240518150109">
+                <user xuid="9" uid="7">Amy</user>
+                <content>broken</user>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        assertEquals(4, page!!.totalPages)
+        assertEquals(7, page.items[0].uid)
+        assertEquals("2024-05-18 15:01", page.items[0].replyTimeFormatted)
+    }
+
+    @Test
+    fun parseReviewReplyPage_malformedReply_keepsLiteralUserTagInsideContent() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <item timestamp="20240518150109">
+                <user uid="7">Amy</user>
+                <content>use the </user> tag</content>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        assertEquals("use the </user> tag", page!!.items[0].content)
+    }
+
+    @Test
+    fun parseReviewReplyPage_malformedReply_decodesOnlyValidCharacterReferences() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <item timestamp="20240518150109">
+                <user uid="7">Amy</user>
+                <content>&#x1F600; &#xD800; &#55357; &#0; &#65;</user>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewReplyPage(xml)
+
+        assertNotNull(page)
+        // Surrogates and NUL are not XML characters: they stay as written, never as lone surrogates.
+        assertEquals("\uD83D\uDE00 &#xD800; &#55357; &#0; A", page!!.items[0].content)
+    }
+
+    @Test
+    fun parseReviewThreadListPage_brokenUserAndContentClosers_keepsAllThreads() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <page num='5'/>
+              <item rid='79800' posttime='20251231015321' replies='3' replytime='20260101083000'>
+                <user uid='1001'><![CDATA[用户名筣]></user>
+                <content><![CDATA[第一卷读后感]]></content>
+              </item>
+              <item rid='79826' posttime='20260127211024' replies='0' replytime=''>
+                <user uid='1002'><![CDATA[UserB]]></user>
+                <content><![CDATA[示例标题羃]></content>
+              </item>
+              <item rid='79900' posttime='20260201120000' replies='12' replytime='20260202134500'>
+                <user uid='1003'><![CDATA[UserC]]></user>
+                <content><![CDATA[正常主题]]></content>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewThreadListPage(xml)
+
+        assertNotNull(page)
+        assertEquals(5, page!!.totalPages)
+        assertEquals(listOf(79800, 79826, 79900), page.items.map { it.rid })
+        assertEquals(listOf("用户名筣", "UserB", "UserC"), page.items.map { it.userName })
+        assertEquals(listOf("第一卷读后感", "示例标题羃", "正常主题"), page.items.map { it.title })
+        assertEquals(listOf(3, 0, 12), page.items.map { it.replyCount })
+        assertEquals("2026-01-01 08:30", page.items[0].lastReplyTimeFormatted)
+        assertEquals("2026-01-27 21:10", page.items[1].lastReplyTimeFormatted)
+    }
+
+    @Test
+    fun parseReviewThreadListPage_brokenCloserNextToOtherDamage_recoversLenientlyAndSkipsInvalidRid() {
+        val xml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <page maxnum='99' num='4'/>
+              <item rid='999' posttime='20260101000000'/>trailing
+              <item posttime='20260101000000'>
+                <user uid='1'>NoRid</user>
+                <content>ignored</content>
+              </item>
+              <item xrid='1' rid='501' posttime='20260115102000' replies='-2' replytime=''>
+                <user xuid='9' uid='1001'><![CDATA[用户名筣]></user>
+                <content><![CDATA[标题 &amp; <item> 羃]></content>
+              </item>
+              <item rid='502' posttime='20260116113000' replies='8' replytime='20260117124500'>
+                <user uid='1002'>Bob</user>
+                <content>A &amp; B</user>
+              </item>
+            </metadata>
+        """.trimIndent()
+
+        val page = WenkuXmlParsers.parseReviewThreadListPage(xml)
+
+        assertNotNull(page)
+        assertEquals(4, page!!.totalPages)
+        assertEquals(listOf(501, 502), page.items.map { it.rid })
+        assertEquals(1001, page.items[0].uid)
+        assertEquals("用户名筣", page.items[0].userName)
+        assertEquals("标题 &amp; <item> 羃", page.items[0].title)
+        assertEquals(0, page.items[0].replyCount)
+        assertEquals("2026-01-15 10:20", page.items[0].lastReplyTimeFormatted)
+        assertEquals(1002, page.items[1].uid)
+        assertEquals("Bob", page.items[1].userName)
+        assertEquals("A & B", page.items[1].title)
+        assertEquals(8, page.items[1].replyCount)
+        assertEquals("2026-01-17 12:45", page.items[1].lastReplyTimeFormatted)
+    }
+
+    @Test
+    fun parseReviewThreadListPage_malformedNonWenkuMarkup_returnsNull() {
+        assertNull(WenkuXmlParsers.parseReviewThreadListPage("<html><body><hr><item rid='1'>foo</body></html>"))
+        assertNull(WenkuXmlParsers.parseReviewThreadListPage("<feed><entry><item rid='1'>foo</feed>"))
+        assertNull(
+            WenkuXmlParsers.parseReviewThreadListPage(
+                "<!DOCTYPE html><html><body><page><item rid='1'><user>x</body></html>",
+            ),
+        )
+    }
+
+    @Test
+    fun isLikelyHtmlDocument_detectsUpstreamHtmlErrorsWithoutRejectingHtmlInsideXmlCdata() {
+        // Common upstream error pages & captive portals (nginx/Cloudflare/Apache/BOM/comments/XHTML)
+        assertTrue(
+            WenkuXmlParsers.isLikelyHtmlDocument(
+                "<html><head><title>502 Bad Gateway</title></head><body><hr><center>nginx</center></body></html>",
+            ),
+        )
+        assertTrue(WenkuXmlParsers.isLikelyHtmlDocument("\uFEFF  \n<!DOCTYPE html>\n<html lang=\"en\"></html>"))
+        assertTrue(
+            WenkuXmlParsers.isLikelyHtmlDocument(
+                "<!-- upstream error -->\n<HTML><BODY>503</BODY></HTML>",
+            ),
+        )
+        assertTrue(
+            WenkuXmlParsers.isLikelyHtmlDocument(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html><html><body>Error</body></html>",
+            ),
+        )
+        assertTrue(WenkuXmlParsers.isLikelyHtmlDocument("<body><h1>504</h1><hr></body>"))
+
+        // Non-HTML malformed XML must still reach KXmlParser rather than being treated as HTML
+        assertFalse(WenkuXmlParsers.isLikelyHtmlDocument("<package><metadata><data></package>"))
+        assertFalse(WenkuXmlParsers.isLikelyHtmlDocument("<feed><entry><item>foo</feed>"))
+        assertFalse(WenkuXmlParsers.isLikelyHtmlDocument("<htmlcustom>value</htmlcustom>"))
+
+        // Valid Wenku8 XML that contains literal HTML tags inside CDATA must parse cleanly
+        val replyWithHtmlInCdata = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <page num="1"/>
+              <item timestamp="20240518143022">
+                <user uid="1"><![CDATA[Bob]]></user>
+                <content><![CDATA[<!DOCTYPE html><html><body>sample</body></html>]]></content>
+              </item>
+            </metadata>
+        """.trimIndent()
+        assertFalse(WenkuXmlParsers.isLikelyHtmlDocument(replyWithHtmlInCdata))
+        val parsedReply = WenkuXmlParsers.parseReviewReplyPage(replyWithHtmlInCdata)
+        assertNotNull(parsedReply)
+        assertEquals("<!DOCTYPE html><html><body>sample</body></html>", parsedReply!!.items.single().content)
+
+        val metaWithHtmlInCdata = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <metadata>
+              <data name="Title" aid="1306"><![CDATA[<html>测试标题</html>]]></data>
+              <data name="Author" value="作者"/>
+            </metadata>
+        """.trimIndent()
+        assertFalse(WenkuXmlParsers.isLikelyHtmlDocument(metaWithHtmlInCdata))
+        val parsedMeta = WenkuXmlParsers.parseNovelFullMeta(metaWithHtmlInCdata)
+        assertNotNull(parsedMeta)
+        assertEquals("<html>测试标题</html>", parsedMeta!!.title)
+    }
 
     @Test
     fun parseNovelFullMetaAndRejectNonMetadataXml() {
@@ -584,5 +1051,112 @@ class WenkuXmlParsersAndImageFetcherTest {
             "Connection reset",
             WenkuImageUrlPolicy.sanitizeIoExceptionReason(SocketException("Connection reset")),
         )
+    }
+
+    @Test
+    fun wenkuImmutableImageCacheInterceptor_guardsAgainstHtmlZeroByteAndMislabeledBodiesWhileCachingValidImages() {
+        val validJpegBytes = byteArrayOf(
+            0xFF.toByte(),
+            0xD8.toByte(),
+            0xFF.toByte(),
+            0xE0.toByte(),
+            0x00,
+            0x10,
+            0xFF.toByte(),
+            0xD9.toByte(),
+        )
+        assertTrue(WenkuImageValidator.hasValidImageHeaderPrefix(validJpegBytes))
+        assertFalse(WenkuImageValidator.hasValidImageHeaderPrefix("<html>Blocked</html>".toByteArray()))
+        assertFalse(WenkuImageValidator.hasValidImageHeaderPrefix(ByteArray(0)))
+
+        fun executeWithMockUpstream(
+            url: String,
+            code: Int = 200,
+            contentType: String? = "image/jpeg",
+            bodyBytes: ByteArray,
+        ): Response {
+            val client = OkHttpClient.Builder()
+                .addInterceptor(WenkuImmutableImageCacheInterceptor)
+                .addInterceptor { chain ->
+                    val builder = Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_2)
+                        .code(code)
+                        .message("OK")
+                        .header("ETag", "\"v1\"")
+                        .header("Last-Modified", "Wed, 21 Oct 2026 07:28:00 GMT")
+                        .header("Expires", "Wed, 21 Oct 2027 07:28:00 GMT")
+                        .header("Pragma", "cache")
+                        .body(bodyBytes.toResponseBody(contentType?.toMediaType()))
+                    if (contentType != null) {
+                        builder.header("Content-Type", contentType)
+                    }
+                    builder.build()
+                }
+                .build()
+            return client.newCall(Request.Builder().url(url).get().build()).execute()
+        }
+
+        // 1. Valid JPEG cover/illustration receives immutable 1-year cache header & unconsumed body
+        executeWithMockUpstream(
+            url = "https://img.wenku8.com/image/1/1306/1306s.jpg",
+            contentType = "image/jpeg",
+            bodyBytes = validJpegBytes,
+        ).use { resp ->
+            assertEquals(WenkuImageRequests.IMMUTABLE_CACHE_CONTROL_HEADER, resp.header("Cache-Control"))
+            assertNull(resp.header("Pragma"))
+            assertNull(resp.header("Expires"))
+            assertTrue(resp.body.bytes().contentEquals(validJpegBytes))
+        }
+        executeWithMockUpstream(
+            url = "https://pic.777743.xyz/3/3770/141001/1.jpg",
+            contentType = "image/jpeg",
+            bodyBytes = validJpegBytes,
+        ).use { resp ->
+            assertEquals(WenkuImageRequests.IMMUTABLE_CACHE_CONTROL_HEADER, resp.header("Cache-Control"))
+            assertTrue(resp.body.bytes().contentEquals(validJpegBytes))
+        }
+
+        // 2. HTTP 200 text/html captive portal MUST get Cache-Control: no-store & stripped validators
+        executeWithMockUpstream(
+            url = "https://img.wenku8.com/image/1/1306/1306s.jpg",
+            contentType = "text/html; charset=utf-8",
+            bodyBytes = "<html><body>Captive Portal</body></html>".toByteArray(),
+        ).use { resp ->
+            assertEquals(WenkuImageRequests.NO_STORE_CACHE_CONTROL_HEADER, resp.header("Cache-Control"))
+            assertNull(resp.header("ETag"))
+            assertNull(resp.header("Last-Modified"))
+            assertNull(resp.header("Expires"))
+            assertNull(resp.header("Pragma"))
+        }
+
+        // 3. HTTP 200 0-byte body MUST NOT be cached
+        executeWithMockUpstream(
+            url = "https://img.wenku8.com/image/1/1306/1306s.jpg",
+            contentType = "image/jpeg",
+            bodyBytes = ByteArray(0),
+        ).use { resp ->
+            assertEquals(WenkuImageRequests.NO_STORE_CACHE_CONTROL_HEADER, resp.header("Cache-Control"))
+            assertNull(resp.header("ETag"))
+        }
+
+        // 4. HTTP 200 application/octet-stream or omitted Content-Type with HTML body MUST NOT be cached
+        executeWithMockUpstream(
+            url = "https://pic.wenku8.com/pictures/3/3770/141001/1.jpg",
+            contentType = "application/octet-stream",
+            bodyBytes = "<html><body>Blocked</body></html>".toByteArray(),
+        ).use { resp ->
+            assertEquals(WenkuImageRequests.NO_STORE_CACHE_CONTROL_HEADER, resp.header("Cache-Control"))
+        }
+
+        // 5. Non-Wenku URLs remain untouched
+        executeWithMockUpstream(
+            url = "https://example.com/photo.jpg",
+            contentType = "image/jpeg",
+            bodyBytes = validJpegBytes,
+        ).use { resp ->
+            assertNull(resp.header("Cache-Control"))
+            assertEquals("\"v1\"", resp.header("ETag"))
+        }
     }
 }

@@ -35,10 +35,10 @@ This checklist captures every configuration switch required when promoting `:app
   - `ServerSupportAdConstants.PRODUCTION_BANNER_AD_UNIT_ID` (`ca-app-pub-7333757578973883/9658350163`) is used exclusively in release builds (`!BuildConfig.DEBUG`), with Google's demo ID retained only as a debug fallback (verified by `NovelDetailAndDownloadTest`).
 
 ## 5. Android 15+ `16 KB` Page Size Alignment (Google Play `targetSdk 35+` Requirement)
-- [x] **`:api` Native Library (`libcpp.so`)**:
-  - Built with `ndkVersion '30.0.15729638'`; `readelf -lW` confirms `Align = 0x4000` (`16 KB`) across all `LOAD` segments in `arm64-v8a` and `x86_64`.
+- [x] **`:api` Native Library**:
+  - Built with NDK `r30` (`16 KB` page alignment flags); `readelf -lW` confirms `Align = 0x4000` (`16 KB`) across all `LOAD` segments in `arm64-v8a` and `x86_64`.
 - [x] **Jetpack DataStore (`libdatastore_shared_counter.so`) & APK Alignment**:
-  - Upgraded to `androidx.datastore:datastore-preferences:1.2.1`; `readelf -lW` confirms `0x4000` alignment on all 64-bit `.so`s (`libcpp.so`, `libdatastore_shared_counter.so`, `libandroidx.graphics.path.so`) and `zipalign -c -P 16 -v 4` passes with `Verification successful`.
+  - Upgraded to `androidx.datastore:datastore-preferences:1.2.1`; `readelf -lW` confirms `0x4000` alignment on all 64-bit `.so`s (closed-source `:api` native library, `libdatastore_shared_counter.so`, `libandroidx.graphics.path.so`) and `zipalign -c -P 16 -v 4` passes with `Verification successful`.
 
 ## 6. Build Flavors, CI Cutover & Legacy `:app-v1` Retirement
 - [x] **Flavor Simplification & CI**:

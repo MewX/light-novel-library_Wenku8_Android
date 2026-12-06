@@ -284,9 +284,13 @@ class RelayHttpTransport(
     private val generationLock = Any()
     @Volatile private var activeGenerationEntry: GenerationClientEntry? = null
     private val retiredEntries = ConcurrentHashMap<Long, GenerationClientEntry>()
+    @Volatile private var learnedServerClockOffsetMs: Long = 0L
 
     override val isEndpointConfigured: Boolean
         get() = endpointConfiguredResolver()
+
+    override fun currentAdjustedEpochMs(): Long =
+        System.currentTimeMillis() + learnedServerClockOffsetMs
 
     override suspend fun postSealedAction(
         rawActionQuery: String,
@@ -335,6 +339,7 @@ class RelayHttpTransport(
                     }
 
                     is AttemptOutcome.HttpClockSkew -> {
+                        learnedServerClockOffsetMs = firstAttempt.serverTimeMs - System.currentTimeMillis()
                         serverClockOffsetUpdater(firstAttempt.serverTimeMs)
                         val remainingMs = remainingBudgetMs(overallStartedAtMs)
                         if (remainingMs < MIN_REMAINING_BUDGET_FOR_FALLBACK_MS) {
@@ -533,6 +538,45 @@ class RelayHttpTransport(
             )
         }
         return decoded
+    }
+
+    override suspend fun headResource(url: String): HeadResourceResult? {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty() ||
+            trimmed.equals(WenkuTransport.UNKNOWN_ENDPOINT_SENTINEL, ignoreCase = true)
+        ) {
+            return null
+        }
+        val normalizedUrl = WenkuImageUrlPolicy.upgradeToHttpsIfSupported(trimmed)
+        return withContext(ioDispatcher) {
+            val request = try {
+                Request.Builder()
+                    .url(normalizedUrl)
+                    .head()
+                    .build()
+            } catch (_: IllegalArgumentException) {
+                return@withContext null
+            }
+
+            val primaryFactory: Call.Factory = directGetCallFactory ?: cookieFreeGetClient
+            val call = primaryFactory.newCall(request)
+            try {
+                awaitCall(call).use { response ->
+                    val contentLength = response.header("Content-Length")?.trim()?.toLongOrNull() ?: -1L
+                    HeadResourceResult(
+                        statusCode = response.code,
+                        contentLength = contentLength,
+                        finalUrl = response.request.url.toString(),
+                        contentType = response.header("Content-Type")?.trim(),
+                    )
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                OkHttpProbeTransport.cancelCallSafely(call, baseOkHttpClient.dispatcher.executorService)
+                throw cancelled
+            } catch (_: IOException) {
+                null
+            }
+        }
     }
 
     override fun clearSessionCookie() {

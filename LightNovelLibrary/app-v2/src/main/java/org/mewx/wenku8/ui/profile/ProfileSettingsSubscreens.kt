@@ -1,7 +1,10 @@
 package org.mewx.wenku8.ui.profile
 
+import android.content.ContentResolver
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -46,6 +49,7 @@ import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Policy
+import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.AlertDialog
@@ -54,9 +58,11 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -66,8 +72,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -77,11 +85,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -94,31 +105,56 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.mewx.wenku8.BuildConfig
 import org.mewx.wenku8.R
 import org.mewx.wenku8.api.Wenku8API
+import org.mewx.wenku8.data.donor.DonorEntryMode
+import org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig
+import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
+import org.mewx.wenku8.data.local.preferences.resolveEffectiveTypographySliderRange
+import org.mewx.wenku8.data.local.preferences.resolveReaderTypographyBounds
 import org.mewx.wenku8.data.migration.DocumentTreeSaveSource
+import org.mewx.wenku8.data.migration.LegacyManualImportOutcome
+import org.mewx.wenku8.data.migration.LegacyManualImportSource
+import org.mewx.wenku8.data.migration.LegacyMigrationCoordinator
+import org.mewx.wenku8.data.migration.LegacyMigrationMode
 import org.mewx.wenku8.data.migration.LegacyV1StorageMigrator
+import org.mewx.wenku8.data.repository.BackupArchiveActiveOperation
 import org.mewx.wenku8.data.repository.BackupArchiveMode
+import org.mewx.wenku8.data.repository.BackupArchiveOperationOutcome
 import org.mewx.wenku8.data.repository.BackupArchiveRepository
+import org.mewx.wenku8.data.repository.BackupExportSummary
+import org.mewx.wenku8.data.repository.BackupImportSummary
 import org.mewx.wenku8.data.repository.CustomAssetSlot
 import org.mewx.wenku8.data.repository.DeepCleanProgress
 import org.mewx.wenku8.data.repository.StorageAndCacheRepository
 import org.mewx.wenku8.reader.model.ReaderColumnMode
 import org.mewx.wenku8.ui.components.TooltipIconButton
 import org.mewx.wenku8.ui.navigation.DefaultHomeDestination
+import org.mewx.wenku8.ui.reader.ReaderAppearanceFullscreenStudioOverlay
+import org.mewx.wenku8.ui.reader.ReaderCaptionFullscreenCalibrationOverlay
+import org.mewx.wenku8.ui.reader.drawReaderPaperBackground
+import org.mewx.wenku8.ui.reader.rememberCustomBackgroundImageRequest
+import org.mewx.wenku8.ui.reader.rememberReaderParchmentAssets
+import org.mewx.wenku8.ui.reader.resolveReaderAppearanceSummaryText
+import org.mewx.wenku8.ui.reader.resolveReaderCaptionLayoutSummaryText
 import org.mewx.wenku8.ui.reader.resolveReaderFlowBodyTextStyle
+import org.mewx.wenku8.ui.reader.resolveReaderVisualPalette
 import org.mewx.wenku8.ui.theme.AppScreenOrientationMode
+import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
 import org.mewx.wenku8.ui.theme.findOrientationHostActivity
 import org.mewx.wenku8.ui.theme.isSystemIgnoringAppOrientationLock
+import org.mewx.wenku8.util.launchSafSafely
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -447,8 +483,10 @@ fun ProfileSettingsSubscreen(
         paragraphDistanceDp: Int,
         pageEdgeDistanceDp: Int,
     ) -> Unit,
+    onReaderCaptionLayoutChanged: (ReaderCaptionLayoutConfig) -> Unit = {},
+    onReaderAppearanceChanged: (ReaderAppearanceConfig) -> Unit = {},
     onReaderCustomFontPathChanged: (String) -> Unit,
-    onReaderCustomBackgroundPathChanged: (String) -> Unit,
+    onReaderCustomBackgroundPathChanged: (String) -> Unit = {},
     onVolumeKeyPagingChanged: (Boolean) -> Unit,
     onScreenOrientationModeSelected: (AppScreenOrientationMode) -> Unit = {},
     onReaderColumnModeChanged: (ReaderColumnMode) -> Unit = {},
@@ -456,20 +494,35 @@ fun ProfileSettingsSubscreen(
     storageAndCacheRepository: StorageAndCacheRepository? = null,
     backupArchiveRepository: BackupArchiveRepository? = null,
     legacyV1StorageMigrator: LegacyV1StorageMigrator? = null,
+    legacyMigrationCoordinator: LegacyMigrationCoordinator? = null,
     isPlayStoreChannel: Boolean = BuildConfig.DISTRIBUTION_CHANNEL == "playstore",
     isPrivacyOptionsRequired: Boolean = false,
     onOpenPrivacyOptions: () -> Unit = {},
+    donorEntryMode: DonorEntryMode = DonorEntryMode.fromConfigValue(),
+    isDonorVerified: Boolean = false,
+    onTriggerHiddenDonorVerification: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var isCustomCacheCleanOpen by rememberSaveable(section) { mutableStateOf(false) }
+    var isCaptionCalibrationOpen by rememberSaveable(section) { mutableStateOf(false) }
+    var isAppearanceStudioOpen by rememberSaveable(section) { mutableStateOf(false) }
     val handleBack: () -> Unit = {
-        if (section == ProfileSettingsSection.STORAGE_AND_BACKUP && isCustomCacheCleanOpen) {
-            isCustomCacheCleanOpen = false
-        } else {
-            onNavigateBack()
+        when {
+            section == ProfileSettingsSection.READER_TYPOGRAPHY && isAppearanceStudioOpen -> {
+                isAppearanceStudioOpen = false
+            }
+            section == ProfileSettingsSection.READER_TYPOGRAPHY && isCaptionCalibrationOpen -> {
+                isCaptionCalibrationOpen = false
+            }
+            section == ProfileSettingsSection.STORAGE_AND_BACKUP && isCustomCacheCleanOpen -> {
+                isCustomCacheCleanOpen = false
+            }
+            else -> {
+                onNavigateBack()
+            }
         }
     }
-    BackHandler(onBack = handleBack)
+    BackHandler(enabled = !isCaptionCalibrationOpen && !isAppearanceStudioOpen, onBack = handleBack)
 
     val backLabel = stringResource(R.string.action_back)
     val topBarTitle = if (section == ProfileSettingsSection.STORAGE_AND_BACKUP && isCustomCacheCleanOpen) {
@@ -477,10 +530,11 @@ fun ProfileSettingsSubscreen(
     } else {
         stringResource(section.titleResId)
     }
-    Scaffold(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag(ProfileStudioTestTags.SUBSCREEN_ROOT),
+    Box(modifier = modifier.fillMaxSize()) {
+        Scaffold(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag(ProfileStudioTestTags.SUBSCREEN_ROOT),
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopAppBar(
@@ -538,8 +592,9 @@ fun ProfileSettingsSubscreen(
                         pinPreviewAtTop = maxHeight >= 540.dp,
                         storageAndCacheRepository = storageAndCacheRepository,
                         onTypographyChanged = onReaderTypographyChanged,
+                        onOpenCaptionCalibration = { isCaptionCalibrationOpen = true },
+                        onOpenAppearanceStudio = { isAppearanceStudioOpen = true },
                         onCustomFontPathChanged = onReaderCustomFontPathChanged,
-                        onCustomBackgroundPathChanged = onReaderCustomBackgroundPathChanged,
                         onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
                         onReaderColumnModeChanged = onReaderColumnModeChanged,
                         modifier = containerModifier,
@@ -569,6 +624,7 @@ fun ProfileSettingsSubscreen(
                             storageAndCacheRepository = storageAndCacheRepository,
                             backupArchiveRepository = backupArchiveRepository,
                             legacyV1StorageMigrator = legacyV1StorageMigrator,
+                            legacyMigrationCoordinator = legacyMigrationCoordinator,
                             onOpenCustomCacheClean = { isCustomCacheCleanOpen = true },
                             modifier = containerModifier,
                         )
@@ -581,10 +637,38 @@ fun ProfileSettingsSubscreen(
                         isPlayStoreChannel = isPlayStoreChannel,
                         isPrivacyOptionsRequired = isPrivacyOptionsRequired,
                         onOpenPrivacyOptions = onOpenPrivacyOptions,
+                        donorEntryMode = donorEntryMode,
+                        isDonorVerified = isDonorVerified,
+                        onTriggerHiddenDonorVerification = onTriggerHiddenDonorVerification,
                         modifier = containerModifier,
                     )
                 }
             }
+        }
+    }
+
+        if (section == ProfileSettingsSection.READER_TYPOGRAPHY && isCaptionCalibrationOpen) {
+            ReaderCaptionFullscreenCalibrationOverlay(
+                preferences = preferences,
+                onCaptionLayoutChanged = onReaderCaptionLayoutChanged,
+                onDismiss = { isCaptionCalibrationOpen = false },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        if (section == ProfileSettingsSection.READER_TYPOGRAPHY && isAppearanceStudioOpen) {
+            ReaderAppearanceFullscreenStudioOverlay(
+                preferences = preferences,
+                storageAndCacheRepository = storageAndCacheRepository,
+                onAppearanceChanged = { updated ->
+                    onReaderAppearanceChanged(updated)
+                    if (updated.customBackgroundPath != preferences.readerCustomBackgroundPath) {
+                        onReaderCustomBackgroundPathChanged(updated.customBackgroundPath)
+                    }
+                },
+                onDismiss = { isAppearanceStudioOpen = false },
+                modifier = Modifier.fillMaxSize(),
+            )
         }
     }
 }
@@ -738,6 +822,11 @@ private fun AppearanceSettingsBody(
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Text(
+                        text = stringResource(R.string.theme_section_reader_decoupled_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -782,16 +871,25 @@ private fun ReaderTypographySettingsBody(
         paragraphDistanceDp: Int,
         pageEdgeDistanceDp: Int,
     ) -> Unit,
+    onOpenCaptionCalibration: () -> Unit = {},
+    onOpenAppearanceStudio: () -> Unit = {},
     onCustomFontPathChanged: (String) -> Unit,
-    onCustomBackgroundPathChanged: (String) -> Unit,
     onVolumeKeyPagingChanged: (Boolean) -> Unit,
     onReaderColumnModeChanged: (ReaderColumnMode) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isEinkMode = LocalEinkMode.current
+    val typographyBounds = resolveReaderTypographyBounds(
+        smallestScreenWidthDp = configuration.smallestScreenWidthDp,
+        screenWidthDp = configuration.screenWidthDp,
+        screenHeightDp = configuration.screenHeightDp,
+    )
     val coroutineScope = rememberCoroutineScope()
     var assetErrorText by rememberSaveable { mutableStateOf<String?>(null) }
     val fontInvalidMessage = stringResource(R.string.profile_reader_font_invalid)
+    val noFilePickerMessage = stringResource(R.string.saf_file_picker_unavailable)
 
     val customReaderFontLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -812,42 +910,27 @@ private fun ReaderTypographySettingsBody(
         }
     }
 
-    val customReaderBgLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null && storageAndCacheRepository != null) {
-            coroutineScope.launch {
-                assetErrorText = null
-                storageAndCacheRepository.importCustomAsset(
-                    contentResolver = context.contentResolver,
-                    sourceUri = uri,
-                    slot = CustomAssetSlot.READER_BACKGROUND,
-                ).onSuccess { savedFile ->
-                    onCustomBackgroundPathChanged(savedFile.absolutePath)
-                }
-            }
-        }
+    val previewAppearance = preferences.readerAppearanceConfig
+    val previewPalette = remember(
+        previewAppearance,
+        isEinkMode,
+        preferences.readerCustomFontPath,
+    ) {
+        resolveReaderVisualPalette(
+            appearance = previewAppearance,
+            isEinkMode = isEinkMode,
+            customFontPath = preferences.readerCustomFontPath,
+        )
     }
-
-    val previewFontFamily = remember(preferences.readerCustomFontPath) {
-        when (val rawPath = preferences.readerCustomFontPath) {
-            "" -> FontFamily.SansSerif
-            Wenku8UserPreferences.BUILTIN_SERIF_FONT_TOKEN -> FontFamily.Serif
-            else -> runCatching {
-                val file = File(rawPath)
-                if (file.isFile && file.length() > 0L) {
-                    FontFamily(Typeface.createFromFile(file))
-                } else {
-                    FontFamily.SansSerif
-                }
-            }.getOrDefault(FontFamily.SansSerif)
+    val previewParchmentAssets = rememberReaderParchmentAssets(
+        enabled = previewPalette.useSimulatedParchmentTexture,
+    )
+    val previewFontFamily = remember(previewPalette.customTypeface) {
+        when {
+            previewPalette.customTypeface === Typeface.SERIF -> FontFamily.Serif
+            previewPalette.customTypeface != null -> FontFamily(previewPalette.customTypeface)
+            else -> FontFamily.SansSerif
         }
-    }
-    val customBgFile = remember(preferences.readerCustomBackgroundPath) {
-        preferences.readerCustomBackgroundPath
-            .takeIf { it.isNotBlank() }
-            ?.let(::File)
-            ?.takeIf { it.isFile }
     }
     val previewSampleText = stringResource(R.string.profile_reader_preview_sample)
     val previewParagraphs = remember(previewSampleText) {
@@ -856,27 +939,52 @@ private fun ReaderTypographySettingsBody(
 
     val renderPreviewBox: @Composable (Modifier) -> Unit = { boxModifier ->
         Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            color = previewPalette.backgroundColor,
             shape = MaterialTheme.shapes.large,
             modifier = boxModifier
                 .fillMaxWidth()
                 .clip(MaterialTheme.shapes.large)
                 .einkHairlineBorder(MaterialTheme.shapes.large),
         ) {
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 220.dp)
+                    .drawBehind {
+                        if (previewPalette.customBackgroundFile != null) {
+                            drawRect(color = previewPalette.backgroundColor)
+                        } else {
+                            drawReaderPaperBackground(
+                                paperBackground = previewPalette.backgroundColor,
+                                parchmentAssets = previewParchmentAssets,
+                            )
+                        }
+                    }
                     .verticalScroll(rememberScrollState()),
             ) {
-                if (customBgFile != null) {
+                val previewCustomBg = previewPalette.customBackgroundFile
+                if (previewCustomBg != null) {
+                    val bgRequest = rememberCustomBackgroundImageRequest(
+                        file = previewCustomBg,
+                        cacheKey = previewPalette.customBackgroundCacheKey,
+                    )
                     AsyncImage(
-                        model = customBgFile,
+                        model = bgRequest,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        alpha = 0.28f,
                         modifier = Modifier.matchParentSize(),
                     )
+                    if (previewPalette.customBackgroundScrimAlpha > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .background(
+                                    previewPalette.customBackgroundScrimColor.copy(
+                                        alpha = previewPalette.customBackgroundScrimAlpha,
+                                    ),
+                                ),
+                        )
+                    }
                 }
                 val previewBodyStyle = resolveReaderFlowBodyTextStyle(
                     baseStyle = LocalTextStyle.current,
@@ -884,12 +992,18 @@ private fun ReaderTypographySettingsBody(
                     lineDistanceDp = preferences.readerLineDistanceDp,
                     density = LocalDensity.current,
                 ).copy(fontFamily = previewFontFamily)
+                val minPreviewContentWidth = maxOf(64.dp, (preferences.readerFontSizeSp.coerceAtLeast(8) * 3).dp)
+                val maxSafePreviewHorizontalPadding = ((maxWidth - minPreviewContentWidth) * 0.5f).coerceAtLeast(10.dp)
+                val previewHorizontalPadding = preferences.readerPageEdgeDistanceDp
+                    .coerceAtLeast(10)
+                    .dp
+                    .coerceAtMost(maxSafePreviewHorizontalPadding)
                 Column(
                     verticalArrangement = Arrangement.spacedBy(preferences.readerParagraphDistanceDp.coerceAtLeast(0).dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(
-                            horizontal = preferences.readerPageEdgeDistanceDp.coerceAtLeast(10).dp,
+                            horizontal = previewHorizontalPadding,
                             vertical = 14.dp,
                         )
                         .testTag(ProfileStudioTestTags.TYPOGRAPHY_PREVIEW_BOX),
@@ -898,7 +1012,7 @@ private fun ReaderTypographySettingsBody(
                         Text(
                             text = paragraph,
                             style = previewBodyStyle,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = previewPalette.primaryInkColor,
                         )
                     }
                 }
@@ -978,7 +1092,8 @@ private fun ReaderTypographySettingsBody(
                         LabeledIntSliderRow(
                             label = stringResource(R.string.profile_reader_font_size_format, preferences.readerFontSizeSp),
                             value = preferences.readerFontSizeSp,
-                            valueRange = Wenku8UserPreferences.MIN_READER_FONT_SIZE_SP..Wenku8UserPreferences.MAX_READER_FONT_SIZE_SP,
+                            valueRange = typographyBounds.fontSizeSpRange,
+                            absoluteMax = Wenku8UserPreferences.MAX_READER_FONT_SIZE_SP,
                             sliderTestTag = ProfileStudioTestTags.FONT_SIZE_SLIDER,
                             onValueSelected = { newSize ->
                                 onTypographyChanged(
@@ -993,7 +1108,8 @@ private fun ReaderTypographySettingsBody(
                         LabeledIntSliderRow(
                             label = stringResource(R.string.profile_reader_line_dist_format, preferences.readerLineDistanceDp),
                             value = preferences.readerLineDistanceDp,
-                            valueRange = Wenku8UserPreferences.MIN_READER_LINE_DISTANCE_DP..Wenku8UserPreferences.MAX_READER_LINE_DISTANCE_DP,
+                            valueRange = typographyBounds.lineDistanceDpRange,
+                            absoluteMax = Wenku8UserPreferences.MAX_READER_LINE_DISTANCE_DP,
                             sliderTestTag = ProfileStudioTestTags.LINE_DIST_SLIDER,
                             onValueSelected = { newLine ->
                                 onTypographyChanged(
@@ -1008,7 +1124,8 @@ private fun ReaderTypographySettingsBody(
                         LabeledIntSliderRow(
                             label = stringResource(R.string.profile_reader_para_dist_format, preferences.readerParagraphDistanceDp),
                             value = preferences.readerParagraphDistanceDp,
-                            valueRange = Wenku8UserPreferences.MIN_READER_PARAGRAPH_DISTANCE_DP..Wenku8UserPreferences.MAX_READER_PARAGRAPH_DISTANCE_DP,
+                            valueRange = typographyBounds.paragraphDistanceDpRange,
+                            absoluteMax = Wenku8UserPreferences.MAX_READER_PARAGRAPH_DISTANCE_DP,
                             sliderTestTag = ProfileStudioTestTags.PARA_DIST_SLIDER,
                             onValueSelected = { newPara ->
                                 onTypographyChanged(
@@ -1023,7 +1140,8 @@ private fun ReaderTypographySettingsBody(
                         LabeledIntSliderRow(
                             label = stringResource(R.string.profile_reader_edge_dist_format, preferences.readerPageEdgeDistanceDp),
                             value = preferences.readerPageEdgeDistanceDp,
-                            valueRange = Wenku8UserPreferences.MIN_READER_PAGE_EDGE_DISTANCE_DP..Wenku8UserPreferences.MAX_READER_PAGE_EDGE_DISTANCE_DP,
+                            valueRange = typographyBounds.pageEdgeDistanceDpRange,
+                            absoluteMax = Wenku8UserPreferences.MAX_READER_PAGE_EDGE_DISTANCE_DP,
                             sliderTestTag = ProfileStudioTestTags.EDGE_DIST_SLIDER,
                             onValueSelected = { newEdge ->
                                 onTypographyChanged(
@@ -1082,11 +1200,62 @@ private fun ReaderTypographySettingsBody(
                 }
             }
 
+            item(key = "reader_caption_layout") {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    ),
+                    shape = MaterialTheme.shapes.large,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .einkHairlineBorder(MaterialTheme.shapes.large),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenCaptionCalibration)
+                            .padding(20.dp),
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.reader_caption_layout_title),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                text = resolveReaderCaptionLayoutSummaryText(preferences.readerCaptionLayoutConfig),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = stringResource(R.string.profile_reader_caption_fullscreen_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onOpenCaptionCalibration,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier.testTag(ProfileStudioTestTags.CAPTION_LAYOUT_CALIBRATE_BUTTON),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.profile_reader_caption_fullscreen_action),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+            }
+
             item(key = "reader_font_and_paper") {
                 val isSansDefault = preferences.readerCustomFontPath.isBlank()
                 val isBuiltinSerif = preferences.isBuiltinSerifFont
                 val hasCustomFontFile = preferences.hasCustomFontFile
-                val hasCustomBg = preferences.readerCustomBackgroundPath.isNotBlank()
 
                 Card(
                     colors = CardDefaults.cardColors(
@@ -1134,7 +1303,12 @@ private fun ReaderTypographySettingsBody(
                                 )
                                 FilterChip(
                                     selected = hasCustomFontFile,
-                                    onClick = { customReaderFontLauncher.launch(arrayOf("*/*")) },
+                                    onClick = {
+                                        assetErrorText = null
+                                        customReaderFontLauncher.launchSafSafely(arrayOf("*/*")) {
+                                            assetErrorText = noFilePickerMessage
+                                        }
+                                    },
                                     label = {
                                         Text(
                                             stringResource(
@@ -1152,38 +1326,45 @@ private fun ReaderTypographySettingsBody(
 
                         HorizontalDivider()
 
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = stringResource(R.string.profile_reader_bg_title),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onOpenAppearanceStudio),
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.weight(1f),
                             ) {
-                                FilterChip(
-                                    selected = !hasCustomBg,
-                                    onClick = {
-                                        assetErrorText = null
-                                        onCustomBackgroundPathChanged("")
-                                    },
-                                    label = { Text(stringResource(R.string.profile_reader_bg_default)) },
+                                Text(
+                                    text = stringResource(R.string.profile_reader_appearance_title),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                FilterChip(
-                                    selected = hasCustomBg,
-                                    onClick = { customReaderBgLauncher.launch(arrayOf("image/*")) },
-                                    label = {
-                                        Text(
-                                            stringResource(
-                                                if (hasCustomBg) {
-                                                    R.string.profile_reader_bg_custom_active
-                                                } else {
-                                                    R.string.profile_reader_bg_pick
-                                                },
-                                            ),
-                                        )
-                                    },
+                                Text(
+                                    text = resolveReaderAppearanceSummaryText(
+                                        config = previewAppearance,
+                                        isEinkMode = isEinkMode,
+                                    ),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = stringResource(R.string.profile_reader_appearance_fullscreen_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onOpenAppearanceStudio,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier.testTag(ProfileStudioTestTags.APPEARANCE_STUDIO_OPEN_BUTTON),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.profile_reader_appearance_fullscreen_action),
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
@@ -1221,25 +1402,90 @@ private fun LabeledIntSliderRow(
     label: String,
     value: Int,
     valueRange: IntRange,
+    absoluteMax: Int = valueRange.last,
     sliderTestTag: String,
     onValueSelected: (Int) -> Unit,
 ) {
+    var activeDragMax by remember(valueRange, absoluteMax) { mutableStateOf<Int?>(null) }
+    val effectiveRange = resolveEffectiveTypographySliderRange(
+        baseRange = valueRange,
+        currentValue = value,
+        absoluteMax = absoluteMax,
+        lockedDragMax = activeDragMax,
+    )
+    val min = effectiveRange.first
+    val sliderMax = effectiveRange.last
+    val maxStepperValue = maxOf(sliderMax, absoluteMax)
+
     Column {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                IconButton(
+                    enabled = value > min,
+                    onClick = {
+                        activeDragMax = null
+                        onValueSelected((value - 1).coerceAtLeast(min))
+                    },
+                    modifier = Modifier
+                        .size(38.dp)
+                        .testTag("${sliderTestTag}_dec"),
+                ) {
+                    Text(
+                        text = "−",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (value > min) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                        },
+                    )
+                }
+                IconButton(
+                    enabled = value < maxStepperValue,
+                    onClick = {
+                        activeDragMax = null
+                        onValueSelected((value + 1).coerceAtMost(maxStepperValue))
+                    },
+                    modifier = Modifier
+                        .size(38.dp)
+                        .testTag("${sliderTestTag}_inc"),
+                ) {
+                    Text(
+                        text = "+",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (value < maxStepperValue) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                        },
+                    )
+                }
+            }
+        }
         Slider(
-            value = value.coerceIn(valueRange).toFloat(),
+            value = value.coerceIn(min, sliderMax).toFloat(),
             onValueChange = { rawFloat ->
-                val stepped = rawFloat.roundToInt().coerceIn(valueRange)
+                val lockedMax = activeDragMax ?: sliderMax
+                activeDragMax = lockedMax
+                val stepped = rawFloat.roundToInt().coerceIn(min, lockedMax)
                 if (stepped != value) {
                     onValueSelected(stepped)
                 }
             },
-            valueRange = valueRange.first.toFloat()..valueRange.last.toFloat(),
-            steps = (valueRange.last - valueRange.first - 1).coerceAtLeast(0),
+            onValueChangeFinished = { activeDragMax = null },
+            valueRange = min.toFloat()..sliderMax.toFloat(),
             modifier = Modifier
                 .fillMaxWidth()
                 .semantics { contentDescription = label }
@@ -1254,12 +1500,21 @@ private fun StorageAndBackupSettingsBody(
     storageAndCacheRepository: StorageAndCacheRepository?,
     backupArchiveRepository: BackupArchiveRepository?,
     legacyV1StorageMigrator: LegacyV1StorageMigrator?,
+    legacyMigrationCoordinator: LegacyMigrationCoordinator?,
     onOpenCustomCacheClean: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val typographyBounds = resolveReaderTypographyBounds(
+        smallestScreenWidthDp = configuration.smallestScreenWidthDp,
+        screenWidthDp = configuration.screenWidthDp,
+        screenHeightDp = configuration.screenHeightDp,
+    )
     val coroutineScope = rememberCoroutineScope()
     val backupFailedMessage = stringResource(R.string.profile_backup_failed)
+    val noFilePickerMessage = stringResource(R.string.saf_file_picker_unavailable)
+    val noFolderPickerMessage = stringResource(R.string.saf_folder_picker_unavailable)
 
     var storageStatusMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var deepCleanProgress by remember { mutableStateOf<DeepCleanProgress?>(null) }
@@ -1267,23 +1522,119 @@ private fun StorageAndBackupSettingsBody(
     var showBackupModePickerDialog by rememberSaveable { mutableStateOf(false) }
     var pendingExportMode by rememberSaveable { mutableStateOf(BackupArchiveMode.LIGHT_SAVE) }
 
+    LaunchedEffect(legacyMigrationCoordinator) {
+        legacyMigrationCoordinator?.refreshInternalGapReport()
+    }
+    val internalGapReport = if (legacyMigrationCoordinator != null) {
+        val state by legacyMigrationCoordinator.internalGapReportFlow.collectAsStateWithLifecycle()
+        state
+    } else {
+        null
+    }
+    val activeLegacyMigrationProgress = if (legacyMigrationCoordinator != null) {
+        val state by legacyMigrationCoordinator.progressFlow.collectAsStateWithLifecycle()
+        state
+    } else {
+        null
+    }
+    val manualLegacyImportOutcome = if (legacyMigrationCoordinator != null) {
+        val state by legacyMigrationCoordinator.manualImportOutcomeFlow.collectAsStateWithLifecycle()
+        state
+    } else {
+        null
+    }
+    val activeBackupOperation = if (backupArchiveRepository != null) {
+        val state by backupArchiveRepository.activeOperationFlow.collectAsStateWithLifecycle()
+        state
+    } else {
+        null
+    }
+    val backupOperationOutcome = if (backupArchiveRepository != null) {
+        val state by backupArchiveRepository.operationOutcomeFlow.collectAsStateWithLifecycle()
+        state
+    } else {
+        null
+    }
+
+    LaunchedEffect(activeBackupOperation) {
+        if (activeBackupOperation != null) {
+            storageStatusMessage = null
+        }
+    }
+
+    LaunchedEffect(backupOperationOutcome) {
+        val outcome = backupOperationOutcome ?: return@LaunchedEffect
+        storageStatusMessage = when (outcome) {
+            is BackupArchiveOperationOutcome.ExportSucceeded -> context.getString(
+                R.string.profile_backup_export_success_format,
+                outcome.summary.suggestedFileName,
+                outcome.summary.includedImageFiles,
+            )
+
+            is BackupArchiveOperationOutcome.ImportSucceeded -> context.getString(
+                R.string.profile_backup_import_success_format,
+                outcome.summary.mergedShelfNovels,
+                outcome.summary.mergedReadingProgress,
+                outcome.summary.mergedBookmarksNotes,
+                outcome.summary.mergedOfflineChapters,
+            )
+
+            BackupArchiveOperationOutcome.Failed -> backupFailedMessage
+        }
+        backupArchiveRepository?.clearOperationOutcome()
+    }
+
+    LaunchedEffect(manualLegacyImportOutcome) {
+        val outcome = manualLegacyImportOutcome ?: return@LaunchedEffect
+        storageStatusMessage = when (outcome) {
+            is LegacyManualImportOutcome.Completed -> {
+                val report = outcome.report
+                if (outcome.source == LegacyManualImportSource.INTERNAL_STORAGE &&
+                    !report.hasRecoveredUserVisibleData &&
+                    !report.restoredAccountCredential
+                ) {
+                    context.getString(R.string.profile_legacy_internal_recovery_no_new_data)
+                } else {
+                    context.getString(
+                        R.string.profile_legacy_saf_import_success_format,
+                        report.migratedBookshelfNovelsCount,
+                        report.migratedChaptersCount,
+                        report.migratedReadingProgressCount,
+                    )
+                }
+            }
+
+            is LegacyManualImportOutcome.InvalidPath -> {
+                if (outcome.source == LegacyManualImportSource.INTERNAL_STORAGE) {
+                    context.getString(R.string.profile_legacy_internal_recovery_not_found)
+                } else {
+                    backupFailedMessage
+                }
+            }
+
+            is LegacyManualImportOutcome.Failed -> backupFailedMessage
+        }
+        legacyMigrationCoordinator?.clearManualImportOutcome()
+    }
+
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
     ) { uri ->
         if (uri != null && backupArchiveRepository != null) {
             val chosenMode = pendingExportMode
-            coroutineScope.launch {
-                val outStream = withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)
-                }
-                if (outStream == null) {
-                    storageStatusMessage = backupFailedMessage
-                    return@launch
-                }
-                outStream.use { stream ->
-                    backupArchiveRepository.exportBackupArchive(
+            if (backupArchiveRepository.hasApplicationScope) {
+                backupArchiveRepository.startExportToContentUri(
+                    contentResolver = context.contentResolver,
+                    uri = uri,
+                    mode = chosenMode,
+                )
+            } else {
+                coroutineScope.launch {
+                    exportBackupArchiveToContentUri(
+                        contentResolver = context.contentResolver,
+                        uri = uri,
                         mode = chosenMode,
-                        destinationStream = stream,
+                        backupArchiveRepository = backupArchiveRepository,
                     ).onSuccess { summary ->
                         storageStatusMessage = context.getString(
                             R.string.profile_backup_export_success_format,
@@ -1302,28 +1653,28 @@ private fun StorageAndBackupSettingsBody(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null && backupArchiveRepository != null) {
-            coroutineScope.launch {
-                val inStream = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)
-                }
-                if (inStream == null) {
-                    storageStatusMessage = backupFailedMessage
-                    return@launch
-                }
-                inStream.use { stream ->
-                    backupArchiveRepository.importBackupArchiveSmartMerge(stream)
-                        .onSuccess { summary ->
-                            storageStatusMessage = context.getString(
-                                R.string.profile_backup_import_success_format,
-                                summary.mergedShelfNovels,
-                                summary.mergedReadingProgress,
-                                summary.mergedBookmarksNotes,
-                                summary.mergedOfflineChapters,
-                            )
-                        }
-                        .onFailure {
-                            storageStatusMessage = backupFailedMessage
-                        }
+            if (backupArchiveRepository.hasApplicationScope) {
+                backupArchiveRepository.startImportFromContentUri(
+                    contentResolver = context.contentResolver,
+                    uri = uri,
+                )
+            } else {
+                coroutineScope.launch {
+                    importBackupArchiveFromContentUri(
+                        contentResolver = context.contentResolver,
+                        uri = uri,
+                        backupArchiveRepository = backupArchiveRepository,
+                    ).onSuccess { summary ->
+                        storageStatusMessage = context.getString(
+                            R.string.profile_backup_import_success_format,
+                            summary.mergedShelfNovels,
+                            summary.mergedReadingProgress,
+                            summary.mergedBookmarksNotes,
+                            summary.mergedOfflineChapters,
+                        )
+                    }.onFailure {
+                        storageStatusMessage = backupFailedMessage
+                    }
                 }
             }
         }
@@ -1332,7 +1683,10 @@ private fun StorageAndBackupSettingsBody(
     val importLegacyTreeLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
     ) { treeUri ->
-        if (treeUri != null && legacyV1StorageMigrator != null) {
+        if (treeUri == null) return@rememberLauncherForActivityResult
+        if (legacyMigrationCoordinator != null) {
+            legacyMigrationCoordinator.startManualSafImport(treeUri)
+        } else if (legacyV1StorageMigrator != null) {
             coroutineScope.launch {
                 val treeRoot = DocumentFile.fromTreeUri(context, treeUri)
                 org.mewx.wenku8.util.AnalyticsTracker.logLegacyMigrationPathSelection(
@@ -1342,14 +1696,16 @@ private fun StorageAndBackupSettingsBody(
                     storageStatusMessage = backupFailedMessage
                     return@launch
                 }
-                runCatching {
+                try {
                     val source = DocumentTreeSaveSource(
                         context = context,
                         treeRoot = treeRoot,
                         internalFilesDir = context.filesDir,
                     )
-                    legacyV1StorageMigrator.migrateFromSource(source = source)
-                }.onSuccess { report ->
+                    val report = legacyV1StorageMigrator.migrateFromSource(
+                        source = source,
+                        mode = LegacyMigrationMode.MANUAL_IMPORT,
+                    )
                     org.mewx.wenku8.util.AnalyticsTracker.logLegacyMigration(
                         source = "manual_saf",
                         status = "completed",
@@ -1364,7 +1720,9 @@ private fun StorageAndBackupSettingsBody(
                         report.migratedChaptersCount,
                         report.migratedReadingProgressCount,
                     )
-                }.onFailure { error ->
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
                     org.mewx.wenku8.util.CrashReporter.recordException(
                         "ProfileSettings.importLegacySaf",
                         error,
@@ -1384,6 +1742,85 @@ private fun StorageAndBackupSettingsBody(
         contentPadding = PaddingValues(horizontal = horizontalPadding, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
+        if (activeLegacyMigrationProgress != null) {
+            item(key = "legacy_migration_progress_banner") {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    shape = MaterialTheme.shapes.large,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .einkHairlineBorder(MaterialTheme.shapes.large),
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        val text = if (activeLegacyMigrationProgress.totalChapters > 0) {
+                            stringResource(
+                                R.string.profile_legacy_migration_running_chapters_format,
+                                activeLegacyMigrationProgress.stageDescription,
+                                activeLegacyMigrationProgress.processedChapters,
+                                activeLegacyMigrationProgress.totalChapters,
+                            )
+                        } else {
+                            stringResource(
+                                R.string.profile_legacy_migration_running_format,
+                                activeLegacyMigrationProgress.stageDescription,
+                            )
+                        }
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        if (activeLegacyMigrationProgress.totalChapters > 0) {
+                            LinearProgressIndicator(
+                                progress = {
+                                    (activeLegacyMigrationProgress.processedChapters.toFloat() /
+                                        activeLegacyMigrationProgress.totalChapters.toFloat()).coerceIn(0f, 1f)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+            }
+        }
+
+        if (activeBackupOperation != null) {
+            item(key = "backup_operation_progress_banner") {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    shape = MaterialTheme.shapes.large,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(ProfileStudioTestTags.BACKUP_PROGRESS_BANNER)
+                        .einkHairlineBorder(MaterialTheme.shapes.large),
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        val text = when (activeBackupOperation) {
+                            BackupArchiveActiveOperation.EXPORTING ->
+                                stringResource(R.string.profile_backup_export_running)
+
+                            BackupArchiveActiveOperation.IMPORTING ->
+                                stringResource(R.string.profile_backup_import_running)
+                        }
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        }
+
         if (storageStatusMessage != null) {
             item(key = "storage_status_banner") {
                 Surface(
@@ -1469,39 +1906,76 @@ private fun StorageAndBackupSettingsBody(
         }
 
         item(key = "storage_backup_group") {
+            val showInternalLegacyRecoveryRow =
+                legacyMigrationCoordinator != null && internalGapReport?.hasAnyLegacyFiles == true
+            val backupRowCount = if (showInternalLegacyRecoveryRow) 4 else 3
+            val isBackupOperationRunning = activeBackupOperation != null
+            val isLegacyMigrationRunning = activeLegacyMigrationProgress != null
             ProfileSegmentedListSection(title = stringResource(R.string.profile_storage_backup_section)) {
                 ProfileSegmentedSettingRow(
                     index = 0,
-                    count = 3,
+                    count = backupRowCount,
                     icon = Icons.Outlined.Archive,
                     title = stringResource(R.string.profile_backup_export_action),
                     subtitle = stringResource(R.string.profile_backup_export_desc),
-                    enabled = backupArchiveRepository != null,
+                    enabled = backupArchiveRepository != null && !isBackupOperationRunning,
                     onClick = { showBackupModePickerDialog = true },
                     modifier = Modifier.testTag(ProfileStudioTestTags.EXPORT_BACKUP_BUTTON),
                 )
                 ProfileSegmentedSettingRow(
                     index = 1,
-                    count = 3,
+                    count = backupRowCount,
                     icon = Icons.Outlined.Unarchive,
                     title = stringResource(R.string.profile_backup_import_action),
                     subtitle = stringResource(R.string.profile_backup_import_desc),
-                    enabled = backupArchiveRepository != null,
+                    enabled = backupArchiveRepository != null && !isBackupOperationRunning,
                     onClick = {
-                        importBackupLauncher.launch(
+                        importBackupLauncher.launchSafSafely(
                             arrayOf("application/zip", "application/octet-stream", "*/*"),
-                        )
+                        ) {
+                            storageStatusMessage = noFilePickerMessage
+                        }
                     },
                     modifier = Modifier.testTag(ProfileStudioTestTags.IMPORT_BACKUP_BUTTON),
                 )
+                if (showInternalLegacyRecoveryRow) {
+                    val gap = internalGapReport
+                    val hasRecoverableGap = gap.hasAnyRecoverableGapForManualImport
+                    val internalSubtitle = if (hasRecoverableGap) {
+                        stringResource(
+                            R.string.profile_legacy_internal_recovery_gap_format,
+                            gap.recoverableProgressCount,
+                            gap.missingBookshelfAids.size,
+                            gap.missingOfflineChapterCount,
+                        )
+                    } else {
+                        stringResource(R.string.profile_legacy_internal_recovery_synced_desc)
+                    }
+                    ProfileSegmentedSettingRow(
+                        index = 2,
+                        count = backupRowCount,
+                        icon = Icons.Outlined.Restore,
+                        title = stringResource(R.string.profile_legacy_internal_recovery_action),
+                        subtitle = internalSubtitle,
+                        highlighted = hasRecoverableGap,
+                        enabled = !isLegacyMigrationRunning,
+                        onClick = { legacyMigrationCoordinator.startManualInternalRecovery() },
+                        modifier = Modifier.testTag(ProfileStudioTestTags.IMPORT_LEGACY_INTERNAL_BUTTON),
+                    )
+                }
                 ProfileSegmentedSettingRow(
-                    index = 2,
-                    count = 3,
+                    index = if (showInternalLegacyRecoveryRow) 3 else 2,
+                    count = backupRowCount,
                     icon = Icons.Outlined.FolderOpen,
                     title = stringResource(R.string.profile_legacy_saf_import_action),
                     subtitle = stringResource(R.string.profile_legacy_saf_import_desc),
-                    enabled = legacyV1StorageMigrator != null,
-                    onClick = { importLegacyTreeLauncher.launch(null) },
+                    enabled = (legacyMigrationCoordinator != null || legacyV1StorageMigrator != null) &&
+                        !isLegacyMigrationRunning,
+                    onClick = {
+                        importLegacyTreeLauncher.launchSafSafely(null) {
+                            storageStatusMessage = noFolderPickerMessage
+                        }
+                    },
                     modifier = Modifier.testTag(ProfileStudioTestTags.IMPORT_LEGACY_SAF_BUTTON),
                 )
             }
@@ -1556,7 +2030,11 @@ private fun StorageAndBackupSettingsBody(
             onSelectMode = { selectedMode ->
                 showBackupModePickerDialog = false
                 pendingExportMode = selectedMode
-                exportBackupLauncher.launch(BackupArchiveRepository.suggestedFileName(selectedMode))
+                exportBackupLauncher.launchSafSafely(
+                    BackupArchiveRepository.suggestedFileName(selectedMode),
+                ) {
+                    storageStatusMessage = noFilePickerMessage
+                }
             },
             onDismiss = { showBackupModePickerDialog = false },
         )
@@ -1569,6 +2047,9 @@ private fun AboutAndFeedbackSettingsBody(
     isPlayStoreChannel: Boolean,
     isPrivacyOptionsRequired: Boolean,
     onOpenPrivacyOptions: () -> Unit,
+    donorEntryMode: DonorEntryMode = DonorEntryMode.fromConfigValue(),
+    isDonorVerified: Boolean = false,
+    onTriggerHiddenDonorVerification: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -1681,7 +2162,12 @@ private fun AboutAndFeedbackSettingsBody(
     }
 
     if (showAboutDialog) {
-        ProfileAboutWenkuDialog(onDismiss = { showAboutDialog = false })
+        ProfileAboutWenkuDialog(
+            onDismiss = { showAboutDialog = false },
+            donorEntryMode = donorEntryMode,
+            isDonorVerified = isDonorVerified,
+            onTriggerHiddenDonorVerification = onTriggerHiddenDonorVerification,
+        )
     }
 }
 
@@ -1788,10 +2274,23 @@ internal fun ProfileOpenSourceLicenseDialog(onDismiss: () -> Unit) {
     )
 }
 
+internal const val HIDDEN_VERIFICATION_REQUIRED_TAPS: Int = 7
+internal const val HIDDEN_VERIFICATION_TAP_TIMEOUT_MS: Long = 1_500L
+
 @Composable
-internal fun ProfileAboutWenkuDialog(onDismiss: () -> Unit) {
+internal fun ProfileAboutWenkuDialog(
+    onDismiss: () -> Unit,
+    donorEntryMode: DonorEntryMode = DonorEntryMode.fromConfigValue(),
+    isDonorVerified: Boolean = false,
+    onTriggerHiddenDonorVerification: () -> Unit = {},
+    elapsedRealtimeMs: () -> Long = { SystemClock.elapsedRealtime() },
+) {
     val context = LocalContext.current
+    val isEink = LocalEinkMode.current
+    val hapticFeedback = LocalHapticFeedback.current
     var versionTapCount by rememberSaveable { mutableIntStateOf(0) }
+    var channelTapCount by remember { mutableIntStateOf(0) }
+    var lastChannelTapAtMs by remember { mutableLongStateOf(0L) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1822,6 +2321,37 @@ internal fun ProfileAboutWenkuDialog(onDismiss: () -> Unit) {
                             .testTag(ProfileStudioTestTags.ABOUT_VERSION_TAP_TARGET),
                     )
 
+                    val channelTapModifier = if (donorEntryMode.isHiddenGestureEnabled && !isDonorVerified) {
+                        Modifier
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable {
+                                val nowMs = elapsedRealtimeMs()
+                                val nextCount = if (
+                                    lastChannelTapAtMs > 0L &&
+                                    nowMs - lastChannelTapAtMs <= HIDDEN_VERIFICATION_TAP_TIMEOUT_MS
+                                ) {
+                                    channelTapCount + 1
+                                } else {
+                                    1
+                                }
+                                lastChannelTapAtMs = nowMs
+                                if (nextCount >= HIDDEN_VERIFICATION_REQUIRED_TAPS) {
+                                    channelTapCount = 0
+                                    lastChannelTapAtMs = 0L
+                                    onDismiss()
+                                    onTriggerHiddenDonorVerification()
+                                } else {
+                                    channelTapCount = nextCount
+                                    if (!isEink && nextCount in 4..6) {
+                                        hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+                            }
+                            .padding(vertical = 4.dp)
+                    } else {
+                        Modifier
+                    }
+
                     Text(
                         text = stringResource(
                             R.string.about_channel_format,
@@ -1832,6 +2362,7 @@ internal fun ProfileAboutWenkuDialog(onDismiss: () -> Unit) {
                         textAlign = TextAlign.Center,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(channelTapModifier)
                             .testTag(ProfileStudioTestTags.ABOUT_CHANNEL_TEXT),
                     )
 
@@ -1920,6 +2451,17 @@ internal fun ProfileAboutWenkuDialog(onDismiss: () -> Unit) {
                             .padding(vertical = 4.dp),
                     )
                     Text(
+                        text = stringResource(R.string.about_ack_santachains),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable { openSafeBrowserUrl(context, "https://github.com/SantaChains") }
+                            .padding(vertical = 4.dp),
+                    )
+                    Text(
                         text = stringResource(R.string.about_ack_zero),
                         style = MaterialTheme.typography.bodyMedium,
                         textAlign = TextAlign.Center,
@@ -1976,3 +2518,27 @@ private fun ProfileAboutSectionCard(
         }
     }
 }
+
+internal suspend fun exportBackupArchiveToContentUri(
+    contentResolver: ContentResolver,
+    uri: Uri,
+    mode: BackupArchiveMode,
+    backupArchiveRepository: BackupArchiveRepository,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+): Result<BackupExportSummary> = backupArchiveRepository.exportToContentUri(
+    contentResolver = contentResolver,
+    uri = uri,
+    mode = mode,
+    dispatcher = ioDispatcher,
+)
+
+internal suspend fun importBackupArchiveFromContentUri(
+    contentResolver: ContentResolver,
+    uri: Uri,
+    backupArchiveRepository: BackupArchiveRepository,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+): Result<BackupImportSummary> = backupArchiveRepository.importFromContentUri(
+    contentResolver = contentResolver,
+    uri = uri,
+    dispatcher = ioDispatcher,
+)

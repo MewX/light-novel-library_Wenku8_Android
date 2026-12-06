@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
@@ -47,9 +48,11 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ShortNavigationBar
@@ -80,6 +83,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,12 +100,27 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.R
+import org.mewx.wenku8.data.donor.DonorEntitlementRepository
+import org.mewx.wenku8.data.donor.DonorEntitlementState
+import org.mewx.wenku8.data.donor.DonorEntryMode
 import org.mewx.wenku8.data.local.db.Wenku8Database
+import org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig
+import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
+import org.mewx.wenku8.data.media.ImageAssetCategory
+import org.mewx.wenku8.data.media.ImageLoadHealthMonitor
+import org.mewx.wenku8.data.media.ImageNetworkOptimizationPrompt
+import org.mewx.wenku8.data.media.LocalImageRouteRetryEpoch
+import org.mewx.wenku8.data.media.rememberEffectiveRouteRetryEpoch
+import org.mewx.wenku8.data.migration.LegacyMigrationCoordinator
 import org.mewx.wenku8.data.migration.LegacyV1StorageMigrator
 import org.mewx.wenku8.data.remote.api.WenkuCatalogGateway
 import org.mewx.wenku8.data.remote.diagnostics.AutoRoutingModeState
@@ -146,6 +165,7 @@ import org.mewx.wenku8.ui.discovery.PersistentSearchEntryPill
 import org.mewx.wenku8.ui.discovery.RankingsScreen
 import org.mewx.wenku8.ui.profile.AccountLoginBottomSheet
 import org.mewx.wenku8.ui.profile.DirectUpdateAvailableDialog
+import org.mewx.wenku8.ui.profile.InstallPermissionRequiredDialog
 import org.mewx.wenku8.ui.profile.ProfileAndStudioScreen
 import org.mewx.wenku8.ui.profile.ProfileSettingsSection
 import org.mewx.wenku8.ui.profile.ProfileSettingsSubscreen
@@ -180,6 +200,8 @@ object MainScaffoldTestTags {
     const val NAV_ITEM_PREFIX = "nav_item_"
     const val PROFILE_UPDATE_BADGE = "main_profile_update_badge"
     const val UPDATE_READY_SNACKBAR = "main_update_ready_snackbar"
+    const val IMAGE_HEALTH_OPTIMIZE_SNACKBAR = "main_image_health_optimize_snackbar"
+    const val LEGACY_MIGRATION_PROGRESS_BANNER = "main_legacy_migration_progress_banner"
 }
 
 private val MediumWindowWidthBreakpoint = 600.dp
@@ -386,8 +408,14 @@ fun AdaptiveMainScaffold(
     catalogGateway: WenkuCatalogGateway? = null,
     novelTocSyncRepository: NovelTocSyncRepository? = null,
     relayRouteController: RelayRouteController? = null,
+    imageLoadHealthMonitor: ImageLoadHealthMonitor? = null,
+    imageRouteRetryEpochOverride: Long = 0L,
     discoveryRepository: DiscoveryRepository? = null,
     userSessionRepository: UserSessionRepository? = null,
+    donorEntitlementRepository: DonorEntitlementRepository? = null,
+    donorEntryMode: DonorEntryMode = DonorEntryMode.fromConfigValue(),
+    onDonorHideAdsChanged: (Boolean) -> Unit = {},
+    onDonorCardCollapsedChanged: (Boolean) -> Unit = {},
     serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository? = null,
     appUpdateCoordinator: AppUpdateCoordinator? = null,
     onLaunchPlayFlexibleUpdate: (() -> Boolean)? = null,
@@ -399,6 +427,7 @@ fun AdaptiveMainScaffold(
     novelDetailRepository: NovelDetailRepository? = null,
     novelDownloadRepository: NovelDownloadRepository? = null,
     legacyV1StorageMigrator: LegacyV1StorageMigrator? = null,
+    legacyMigrationCoordinator: LegacyMigrationCoordinator? = null,
     isPrivacyOptionsRequired: Boolean = false,
     onOpenPrivacyOptions: () -> Unit = {},
     appLanguage: Wenku8API.AppLanguage = Wenku8API.AppLanguage.SC,
@@ -416,11 +445,14 @@ fun AdaptiveMainScaffold(
         paragraphDistanceDp: Int,
         pageEdgeDistanceDp: Int,
     ) -> Unit = { _, _, _, _ -> },
+    onReaderCaptionLayoutChanged: (ReaderCaptionLayoutConfig) -> Unit = {},
     onReaderCustomFontPathChanged: (String) -> Unit = {},
     onReaderCustomBackgroundPathChanged: (String) -> Unit = {},
     onReaderPageTurnModeChanged: (ReaderPageTurnMode) -> Unit = {},
     onReaderColumnModeChanged: (ReaderColumnMode) -> Unit = {},
     onReaderPaperPresetChanged: (ReaderPaperPreset) -> Unit = {},
+    onReaderAppearanceChanged: (ReaderAppearanceConfig) -> Unit = {},
+    onToggleReaderDayNight: (() -> Unit)? = null,
     onReaderKeepScreenOnChanged: (Boolean) -> Unit = {},
     onReaderEdgeBrightnessDragChanged: (Boolean) -> Unit = {},
     onVolumeKeyPagingChanged: (Boolean) -> Unit = {},
@@ -437,6 +469,8 @@ fun AdaptiveMainScaffold(
     onOpenNetworkDiagnostics: () -> Unit = {},
     exitBackClockMonoMs: () -> Long = SystemClock::elapsedRealtime,
     readerSessionClockMonoMs: () -> Long = SystemClock::elapsedRealtime,
+    readerIoDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    readerComputeDispatcher: CoroutineDispatcher = Dispatchers.Default,
     onReaderSessionEndedAnalytics: (aid: Int, durationSec: Long) -> Unit =
         org.mewx.wenku8.util.AnalyticsTracker::logReaderSessionEnd,
     onRequestExitApp: (() -> Unit)? = null,
@@ -507,6 +541,9 @@ fun AdaptiveMainScaffold(
         mutableStateOf(false)
     }
     var isLoginBottomSheetOpen by rememberSaveable {
+        mutableStateOf(false)
+    }
+    var isDonorVerificationSheetOpen by rememberSaveable {
         mutableStateOf(false)
     }
     var activeDetailNovelAid by rememberSaveable {
@@ -929,6 +966,7 @@ fun AdaptiveMainScaffold(
 
         val activeTelemetryScreenName: String = when {
             activeCoverLightboxUrl.isNotBlank() -> "ArtbookLightboxOverlay"
+            isDonorVerificationSheetOpen -> "DonorVerificationBottomSheet"
             isLoginBottomSheetOpen -> "AccountLoginBottomSheet"
             else -> when (val s = activeScene) {
                 ScaffoldSceneState.HomeShell -> if (showTwoPaneExpandedDetail && activeDetailNovelAid > 0) {
@@ -1225,11 +1263,97 @@ fun AdaptiveMainScaffold(
         }
 
         val updateSnackbarHostState = remember { SnackbarHostState() }
-        val readyToInstallMessage = stringResource(R.string.update_ready_to_install)
-        val restartInstallLabel = stringResource(R.string.update_action_restart_install)
+        val imageHealthSnackbarHostState = remember { SnackbarHostState() }
+        val liveRouteRetryEpoch: Long = if (relayRouteController != null) {
+            val gen by relayRouteController.activeEdgeRouteGeneration.collectAsStateWithLifecycle()
+            gen
+        } else {
+            imageRouteRetryEpochOverride
+        }
+        val liveAutoRoutingUiState: AutoRoutingModeState? = if (relayRouteController != null) {
+            val state by relayRouteController.uiState.collectAsStateWithLifecycle()
+            state
+        } else {
+            null
+        }
+        val activeImageHealthPrompt: ImageNetworkOptimizationPrompt? = if (imageLoadHealthMonitor != null) {
+            val prompt by imageLoadHealthMonitor.activePrompt.collectAsStateWithLifecycle()
+            prompt
+        } else {
+            null
+        }
+        var isRunningInPlaceOptimization by remember { mutableStateOf(false) }
+        var inPlaceOptBaselineEpoch by remember { mutableLongStateOf(0L) }
+        val latestLiveRouteRetryEpoch by rememberUpdatedState(liveRouteRetryEpoch)
+        val latestAutoRoutingUiState by rememberUpdatedState(liveAutoRoutingUiState)
+        val latestActiveScene by rememberUpdatedState(activeScene)
+        val isPlayStoreUpdateChannel = appUpdateCoordinator?.isPlayStoreChannel
+            ?: (org.mewx.wenku8.BuildConfig.DISTRIBUTION_CHANNEL == "playstore")
+        val readyToInstallMessage = stringResource(
+            if (isPlayStoreUpdateChannel) {
+                R.string.update_ready_to_install
+            } else {
+                R.string.update_ready_to_install_direct
+            },
+        )
+        val restartInstallLabel = stringResource(
+            if (isPlayStoreUpdateChannel) {
+                R.string.update_action_restart_install
+            } else {
+                R.string.update_action_install_now
+            },
+        )
         val updateBadgeContentDescription = stringResource(R.string.update_badge_content_desc)
         val canShowReadyUpdateSnackbar = appUpdateUiState is AppUpdateUiState.ReadyToInstall &&
             activeScene !is ScaffoldSceneState.Reader
+
+        LaunchedEffect(appUpdateCoordinator) {
+            appUpdateCoordinator?.transientNoticeEvent?.collect { messageRes ->
+                updateSnackbarHostState.showSnackbar(
+                    message = scaffoldContext.getString(messageRes),
+                    duration = SnackbarDuration.Short,
+                )
+            }
+        }
+
+        val legacyMigrationProgress = if (legacyMigrationCoordinator != null) {
+            val state by legacyMigrationCoordinator.progressFlow.collectAsStateWithLifecycle()
+            state
+        } else {
+            null
+        }
+        val legacyAutoRecoveryNotice = if (legacyMigrationCoordinator != null) {
+            val notice by legacyMigrationCoordinator.autoRecoveryNoticeFlow.collectAsStateWithLifecycle()
+            notice
+        } else {
+            null
+        }
+
+        LaunchedEffect(legacyAutoRecoveryNotice, activeScene) {
+            val report = legacyAutoRecoveryNotice ?: return@LaunchedEffect
+            if (activeScene is ScaffoldSceneState.Reader) return@LaunchedEffect
+            val message = if (report.migratedBookshelfNovelsCount == 0 &&
+                report.migratedChaptersCount == 0 &&
+                report.migratedReadingProgressCount > 0
+            ) {
+                scaffoldContext.getString(
+                    R.string.profile_legacy_auto_recovery_progress_only_snackbar_format,
+                    report.migratedReadingProgressCount,
+                )
+            } else {
+                scaffoldContext.getString(
+                    R.string.profile_legacy_auto_recovery_snackbar_format,
+                    report.migratedReadingProgressCount,
+                    report.migratedBookshelfNovelsCount,
+                    report.migratedChaptersCount,
+                )
+            }
+            updateSnackbarHostState.showSnackbar(
+                message = message,
+                duration = SnackbarDuration.Long,
+            )
+            legacyMigrationCoordinator?.dismissAutoRecoveryNotice()
+        }
 
         LaunchedEffect(canShowReadyUpdateSnackbar, readyToInstallMessage, restartInstallLabel) {
             if (canShowReadyUpdateSnackbar) {
@@ -1243,6 +1367,134 @@ fun AdaptiveMainScaffold(
                 }
             } else {
                 updateSnackbarHostState.currentSnackbarData?.dismiss()
+            }
+        }
+
+        val shouldDisplayImageHealthPrompt = activeImageHealthPrompt != null &&
+            activeScene != ScaffoldSceneState.NetworkDiagnostics &&
+            !canShowReadyUpdateSnackbar &&
+            !isRunningInPlaceOptimization
+
+        LaunchedEffect(
+            shouldDisplayImageHealthPrompt,
+            activeImageHealthPrompt?.promptId,
+            effectivePreferences.autoOptimizeConnectionEnabled,
+        ) {
+            if (!shouldDisplayImageHealthPrompt) {
+                if (!isRunningInPlaceOptimization) {
+                    imageHealthSnackbarHostState.currentSnackbarData?.dismiss()
+                }
+                return@LaunchedEffect
+            }
+            val prompt = activeImageHealthPrompt
+            val autoOptimizeAlreadyOn = effectivePreferences.autoOptimizeConnectionEnabled ||
+                prompt.autoOptimizeAlreadyEnabled
+            val messageRes = when (prompt.category) {
+                ImageAssetCategory.COVER -> if (autoOptimizeAlreadyOn) {
+                    R.string.image_health_cover_failed_already_enabled_prompt
+                } else {
+                    R.string.image_health_cover_failed_prompt
+                }
+                ImageAssetCategory.ILLUSTRATION -> if (autoOptimizeAlreadyOn) {
+                    R.string.image_health_illustration_failed_already_enabled_prompt
+                } else {
+                    R.string.image_health_illustration_failed_prompt
+                }
+            }
+            val actionRes = if (autoOptimizeAlreadyOn) {
+                R.string.action_network_diagnostics
+            } else {
+                R.string.image_health_action_enable_optimize
+            }
+            val result = imageHealthSnackbarHostState.showSnackbar(
+                message = scaffoldContext.getString(messageRes),
+                actionLabel = scaffoldContext.getString(actionRes),
+                withDismissAction = true,
+                duration = SnackbarDuration.Indefinite,
+            )
+            when (result) {
+                SnackbarResult.ActionPerformed -> {
+                    imageLoadHealthMonitor?.onOptimizationActionTriggered()
+                    if (autoOptimizeAlreadyOn) {
+                        handleOpenNetworkDiagnostics()
+                    } else {
+                        inPlaceOptBaselineEpoch = latestLiveRouteRetryEpoch
+                        isRunningInPlaceOptimization = true
+                        relayRouteController?.onUserToggledAutoOptimize(true)
+                        onAutoOptimizeConnectionChanged(true)
+                    }
+                }
+                SnackbarResult.Dismissed -> {
+                    if (imageLoadHealthMonitor?.activePrompt?.value?.promptId == prompt.promptId) {
+                        imageLoadHealthMonitor.dismissCurrentPromptForSession()
+                    }
+                }
+            }
+        }
+
+        LaunchedEffect(isRunningInPlaceOptimization) {
+            if (!isRunningInPlaceOptimization) return@LaunchedEffect
+            var userDismissedProgress = false
+            val progressJob = launch {
+                if (latestLiveRouteRetryEpoch <= inPlaceOptBaselineEpoch &&
+                    latestActiveScene != ScaffoldSceneState.NetworkDiagnostics
+                ) {
+                    val progressResult = imageHealthSnackbarHostState.showSnackbar(
+                        message = scaffoldContext.getString(R.string.image_health_optimizing_progress),
+                        withDismissAction = true,
+                        duration = SnackbarDuration.Indefinite,
+                    )
+                    if (progressResult == SnackbarResult.Dismissed) {
+                        userDismissedProgress = true
+                    }
+                }
+            }
+            val outcome = withTimeoutOrNull(22_000L) {
+                var sawComparing = latestAutoRoutingUiState is AutoRoutingModeState.ComparingConnections
+                snapshotFlow { latestLiveRouteRetryEpoch to latestAutoRoutingUiState }
+                    .first { (epoch, routingState) ->
+                        when {
+                            epoch > inPlaceOptBaselineEpoch -> true
+                            routingState is AutoRoutingModeState.ComparingConnections -> {
+                                sawComparing = true
+                                false
+                            }
+                            routingState is AutoRoutingModeState.OptimizedRouteActive -> true
+                            routingState is AutoRoutingModeState.UnavailableStub -> true
+                            sawComparing && (
+                                routingState is AutoRoutingModeState.EnabledUsingDefault ||
+                                    routingState is AutoRoutingModeState.RestoredDefaultAfterFallback ||
+                                    routingState is AutoRoutingModeState.DisabledByUser
+                                ) -> true
+                            else -> false
+                        }
+                    }
+            }
+            progressJob.cancel()
+            imageHealthSnackbarHostState.currentSnackbarData?.dismiss()
+            val activated = (outcome?.first ?: latestLiveRouteRetryEpoch) > inPlaceOptBaselineEpoch ||
+                (outcome?.second ?: latestAutoRoutingUiState) is AutoRoutingModeState.OptimizedRouteActive
+            try {
+                if (latestActiveScene != ScaffoldSceneState.NetworkDiagnostics && !userDismissedProgress) {
+                    if (activated) {
+                        imageHealthSnackbarHostState.showSnackbar(
+                            message = scaffoldContext.getString(R.string.image_health_optimized_reloading),
+                            duration = SnackbarDuration.Short,
+                        )
+                    } else {
+                        val fallbackResult = imageHealthSnackbarHostState.showSnackbar(
+                            message = scaffoldContext.getString(R.string.image_health_optimize_no_node_found),
+                            actionLabel = scaffoldContext.getString(R.string.action_network_diagnostics),
+                            withDismissAction = true,
+                            duration = SnackbarDuration.Long,
+                        )
+                        if (fallbackResult == SnackbarResult.ActionPerformed) {
+                            handleOpenNetworkDiagnostics()
+                        }
+                    }
+                }
+            } finally {
+                isRunningInPlaceOptimization = false
             }
         }
 
@@ -1272,7 +1524,13 @@ fun AdaptiveMainScaffold(
             }
         }
 
-        CompositionLocalProvider(LocalDiscoveryFeedInlineAdPool provides sharedDiscoveryFeedAdPool) {
+        val isCoverLightboxOpen = activeCoverLightboxUrl.isNotBlank()
+        CompositionLocalProvider(LocalImageRouteRetryEpoch provides liveRouteRetryEpoch) {
+        val underlyingSceneRouteEpoch = rememberEffectiveRouteRetryEpoch(isOccluded = isCoverLightboxOpen)
+        CompositionLocalProvider(
+            LocalDiscoveryFeedInlineAdPool provides sharedDiscoveryFeedAdPool,
+            LocalImageRouteRetryEpoch provides underlyingSceneRouteEpoch,
+        ) {
         SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
             AnimatedContent(
                 targetState = activeScene,
@@ -1399,6 +1657,8 @@ fun AdaptiveMainScaffold(
                                                 onAppLanguageSelected = onAppLanguageSelected,
                                                 onEinkModeChanged = onEinkModeChanged,
                                                 onReaderTypographyChanged = onReaderTypographyChanged,
+                                                onReaderCaptionLayoutChanged = onReaderCaptionLayoutChanged,
+                                                onReaderAppearanceChanged = onReaderAppearanceChanged,
                                                 onReaderCustomFontPathChanged = onReaderCustomFontPathChanged,
                                                 onReaderCustomBackgroundPathChanged = onReaderCustomBackgroundPathChanged,
                                                 onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
@@ -1407,6 +1667,11 @@ fun AdaptiveMainScaffold(
                                                 relayRouteController = relayRouteController,
                                                 discoveryRepository = discoveryRepository,
                                                 userSessionRepository = userSessionRepository,
+                                                donorEntitlementRepository = donorEntitlementRepository,
+                                                donorEntryMode = donorEntryMode,
+                                                onDonorHideAdsChanged = onDonorHideAdsChanged,
+                                                onDonorCardCollapsedChanged = onDonorCardCollapsedChanged,
+                                                onOpenDonorVerificationSheet = { isDonorVerificationSheetOpen = true },
                                                 serverNoticeAndUpdateRepository = serverNoticeAndUpdateRepository,
                                                 appUpdateCoordinator = appUpdateCoordinator,
                                                 storageAndCacheRepository = storageAndCacheRepository,
@@ -1427,6 +1692,7 @@ fun AdaptiveMainScaffold(
                                                 bookshelfActiveFilterKey = bookshelfActiveFilterKey,
                                                 onBookshelfActiveFilterKeyChanged = { bookshelfActiveFilterKey = it },
                                                 legacyV1StorageMigrator = legacyV1StorageMigrator,
+                                                legacyMigrationCoordinator = legacyMigrationCoordinator,
                                                 appLanguage = appLanguage,
                                                 onOpenSearch = handleOpenSearch,
                                                 onOpenSearchWithOrigin = handleOpenSearchWithOrigin,
@@ -1568,6 +1834,8 @@ fun AdaptiveMainScaffold(
                                                     onAppLanguageSelected = onAppLanguageSelected,
                                                     onEinkModeChanged = onEinkModeChanged,
                                                     onReaderTypographyChanged = onReaderTypographyChanged,
+                                                    onReaderCaptionLayoutChanged = onReaderCaptionLayoutChanged,
+                                                    onReaderAppearanceChanged = onReaderAppearanceChanged,
                                                     onReaderCustomFontPathChanged = onReaderCustomFontPathChanged,
                                                     onReaderCustomBackgroundPathChanged = onReaderCustomBackgroundPathChanged,
                                                     onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
@@ -1576,6 +1844,11 @@ fun AdaptiveMainScaffold(
                                                     relayRouteController = relayRouteController,
                                                     discoveryRepository = discoveryRepository,
                                                     userSessionRepository = userSessionRepository,
+                                                    donorEntitlementRepository = donorEntitlementRepository,
+                                                    donorEntryMode = donorEntryMode,
+                                                    onDonorHideAdsChanged = onDonorHideAdsChanged,
+                                                    onDonorCardCollapsedChanged = onDonorCardCollapsedChanged,
+                                                    onOpenDonorVerificationSheet = { isDonorVerificationSheetOpen = true },
                                                     serverNoticeAndUpdateRepository = serverNoticeAndUpdateRepository,
                                                     appUpdateCoordinator = appUpdateCoordinator,
                                                     storageAndCacheRepository = storageAndCacheRepository,
@@ -1596,6 +1869,7 @@ fun AdaptiveMainScaffold(
                                                     bookshelfActiveFilterKey = bookshelfActiveFilterKey,
                                                     onBookshelfActiveFilterKeyChanged = { bookshelfActiveFilterKey = it },
                                                     legacyV1StorageMigrator = legacyV1StorageMigrator,
+                                                    legacyMigrationCoordinator = legacyMigrationCoordinator,
                                                     appLanguage = appLanguage,
                                                     onOpenSearch = handleOpenSearch,
                                                     onOpenSearchWithOrigin = handleOpenSearchWithOrigin,
@@ -1671,6 +1945,7 @@ fun AdaptiveMainScaffold(
                                                 onTagClicked = { tag ->
                                                     handleOpenSearchWithSeed(tag, UnifiedSearchMode.NOVEL_TITLE)
                                                 },
+                                                onOpenNetworkDiagnostics = handleOpenNetworkDiagnostics,
                                                 onOpenCoverLightbox = handleOpenCoverLightbox,
                                                 onOpenCoverLightboxWithAnchor = handleOpenCoverLightboxWithAnchor,
                                                 isExternalCoverLightboxHidingArtwork = activeCoverLightboxUrl.isNotBlank() &&
@@ -1735,6 +2010,12 @@ fun AdaptiveMainScaffold(
                         }
 
                         is ScaffoldSceneState.ProfileSettings -> {
+                            val isDonorVerified = if (donorEntitlementRepository != null) {
+                                val state by donorEntitlementRepository.state.collectAsStateWithLifecycle()
+                                state is DonorEntitlementState.Verified
+                            } else {
+                                false
+                            }
                             ProfileSettingsSubscreen(
                                 section = scene.section,
                                 preferences = effectivePreferences,
@@ -1748,6 +2029,8 @@ fun AdaptiveMainScaffold(
                                 onAppLanguageSelected = onAppLanguageSelected,
                                 onEinkModeChanged = onEinkModeChanged,
                                 onReaderTypographyChanged = onReaderTypographyChanged,
+                                onReaderCaptionLayoutChanged = onReaderCaptionLayoutChanged,
+                                onReaderAppearanceChanged = onReaderAppearanceChanged,
                                 onReaderCustomFontPathChanged = onReaderCustomFontPathChanged,
                                 onReaderCustomBackgroundPathChanged = onReaderCustomBackgroundPathChanged,
                                 onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
@@ -1756,10 +2039,18 @@ fun AdaptiveMainScaffold(
                                 storageAndCacheRepository = storageAndCacheRepository,
                                 backupArchiveRepository = backupArchiveRepository,
                                 legacyV1StorageMigrator = legacyV1StorageMigrator,
+                                legacyMigrationCoordinator = legacyMigrationCoordinator,
                                 isPlayStoreChannel = appUpdateCoordinator?.isPlayStoreChannel
                                     ?: (org.mewx.wenku8.BuildConfig.DISTRIBUTION_CHANNEL == "playstore"),
                                 isPrivacyOptionsRequired = isPrivacyOptionsRequired,
                                 onOpenPrivacyOptions = onOpenPrivacyOptions,
+                                donorEntryMode = donorEntryMode,
+                                isDonorVerified = isDonorVerified,
+                                onTriggerHiddenDonorVerification = {
+                                    if (!isDonorVerified) {
+                                        isDonorVerificationSheetOpen = true
+                                    }
+                                },
                             )
                         }
 
@@ -1795,6 +2086,7 @@ fun AdaptiveMainScaffold(
                                     onTagClicked = { tag ->
                                         handleOpenSearchWithSeed(tag, UnifiedSearchMode.NOVEL_TITLE)
                                     },
+                                    onOpenNetworkDiagnostics = handleOpenNetworkDiagnostics,
                                     onOpenCoverLightbox = handleOpenCoverLightbox,
                                     onOpenCoverLightboxWithAnchor = handleOpenCoverLightboxWithAnchor,
                                     isExternalCoverLightboxHidingArtwork = activeCoverLightboxUrl.isNotBlank() &&
@@ -1857,12 +2149,15 @@ fun AdaptiveMainScaffold(
                                     preferences = effectivePreferences,
                                     storageAndCacheRepository = storageAndCacheRepository,
                                     onReaderTypographyChanged = onReaderTypographyChanged,
+                                    onReaderCaptionLayoutChanged = onReaderCaptionLayoutChanged,
                                     onReaderCustomFontPathChanged = onReaderCustomFontPathChanged,
                                     onReaderCustomBackgroundPathChanged = onReaderCustomBackgroundPathChanged,
                                     onReaderPageTurnModeChanged = onReaderPageTurnModeChanged,
                                     onReaderColumnModeChanged = onReaderColumnModeChanged,
                                     onScreenOrientationModeSelected = onScreenOrientationModeSelected,
                                     onReaderPaperPresetChanged = onReaderPaperPresetChanged,
+                                    onReaderAppearanceChanged = onReaderAppearanceChanged,
+                                    onToggleReaderDayNight = onToggleReaderDayNight,
                                     onThemeModeSelected = onThemeModeSelected,
                                     onReaderKeepScreenOnChanged = onReaderKeepScreenOnChanged,
                                     onReaderEdgeBrightnessDragChanged = onReaderEdgeBrightnessDragChanged,
@@ -1875,6 +2170,8 @@ fun AdaptiveMainScaffold(
                                         ?: (org.mewx.wenku8.BuildConfig.DISTRIBUTION_CHANNEL == "playstore"),
                                     onOpenNetworkDiagnostics = handleOpenNetworkDiagnostics,
                                     monotonicClockElapsedMs = latestReaderSessionClock,
+                                    ioDispatcher = readerIoDispatcher,
+                                    computeDispatcher = readerComputeDispatcher,
                                     onNavigateBack = {
                                         val nowMono = latestReaderSessionClock()
                                         activeReaderSegmentStartedAtMonoMs?.let { startedAt ->
@@ -1936,22 +2233,99 @@ fun AdaptiveMainScaffold(
             )
         }
 
+        if (isDonorVerificationSheetOpen && donorEntitlementRepository != null && donorEntryMode.isEnabled) {
+            val isPlayChannel = appUpdateCoordinator?.isPlayStoreChannel
+                ?: (org.mewx.wenku8.BuildConfig.DISTRIBUTION_CHANNEL == "playstore")
+            org.mewx.wenku8.ui.profile.DonorOtpVerificationSheet(
+                entryMode = donorEntryMode,
+                isPlayStoreChannel = isPlayChannel,
+                onRequestOtp = { email ->
+                    donorEntitlementRepository.requestOtp(email, appLanguage)
+                },
+                onVerifyOtp = { email, otp, deviceLabel ->
+                    donorEntitlementRepository.verifyOtp(email, otp, deviceLabel)
+                },
+                onDismiss = { isDonorVerificationSheetOpen = false },
+                onActivated = { activated ->
+                    isDonorVerificationSheetOpen = false
+                    onDonorHideAdsChanged(true)
+                    onDonorCardCollapsedChanged(false)
+                    val msgRes = if (activated.evictedOldestDevice) {
+                        R.string.donor_activated_evicted_snackbar
+                    } else {
+                        R.string.donor_activated_snackbar
+                    }
+                    scaffoldCoroutineScope.launch {
+                        updateSnackbarHostState.showSnackbar(
+                            message = scaffoldContext.getString(msgRes),
+                            duration = SnackbarDuration.Short,
+                        )
+                    }
+                },
+            )
+        }
+
         if (canSurfaceAppUpdatePrompt &&
             pendingAutoUpdatePrompt is AppUpdateAutoPrompt.DirectDownloadDialog &&
             appUpdateCoordinator != null
         ) {
+            val localizedNotes = if (appLanguage == Wenku8API.AppLanguage.TC) {
+                pendingAutoUpdatePrompt.releaseNotesTc?.takeIf { it.isNotBlank() }
+                    ?: pendingAutoUpdatePrompt.releaseNotesSc
+            } else {
+                pendingAutoUpdatePrompt.releaseNotesSc?.takeIf { it.isNotBlank() }
+                    ?: pendingAutoUpdatePrompt.releaseNotesTc
+            }
             DirectUpdateAvailableDialog(
                 currentVersionCode = pendingAutoUpdatePrompt.currentVersionCode,
                 latestVersionCode = pendingAutoUpdatePrompt.targetVersionCode,
                 downloadPageUrl = pendingAutoUpdatePrompt.downloadPageUrl,
+                versionName = pendingAutoUpdatePrompt.versionName,
+                sizeBytes = pendingAutoUpdatePrompt.sizeBytes,
+                releaseNotes = localizedNotes,
+                supportsInAppDownload = pendingAutoUpdatePrompt.supportsInAppDownload,
                 onDismiss = {
                     scaffoldCoroutineScope.launch {
                         appUpdateCoordinator.dismissAutoPrompt(suppressForThisVersion = true)
                     }
                 },
+                onStartInAppDownload = {
+                    scaffoldCoroutineScope.launch {
+                        appUpdateCoordinator.dismissAutoPrompt(suppressForThisVersion = true)
+                    }
+                    appUpdateCoordinator.startDirectUpdateDownload()
+                },
                 onOpenDownloadUrl = { url ->
                     scaffoldCoroutineScope.launch {
                         appUpdateCoordinator.dismissAutoPrompt(suppressForThisVersion = true)
+                    }
+                    if (onOpenDirectUpdateUrl != null) {
+                        onOpenDirectUpdateUrl(url)
+                    } else {
+                        openSafeBrowserUrl(scaffoldContext, url)
+                    }
+                },
+            )
+        }
+
+        if (activeScene !is ScaffoldSceneState.Reader &&
+            pendingAutoUpdatePrompt is AppUpdateAutoPrompt.InstallPermissionRequired &&
+            appUpdateCoordinator != null
+        ) {
+            InstallPermissionRequiredDialog(
+                restrictedByDevicePolicy = pendingAutoUpdatePrompt.restrictedByDevicePolicy,
+                fallbackDownloadPageUrl = pendingAutoUpdatePrompt.fallbackDownloadPageUrl,
+                onDismiss = {
+                    scaffoldCoroutineScope.launch {
+                        appUpdateCoordinator.dismissAutoPrompt(suppressForThisVersion = false)
+                    }
+                },
+                onOpenInstallSettings = {
+                    appUpdateCoordinator.openInstallPermissionSettings()
+                },
+                onOpenFallbackUrl = { url ->
+                    scaffoldCoroutineScope.launch {
+                        appUpdateCoordinator.dismissAutoPrompt(suppressForThisVersion = false)
                     }
                     if (onOpenDirectUpdateUrl != null) {
                         onOpenDirectUpdateUrl(url)
@@ -1971,6 +2345,7 @@ fun AdaptiveMainScaffold(
                 targetVersionCode = pendingAutoUpdatePrompt.targetVersionCode,
                 isPlayStoreChannel = pendingAutoUpdatePrompt.isPlayStoreChannel,
                 downloadPageUrl = pendingAutoUpdatePrompt.downloadPageUrl,
+                supportsInAppDownload = pendingAutoUpdatePrompt.supportsInAppDownload,
                 onDismiss = {
                     scaffoldCoroutineScope.launch {
                         appUpdateCoordinator.dismissAutoPrompt(suppressForThisVersion = false)
@@ -1983,17 +2358,93 @@ fun AdaptiveMainScaffold(
                     if (pendingAutoUpdatePrompt.isPlayStoreChannel) {
                         openPlayStoreListing(scaffoldContext)
                     } else {
-                        val url = pendingAutoUpdatePrompt.downloadPageUrl.orEmpty()
-                        if (url.isNotBlank()) {
-                            if (onOpenDirectUpdateUrl != null) {
-                                onOpenDirectUpdateUrl(url)
-                            } else {
-                                openSafeBrowserUrl(scaffoldContext, url)
+                        val startedInApp = pendingAutoUpdatePrompt.supportsInAppDownload &&
+                            appUpdateCoordinator.startDirectUpdateDownload()
+                        if (!startedInApp) {
+                            val url = pendingAutoUpdatePrompt.downloadPageUrl.orEmpty()
+                            if (url.isNotBlank()) {
+                                if (onOpenDirectUpdateUrl != null) {
+                                    onOpenDirectUpdateUrl(url)
+                                } else {
+                                    openSafeBrowserUrl(scaffoldContext, url)
+                                }
                             }
                         }
                     }
                 },
             )
+        }
+
+        val isOnStorageSettingsSubscreen = activeScene is ScaffoldSceneState.ProfileSettings &&
+            activeScene.section == ProfileSettingsSection.STORAGE_AND_BACKUP
+        if (legacyMigrationProgress != null &&
+            activeScene !is ScaffoldSceneState.Reader &&
+            !isOnStorageSettingsSubscreen
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                shape = MaterialTheme.shapes.large,
+                tonalElevation = 3.dp,
+                shadowElevation = if (isEink) 0.dp else 4.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        bottom = if (activeScene == ScaffoldSceneState.HomeShell && isCompactWidth) 88.dp else 16.dp,
+                    )
+                    .fillMaxWidth()
+                    .testTag(MainScaffoldTestTags.LEGACY_MIGRATION_PROGRESS_BANNER)
+                    .einkHairlineBorder(MaterialTheme.shapes.large),
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        val bannerText = if (legacyMigrationProgress.totalChapters > 0) {
+                            stringResource(
+                                R.string.profile_legacy_migration_running_chapters_format,
+                                legacyMigrationProgress.stageDescription,
+                                legacyMigrationProgress.processedChapters,
+                                legacyMigrationProgress.totalChapters,
+                            )
+                        } else {
+                            stringResource(
+                                R.string.profile_legacy_migration_running_format,
+                                legacyMigrationProgress.stageDescription,
+                            )
+                        }
+                        Text(
+                            text = bannerText,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (legacyMigrationProgress.totalChapters > 0) {
+                        LinearProgressIndicator(
+                            progress = {
+                                (legacyMigrationProgress.processedChapters.toFloat() /
+                                    legacyMigrationProgress.totalChapters.toFloat()).coerceIn(0f, 1f)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
         }
 
         SnackbarHost(
@@ -2033,6 +2484,27 @@ fun AdaptiveMainScaffold(
                 modifier = Modifier.fillMaxSize(),
             )
         }
+
+        if (activeScene != ScaffoldSceneState.NetworkDiagnostics) {
+            SnackbarHost(
+                hostState = imageHealthSnackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        bottom = if (activeScene == ScaffoldSceneState.HomeShell && isCompactWidth) 88.dp else 16.dp,
+                    )
+                    .testTag(MainScaffoldTestTags.IMAGE_HEALTH_OPTIMIZE_SNACKBAR),
+            ) { snackbarData ->
+                Snackbar(
+                    snackbarData = snackbarData,
+                    modifier = Modifier.einkHairlineBorder(MaterialTheme.shapes.small),
+                )
+            }
+        }
+        }
     }
 }
 
@@ -2055,6 +2527,8 @@ private fun MainDestinationBody(
         paragraphDistanceDp: Int,
         pageEdgeDistanceDp: Int,
     ) -> Unit,
+    onReaderCaptionLayoutChanged: (ReaderCaptionLayoutConfig) -> Unit = {},
+    onReaderAppearanceChanged: (ReaderAppearanceConfig) -> Unit = {},
     onReaderCustomFontPathChanged: (String) -> Unit,
     onReaderCustomBackgroundPathChanged: (String) -> Unit,
     onVolumeKeyPagingChanged: (Boolean) -> Unit,
@@ -2063,6 +2537,11 @@ private fun MainDestinationBody(
     relayRouteController: RelayRouteController?,
     discoveryRepository: DiscoveryRepository?,
     userSessionRepository: UserSessionRepository?,
+    donorEntitlementRepository: DonorEntitlementRepository?,
+    donorEntryMode: DonorEntryMode,
+    onDonorHideAdsChanged: (Boolean) -> Unit,
+    onDonorCardCollapsedChanged: (Boolean) -> Unit,
+    onOpenDonorVerificationSheet: () -> Unit,
     serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository?,
     appUpdateCoordinator: AppUpdateCoordinator?,
     storageAndCacheRepository: StorageAndCacheRepository?,
@@ -2077,6 +2556,7 @@ private fun MainDestinationBody(
     bookshelfActiveFilterKey: String,
     onBookshelfActiveFilterKeyChanged: (String) -> Unit,
     legacyV1StorageMigrator: LegacyV1StorageMigrator?,
+    legacyMigrationCoordinator: LegacyMigrationCoordinator?,
     appLanguage: Wenku8API.AppLanguage,
     onOpenSearch: () -> Unit,
     onOpenSearchWithOrigin: (String) -> Unit,
@@ -2232,16 +2712,24 @@ private fun MainDestinationBody(
             onAppLanguageSelected = onAppLanguageSelected,
             onEinkModeChanged = onEinkModeChanged,
             onReaderTypographyChanged = onReaderTypographyChanged,
+            onReaderCaptionLayoutChanged = onReaderCaptionLayoutChanged,
+            onReaderAppearanceChanged = onReaderAppearanceChanged,
             onReaderCustomFontPathChanged = onReaderCustomFontPathChanged,
             onReaderCustomBackgroundPathChanged = onReaderCustomBackgroundPathChanged,
             onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
             ttsPreferencesActions = ttsPreferencesActions,
             userSessionRepository = userSessionRepository,
+            donorEntitlementRepository = donorEntitlementRepository,
+            donorEntryMode = donorEntryMode,
+            onDonorHideAdsChanged = onDonorHideAdsChanged,
+            onDonorCardCollapsedChanged = onDonorCardCollapsedChanged,
+            onOpenDonorVerificationSheet = onOpenDonorVerificationSheet,
             serverNoticeAndUpdateRepository = serverNoticeAndUpdateRepository,
             appUpdateCoordinator = appUpdateCoordinator,
             storageAndCacheRepository = storageAndCacheRepository,
             backupArchiveRepository = backupArchiveRepository,
             legacyV1StorageMigrator = legacyV1StorageMigrator,
+            legacyMigrationCoordinator = legacyMigrationCoordinator,
             onOpenLoginSheet = onOpenLoginSheet,
             onOpenSettingsSection = onOpenProfileSettingsSection,
             reselectScrollToTopTrigger = reselectScrollToTopTrigger,

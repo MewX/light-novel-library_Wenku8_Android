@@ -10,6 +10,7 @@ import android.widget.Toast
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,6 +82,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -109,6 +112,8 @@ import org.mewx.wenku8.data.repository.ParsedServerNotice
 import org.mewx.wenku8.data.repository.UserSessionRepository
 import org.mewx.wenku8.data.update.AppUpdateCoordinator
 import org.mewx.wenku8.data.update.AppUpdateUiState
+import org.mewx.wenku8.data.update.DirectUpdateFailureReason
+import java.util.Locale
 import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
 import java.io.File
@@ -140,7 +145,11 @@ object ProfileAccountTestTags {
     const val UPDATE_REQUIRED_DIALOG = "profile_update_required_dialog"
     const val UPDATE_RESTART_INSTALL_BUTTON = "profile_update_restart_install"
     const val UPDATE_PLAY_FALLBACK_BUTTON = "profile_update_play_fallback"
+    const val UPDATE_DIRECT_FALLBACK_BUTTON = "profile_update_direct_fallback"
+    const val UPDATE_CANCEL_DOWNLOAD_BUTTON = "profile_update_cancel_download"
     const val UPDATE_DOWNLOAD_PROGRESS = "profile_update_download_progress"
+    const val UPDATE_INSTALL_PERMISSION_DIALOG = "profile_update_install_permission_dialog"
+    const val UPDATE_INSTALL_PERMISSION_CONFIRM_BUTTON = "profile_update_install_permission_confirm"
 }
 
 private const val SERVER_NOTICE_COLLAPSED_MAX_LINES = 4
@@ -303,6 +312,7 @@ fun AccountProfileCard(
     onRefreshProfile: suspend () -> Unit,
     onLogoutConfirmed: suspend () -> Unit,
     modifier: Modifier = Modifier,
+    donorBadgeServerCount: Int? = null,
     onOpenExternalUrl: ((String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -479,10 +489,14 @@ fun AccountProfileCard(
 
                 is AccountSessionState.SignedIn -> {
                     val profile = sessionState.profile
+                    val donorTier = donorBadgeServerCount?.let {
+                        org.mewx.wenku8.data.donor.DonorBadgeRank.fromServerCount(it).highestTier
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         AccountAvatarCircle(
                             avatarFile = sessionState.cachedAvatarFile,
                             cacheBusterMs = sessionState.avatarCacheBusterMs,
+                            accentTier = donorTier,
                         )
                         Spacer(modifier = Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -513,6 +527,9 @@ fun AccountProfileCard(
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                         )
                                     }
+                                }
+                                if (donorBadgeServerCount != null) {
+                                    DonorCompactEmblemPill(serverCount = donorBadgeServerCount)
                                 }
                             }
                             Spacer(modifier = Modifier.height(2.dp))
@@ -731,41 +748,64 @@ fun AccountProfileCard(
 private fun AccountAvatarCircle(
     avatarFile: File?,
     cacheBusterMs: Long,
+    accentTier: org.mewx.wenku8.data.donor.DonorVisualTier? = null,
 ) {
     val context = LocalContext.current
     val isEink = LocalEinkMode.current
     val validFile = avatarFile?.takeIf { it.isFile && it.length() > 0L }
 
+    val ringModifier = when {
+        accentTier == null -> Modifier
+        isEink -> Modifier
+            .border(width = 2.dp, color = Color.Black, shape = CircleShape)
+            .padding(3.dp)
+        else -> {
+            val haloStops = donorPassPaletteFor(accentTier).avatarHaloStops
+            Modifier
+                .border(
+                    width = 2.5.dp,
+                    brush = Brush.sweepGradient(colors = haloStops),
+                    shape = CircleShape,
+                )
+                .padding(3.dp)
+        }
+    }
+
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .size(60.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .einkHairlineBorder(CircleShape),
+        modifier = ringModifier,
     ) {
-        Icon(
-            imageVector = Icons.Outlined.AccountCircle,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(40.dp),
-        )
-        if (validFile != null) {
-            val request = remember(validFile.absolutePath, cacheBusterMs, isEink) {
-                ImageRequest.Builder(context)
-                    .data(validFile)
-                    .memoryCacheKey("${validFile.absolutePath}:$cacheBusterMs")
-                    .crossfade(!isEink)
-                    .build()
-            }
-            AsyncImage(
-                model = request,
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(60.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .einkHairlineBorder(CircleShape),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.AccountCircle,
                 contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(60.dp)
-                    .clip(CircleShape),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(40.dp),
             )
+            if (validFile != null) {
+                val request = remember(validFile.absolutePath, cacheBusterMs, isEink) {
+                    ImageRequest.Builder(context)
+                        .data(validFile)
+                        .memoryCacheKey("${validFile.absolutePath}:$cacheBusterMs")
+                        .crossfade(!isEink)
+                        .build()
+                }
+                AsyncImage(
+                    model = request,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(60.dp)
+                        .clip(CircleShape),
+                )
+            }
         }
     }
 }
@@ -1210,9 +1250,23 @@ internal fun distributionChannelLabel(
     },
 )
 
+internal fun formatUpdateSizeMb(bytes: Long): String {
+    val mb = (bytes.coerceAtLeast(0L).toDouble() / (1024.0 * 1024.0)).coerceAtLeast(0.1)
+    return String.format(Locale.ROOT, "%.1f MB", mb)
+}
+
+internal fun directFailureMessageRes(reason: DirectUpdateFailureReason): Int = when (reason) {
+    DirectUpdateFailureReason.CHECK_FAILED -> R.string.update_check_failed
+    DirectUpdateFailureReason.DOWNLOAD_FAILED -> R.string.update_download_failed
+    DirectUpdateFailureReason.BINARY_UNAVAILABLE -> R.string.update_binary_unavailable_failed
+    DirectUpdateFailureReason.INSUFFICIENT_STORAGE -> R.string.update_insufficient_storage_failed
+    DirectUpdateFailureReason.SIGNATURE_MISMATCH -> R.string.update_signature_mismatch_failed
+    DirectUpdateFailureReason.INSTALL_LAUNCH_FAILED -> R.string.update_install_launch_failed
+}
+
 /**
  * Channel-aware update card driven by [AppUpdateUiState] (`playstore` Flexible In-App Updates
- * vs `default` external release-page updates).
+ * vs `default` Cloudflare-accelerated in-app APK updates with release-page fallback).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1222,6 +1276,8 @@ fun AppUpdateCheckCard(
     onCompleteUpdate: () -> Unit,
     modifier: Modifier = Modifier,
     isPlayStoreChannel: Boolean = BuildConfig.DISTRIBUTION_CHANNEL == "playstore",
+    onStartDirectUpdateDownload: (() -> Unit)? = null,
+    onCancelUpdateDownload: (() -> Unit)? = null,
     onOpenDownloadUrl: ((String) -> Unit)? = null,
     onOpenPlayStoreFallback: (() -> Unit)? = null,
 ) {
@@ -1244,23 +1300,47 @@ fun AppUpdateCheckCard(
             R.string.update_up_to_date_format,
             uiState.currentVersionCode,
         )
-        is AppUpdateUiState.UpdateAvailable -> stringResource(
-            R.string.update_available_card_format,
-            uiState.targetVersionCode,
-        )
+        is AppUpdateUiState.UpdateAvailable -> {
+            val verName = uiState.versionName?.takeIf { it.isNotBlank() }
+            if (verName != null) {
+                stringResource(
+                    R.string.update_available_card_version_format,
+                    verName,
+                    uiState.targetVersionCode,
+                )
+            } else {
+                stringResource(
+                    R.string.update_available_card_format,
+                    uiState.targetVersionCode,
+                )
+            }
+        }
         is AppUpdateUiState.Downloading -> {
             val fraction = uiState.progressFraction
-            if (fraction != null) {
+            if (fraction != null && uiState.totalBytes >= 100L * 1024L) {
+                stringResource(
+                    R.string.update_downloading_percent_mb_format,
+                    (fraction * 100f).toInt(),
+                    formatUpdateSizeMb(uiState.bytesDownloaded),
+                    formatUpdateSizeMb(uiState.totalBytes),
+                )
+            } else if (fraction != null) {
                 stringResource(R.string.update_downloading_percent_format, (fraction * 100f).toInt())
             } else {
                 stringResource(R.string.update_downloading)
             }
         }
-        AppUpdateUiState.ReadyToInstall -> stringResource(R.string.update_ready_to_install)
+        AppUpdateUiState.ReadyToInstall -> stringResource(
+            if (isPlayStoreChannel) {
+                R.string.update_ready_to_install
+            } else {
+                R.string.update_ready_to_install_direct
+            },
+        )
         is AppUpdateUiState.Failed -> if (uiState.canOpenPlayStoreFallback) {
             stringResource(R.string.update_play_check_failed)
         } else {
-            stringResource(R.string.update_check_failed)
+            stringResource(directFailureMessageRes(uiState.failureReason))
         }
     }
 
@@ -1272,27 +1352,38 @@ fun AppUpdateCheckCard(
                     modifier = Modifier.testTag(ProfileAccountTestTags.UPDATE_RESTART_INSTALL_BUTTON),
                 ) {
                     Text(
-                        text = stringResource(R.string.update_action_restart_install),
+                        text = stringResource(
+                            if (isPlayStoreChannel) {
+                                R.string.update_action_restart_install
+                            } else {
+                                R.string.update_action_install_now
+                            },
+                        ),
                         maxLines = 1,
                         softWrap = false,
                     )
                 }
             }
             is AppUpdateUiState.UpdateAvailable -> {
+                val canDownloadInApp = !uiState.isPlayStoreManaged &&
+                    uiState.supportsInAppDownload &&
+                    onStartDirectUpdateDownload != null
                 Button(
                     onClick = {
-                        if (uiState.isPlayStoreManaged) {
-                            onCheckForUpdate()
-                        } else {
-                            val url = uiState.downloadPageUrl.orEmpty()
-                            if (url.isNotBlank()) {
-                                if (onOpenDownloadUrl != null) {
-                                    onOpenDownloadUrl(url)
+                        when {
+                            uiState.isPlayStoreManaged -> onCheckForUpdate()
+                            canDownloadInApp -> onStartDirectUpdateDownload.invoke()
+                            else -> {
+                                val url = uiState.downloadPageUrl.orEmpty()
+                                if (url.isNotBlank()) {
+                                    if (onOpenDownloadUrl != null) {
+                                        onOpenDownloadUrl(url)
+                                    } else {
+                                        openSafeBrowserUrl(context, url)
+                                    }
                                 } else {
-                                    openSafeBrowserUrl(context, url)
+                                    onCheckForUpdate()
                                 }
-                            } else {
-                                onCheckForUpdate()
                             }
                         }
                     },
@@ -1300,7 +1391,7 @@ fun AppUpdateCheckCard(
                 ) {
                     Text(
                         text = stringResource(
-                            if (uiState.isPlayStoreManaged) {
+                            if (uiState.isPlayStoreManaged || canDownloadInApp) {
                                 R.string.update_action_update_now
                             } else {
                                 R.string.update_action_download
@@ -1312,16 +1403,29 @@ fun AppUpdateCheckCard(
                 }
             }
             is AppUpdateUiState.Downloading -> {
-                OutlinedButton(
-                    enabled = false,
-                    onClick = {},
-                    modifier = Modifier.testTag(ProfileAccountTestTags.CHECK_UPDATE_BUTTON),
-                ) {
-                    Text(
-                        text = stringResource(R.string.update_action_check),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+                if (!isPlayStoreChannel && onCancelUpdateDownload != null) {
+                    OutlinedButton(
+                        onClick = onCancelUpdateDownload,
+                        modifier = Modifier.testTag(ProfileAccountTestTags.UPDATE_CANCEL_DOWNLOAD_BUTTON),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.update_action_cancel_download),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                } else {
+                    OutlinedButton(
+                        enabled = false,
+                        onClick = {},
+                        modifier = Modifier.testTag(ProfileAccountTestTags.CHECK_UPDATE_BUTTON),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.update_action_check),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
             else -> {
@@ -1481,6 +1585,28 @@ fun AppUpdateCheckCard(
                         Text(text = stringResource(R.string.update_action_open_play_store))
                     }
                 }
+            } else if (uiState is AppUpdateUiState.Failed &&
+                !uiState.canOpenPlayStoreFallback &&
+                !uiState.fallbackDownloadPageUrl.isNullOrBlank()
+            ) {
+                val fallbackUrl = uiState.fallbackDownloadPageUrl
+                Row(
+                    horizontalArrangement = Arrangement.End,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    TextButton(
+                        onClick = {
+                            if (onOpenDownloadUrl != null) {
+                                onOpenDownloadUrl(fallbackUrl)
+                            } else {
+                                openSafeBrowserUrl(context, fallbackUrl)
+                            }
+                        },
+                        modifier = Modifier.testTag(ProfileAccountTestTags.UPDATE_DIRECT_FALLBACK_BUTTON),
+                    ) {
+                        Text(text = stringResource(R.string.update_action_download))
+                    }
+                }
             }
             }
         }
@@ -1488,7 +1614,9 @@ fun AppUpdateCheckCard(
 }
 
 /**
- * Shared direct-channel update dialog opening the external release page (`https://wenku8.mewx.org/`).
+ * Shared direct-channel update dialog: starts in-app background APK downloads when
+ * [supportsInAppDownload] is `true`, or opens the external release page (`https://wenku8.app/`)
+ * when falling back to browser distribution.
  */
 @Composable
 fun DirectUpdateAvailableDialog(
@@ -1498,28 +1626,147 @@ fun DirectUpdateAvailableDialog(
     onDismiss: () -> Unit,
     onOpenDownloadUrl: (String) -> Unit,
     dismissLabel: String = stringResource(R.string.update_action_later),
+    versionName: String? = null,
+    sizeBytes: Long? = null,
+    releaseNotes: String? = null,
+    supportsInAppDownload: Boolean = false,
+    onStartInAppDownload: (() -> Unit)? = null,
 ) {
+    val canStartInApp = supportsInAppDownload && onStartInAppDownload != null
+    val versionLabel = versionName?.takeIf { it.isNotBlank() }?.let { "v$it (Build $latestVersionCode)" }
+        ?: "Build $latestVersionCode"
+
     AlertDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag(ProfileAccountTestTags.UPDATE_AVAILABLE_DIALOG),
         title = { Text(text = stringResource(R.string.update_available_title)) },
         text = {
-            Text(
-                text = stringResource(
-                    R.string.update_available_body_format,
-                    currentVersionCode,
-                    latestVersionCode,
-                ),
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = if (canStartInApp) {
+                        stringResource(R.string.update_available_in_app_body_format, versionLabel)
+                    } else {
+                        stringResource(
+                            R.string.update_available_body_format,
+                            currentVersionCode,
+                            latestVersionCode,
+                        )
+                    },
+                )
+                if (canStartInApp && sizeBytes != null && sizeBytes > 0L) {
+                    Text(
+                        text = stringResource(
+                            R.string.update_available_size_format,
+                            formatUpdateSizeMb(sizeBytes),
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (!releaseNotes.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = releaseNotes,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .heightIn(max = 160.dp)
+                                .verticalScroll(rememberScrollState()),
+                        )
+                    }
+                }
+            }
         },
         confirmButton = {
-            Button(onClick = { onOpenDownloadUrl(downloadPageUrl) }) {
-                Text(text = stringResource(R.string.update_action_download))
+            Button(
+                onClick = {
+                    if (canStartInApp) {
+                        onStartInAppDownload.invoke()
+                    } else {
+                        onOpenDownloadUrl(downloadPageUrl)
+                    }
+                },
+            ) {
+                Text(
+                    text = stringResource(
+                        if (canStartInApp) {
+                            R.string.update_action_update_now
+                        } else {
+                            R.string.update_action_download
+                        },
+                    ),
+                )
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text(text = dismissLabel)
+            }
+        },
+    )
+}
+
+/**
+ * Android 8.0+ (`default` flavor) guidance dialog shown when the user taps install for a verified
+ * APK before granting `REQUEST_INSTALL_PACKAGES`, or when device policy / Family Link blocks it.
+ */
+@Composable
+fun InstallPermissionRequiredDialog(
+    restrictedByDevicePolicy: Boolean,
+    fallbackDownloadPageUrl: String?,
+    onDismiss: () -> Unit,
+    onOpenInstallSettings: () -> Unit,
+    onOpenFallbackUrl: (String) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag(ProfileAccountTestTags.UPDATE_INSTALL_PERMISSION_DIALOG),
+        title = { Text(text = stringResource(R.string.update_install_permission_title)) },
+        text = {
+            Text(
+                text = stringResource(
+                    if (restrictedByDevicePolicy) {
+                        R.string.update_install_permission_policy_body
+                    } else {
+                        R.string.update_install_permission_body
+                    },
+                ),
+            )
+        },
+        confirmButton = {
+            if (restrictedByDevicePolicy) {
+                val url = fallbackDownloadPageUrl?.takeIf { it.isNotBlank() }
+                if (url != null) {
+                    Button(
+                        onClick = { onOpenFallbackUrl(url) },
+                        modifier = Modifier.testTag(ProfileAccountTestTags.UPDATE_INSTALL_PERMISSION_CONFIRM_BUTTON),
+                    ) {
+                        Text(text = stringResource(R.string.update_action_download))
+                    }
+                } else {
+                    Button(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag(ProfileAccountTestTags.UPDATE_INSTALL_PERMISSION_CONFIRM_BUTTON),
+                    ) {
+                        Text(text = stringResource(R.string.action_cancel))
+                    }
+                }
+            } else {
+                Button(
+                    onClick = onOpenInstallSettings,
+                    modifier = Modifier.testTag(ProfileAccountTestTags.UPDATE_INSTALL_PERMISSION_CONFIRM_BUTTON),
+                ) {
+                    Text(text = stringResource(R.string.update_install_permission_open_settings))
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(R.string.action_cancel))
             }
         },
     )
@@ -1537,6 +1784,7 @@ fun ServerUpgradeRequiredDialog(
     downloadPageUrl: String?,
     onDismiss: () -> Unit,
     onUpgradeAction: () -> Unit,
+    supportsInAppDownload: Boolean = false,
 ) {
     val versionLabel = minVersionName?.takeIf { it.isNotBlank() }
         ?: if (targetVersionCode > 0) "Build $targetVersionCode" else null
@@ -1556,10 +1804,10 @@ fun ServerUpgradeRequiredDialog(
         confirmButton = {
             Button(onClick = onUpgradeAction) {
                 Text(
-                    text = if (isPlayStoreChannel) {
-                        stringResource(R.string.update_action_open_play_store)
-                    } else {
-                        stringResource(R.string.update_action_download)
+                    text = when {
+                        isPlayStoreChannel -> stringResource(R.string.update_action_open_play_store)
+                        supportsInAppDownload -> stringResource(R.string.update_action_update_now)
+                        else -> stringResource(R.string.update_action_download)
                     },
                 )
             }
@@ -1592,15 +1840,33 @@ internal const val GITHUB_ISSUES_URL =
 internal const val PRIVACY_POLICY_URL = "https://wenku8.app/privacy/"
 internal const val FEEDBACK_EMAIL_ADDRESS = "wenku8@mewx.org"
 
+internal fun formatDeviceModel(): String = formatDeviceModel(
+    manufacturer = Build.MANUFACTURER.orEmpty(),
+    model = Build.MODEL.orEmpty(),
+    device = Build.DEVICE.orEmpty(),
+)
+
 internal fun formatDeviceModel(
-    manufacturer: String = Build.MANUFACTURER.orEmpty(),
-    model: String = Build.MODEL.orEmpty(),
+    manufacturer: String,
+    model: String,
+    device: String = "",
 ): String {
     val cleanManufacturer = manufacturer.trim()
     val cleanModel = model.trim()
+    val cleanDevice = device.trim().takeUnless {
+        it.isEmpty() ||
+            it.equals("unknown", ignoreCase = true) ||
+            it.equals("generic", ignoreCase = true)
+    }
     return when {
-        cleanManufacturer.isEmpty() -> cleanModel.ifEmpty { "Unknown" }
-        cleanModel.isEmpty() -> cleanManufacturer
+        cleanManufacturer.isEmpty() -> cleanModel.ifEmpty { cleanDevice ?: "Unknown" }
+        cleanModel.isEmpty() || cleanModel.equals(cleanManufacturer, ignoreCase = true) -> {
+            if (cleanDevice != null && !cleanDevice.equals(cleanManufacturer, ignoreCase = true)) {
+                "$cleanManufacturer ($cleanDevice)"
+            } else {
+                cleanManufacturer
+            }
+        }
         cleanModel.startsWith(cleanManufacturer, ignoreCase = true) -> cleanModel
         else -> "$cleanManufacturer $cleanModel"
     }
@@ -1611,12 +1877,24 @@ internal fun buildFeedbackEmailIntent(
     subject: String,
     body: String,
 ): Intent {
+    val cleanAddress = address.trim()
+    val sanitizedSubject = subject
+        .replace("\r\n", " ")
+        .replace('\r', ' ')
+        .replace('\n', ' ')
+        .trim()
+    val normalizedBodyLf = body
+        .replace("\r\n", "\n")
+        .replace('\r', '\n')
+    // RFC 6068 §2 requires CRLF (%0D%0A) line breaks in mailto: body query parameters;
+    // bare LF (%0A) is collapsed into spaces by several Android mail clients (e.g. Xiaomi/QQ Mail).
+    val mailtoBodyCrlf = normalizedBodyLf.replace("\n", "\r\n")
     val mailtoUri = Uri.parse(
-        "mailto:$address?subject=${Uri.encode(subject)}&body=${Uri.encode(body)}",
+        "mailto:$cleanAddress?subject=${Uri.encode(sanitizedSubject)}&body=${Uri.encode(mailtoBodyCrlf)}",
     )
     return Intent(Intent.ACTION_SENDTO, mailtoUri).apply {
-        putExtra(Intent.EXTRA_SUBJECT, subject)
-        putExtra(Intent.EXTRA_TEXT, body)
+        putExtra(Intent.EXTRA_SUBJECT, sanitizedSubject)
+        putExtra(Intent.EXTRA_TEXT, normalizedBodyLf)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 }

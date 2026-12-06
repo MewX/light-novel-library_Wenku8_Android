@@ -6,7 +6,9 @@ import android.content.ContextWrapper
 import android.os.Build
 import android.os.SystemClock
 import android.view.KeyEvent as AndroidKeyEvent
+import android.view.View
 import android.view.ViewTreeObserver
+import android.view.Window
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -14,6 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,16 +31,20 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.captionBar
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -81,11 +88,14 @@ import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -96,11 +106,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TooltipAnchorPosition
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -117,13 +129,18 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -132,6 +149,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.MultiWindowModeChangedInfo
+import androidx.core.app.OnMultiWindowModeChangedProvider
+import androidx.core.util.Consumer
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -148,7 +168,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -162,9 +185,17 @@ import org.mewx.wenku8.data.local.db.entity.BookmarkNoteEntity
 import org.mewx.wenku8.data.local.db.entity.NovelEntity
 import org.mewx.wenku8.data.local.db.entity.ReadingProgressEntity
 import org.mewx.wenku8.data.local.db.entity.ReadingSessionEntity
+import org.mewx.wenku8.util.launchSafSafely
 import org.mewx.wenku8.widget.ContinueReadingWidgetUpdater
+import org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig
+import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
-import org.mewx.wenku8.data.local.preferences.resolveSyncedThemeForPaperPreset
+import org.mewx.wenku8.data.media.LocalImageRouteRetryEpoch
+import org.mewx.wenku8.data.media.rememberEffectiveRouteRetryEpoch
+import org.mewx.wenku8.data.local.preferences.computeToggledReaderDayNightPreferences
+import org.mewx.wenku8.data.local.preferences.resolveEffectiveTypographySliderRange
+import org.mewx.wenku8.data.local.preferences.resolveReaderTypographyBounds
+import org.mewx.wenku8.reader.model.ReaderBackgroundScrimLevel
 import org.mewx.wenku8.data.remote.api.WenkuCatalogGateway
 import org.mewx.wenku8.data.repository.CustomAssetSlot
 import org.mewx.wenku8.data.repository.NovelTocSyncRepository
@@ -193,6 +224,7 @@ import org.mewx.wenku8.ui.detail.ReaderLaunchRequest
 import org.mewx.wenku8.ui.profile.openSafeBrowserUrl
 import org.mewx.wenku8.ui.theme.AppScreenOrientationMode
 import org.mewx.wenku8.ui.theme.LocalEinkMode
+import org.mewx.wenku8.ui.theme.Wenku8ColorSchemes
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
 import org.mewx.wenku8.ui.theme.findOrientationHostActivity
@@ -200,6 +232,18 @@ import org.mewx.wenku8.ui.theme.isSystemIgnoringAppOrientationLock
 import java.io.File
 import java.time.LocalDate
 import kotlin.math.roundToInt
+
+/** Vertical padding of the bottom HUD `Column`; the typography-panel height cap reserves it on both sides. */
+private val ReaderHudColumnVerticalPadding = 10.dp
+
+/**
+ * Grace period before a permanently unmeasured viewport (insets larger than the pane itself) falls
+ * back to [MinUsableReaderViewport], so a collapsed freeform window cannot blank the reader forever.
+ */
+internal const val UNMEASURED_VIEWPORT_GRACE_MS = 2_000L
+
+/** Best-effort pagination size for the degenerate-pane fallback; any real resize supersedes it. */
+private val MinUsableReaderViewport = 160.dp
 
 /** Semantic UI test tags for Robolectric & instrumented tests on `UnifiedReaderScreen` (`P5.2`). */
 object ReaderTestTags {
@@ -238,6 +282,28 @@ object ReaderTestTags {
     const val SLIDER_PAGE_EDGE = "reader_slider_page_edge"
     const val PAGE_MODE_ITEM_PREFIX = "reader_page_mode_item_"
     const val PAPER_PRESET_CHIP_PREFIX = "reader_paper_preset_"
+    const val PAPER_CUSTOM_BG_CHIP = "reader_paper_custom_bg_chip"
+    const val OPEN_APPEARANCE_STUDIO_BUTTON = "reader_open_appearance_studio_button"
+    const val APPEARANCE_FULLSCREEN_PREVIEW = "reader_appearance_fullscreen_preview"
+    const val APPEARANCE_STUDIO_CARD = "reader_appearance_studio_card"
+    const val APPEARANCE_TAB_ROW = "reader_appearance_tab_row"
+    const val APPEARANCE_TAB_PAPER = "reader_appearance_tab_paper"
+    const val APPEARANCE_TAB_INK = "reader_appearance_tab_ink"
+    const val APPEARANCE_TAB_PAPER_MODIFIED_DOT = "reader_appearance_tab_paper_modified_dot"
+    const val APPEARANCE_TAB_INK_MODIFIED_DOT = "reader_appearance_tab_ink_modified_dot"
+    const val APPEARANCE_PICK_BG_BUTTON = "reader_appearance_pick_bg_button"
+    const val APPEARANCE_CLEAR_BG_BUTTON = "reader_appearance_clear_bg_button"
+    const val APPEARANCE_BG_POLARITY_LIGHT = "reader_appearance_bg_polarity_light"
+    const val APPEARANCE_BG_POLARITY_DARK = "reader_appearance_bg_polarity_dark"
+    const val APPEARANCE_SCRIM_CHIP_PREFIX = "reader_appearance_scrim_"
+    const val APPEARANCE_INK_FOLLOW_PRESET = "reader_appearance_ink_follow_preset"
+    const val APPEARANCE_INK_CUSTOM_BUTTON = "reader_appearance_ink_custom_button"
+    const val APPEARANCE_INK_SWATCH_PREFIX = "reader_appearance_ink_swatch_"
+    const val APPEARANCE_LOW_CONTRAST_WARNING = "reader_appearance_low_contrast_warning"
+    const val APPEARANCE_CUSTOM_COLOR_HEX_INPUT = "reader_appearance_custom_color_hex_input"
+    const val APPEARANCE_CUSTOM_COLOR_CONFIRM_BUTTON = "reader_appearance_custom_color_confirm_button"
+    const val APPEARANCE_STUDIO_RESET_BUTTON = "reader_appearance_studio_reset_button"
+    const val APPEARANCE_STUDIO_DONE_BUTTON = "reader_appearance_studio_done_button"
     const val COLUMN_MODE_CHIP_PREFIX = "reader_column_mode_chip_"
     const val ORIENTATION_MODE_CHIP_PREFIX = "reader_orientation_mode_chip_"
     const val ORIENTATION_SYSTEM_MANAGED_NOTE = "reader_orientation_system_managed_note"
@@ -245,11 +311,26 @@ object ReaderTestTags {
     const val TOC_HEADER_TITLE = "reader_toc_header_title"
     const val TOC_VOLUME_SUBTITLE = "reader_toc_volume_subtitle"
     const val TOC_CHAPTER_ITEM_PREFIX = "reader_toc_chapter_"
+    const val TOC_CURRENT_BADGE_PREFIX = "reader_toc_current_badge_"
     const val BOOKMARKS_SHEET = "reader_bookmarks_sheet"
     const val BRIGHTNESS_PILL = "reader_brightness_pill"
     const val SWITCH_VOLUME_KEYS = "reader_switch_volume_keys"
     const val SWITCH_KEEP_SCREEN_ON = "reader_switch_keep_screen_on"
     const val SWITCH_EDGE_BRIGHTNESS = "reader_switch_edge_brightness"
+    const val OPEN_CAPTION_CALIBRATION_BUTTON = "reader_open_caption_calibration_button"
+    const val CAPTION_FULLSCREEN_PREVIEW = "reader_caption_fullscreen_preview"
+    const val CAPTION_CALIBRATION_CARD = "reader_caption_calibration_card"
+    const val CAPTION_TARGET_TAB_ROW = "reader_caption_target_tab_row"
+    const val CAPTION_TARGET_FOOTER_CHIP = "reader_caption_target_footer_chip"
+    const val CAPTION_TARGET_HEADER_CHIP = "reader_caption_target_header_chip"
+    const val CAPTION_TARGET_FOOTER_MODIFIED_DOT = "reader_caption_target_footer_modified_dot"
+    const val CAPTION_TARGET_HEADER_MODIFIED_DOT = "reader_caption_target_header_modified_dot"
+    const val CAPTION_AUTO_AVOID_CORNERS_SWITCH = "reader_caption_auto_avoid_corners_switch"
+    const val SLIDER_CAPTION_HORIZONTAL_INSET = "reader_slider_caption_horizontal_inset"
+    const val SLIDER_CAPTION_VERTICAL_INSET = "reader_slider_caption_vertical_inset"
+    const val CAPTION_HEADER_NEGATIVE_HINT = "reader_caption_header_negative_hint"
+    const val CAPTION_CALIBRATION_RESET_BUTTON = "reader_caption_calibration_reset_button"
+    const val CAPTION_CALIBRATION_DONE_BUTTON = "reader_caption_calibration_done_button"
     const val HUD_SEARCH_BUTTON = "reader_hud_search_button"
     const val ACTION_TTS = "reader_action_tts"
     const val SEARCH_SHEET = "reader_search_sheet"
@@ -269,7 +350,10 @@ object ReaderTestTags {
     const val TTS_FIX_ENGINE_BUTTON = "reader_tts_fix_engine_button"
     const val TTS_INSTALL_GOOGLE_BUTTON = "reader_tts_install_google_button"
     const val READER_HEADER_CAPTION = "reader_header_caption"
+    const val READER_HEADER_TITLE_LABEL = "reader_header_title_label"
+    const val READER_HEADER_END_LABEL = "reader_header_end_label"
     const val READER_FOOTER_CAPTION = "reader_footer_caption"
+    const val READER_FOOTER_PROGRESS_LABEL = "reader_footer_progress_label"
     const val READER_CLOCK_LABEL = "reader_clock_label"
     const val TTS_HIGHLIGHTED_BLOCK_PREFIX = "reader_tts_highlight_block_"
     const val FOCAL_HIGHLIGHTED_BLOCK_PREFIX = "reader_focal_highlight_block_"
@@ -363,25 +447,158 @@ internal data class FlushableReadingSession(
 )
 
 /**
+ * Compact sorted disjoint half-open interval set `[start, end)` tracking which chapter character
+ * offsets have already been credited to reading statistics within the active reader session.
+ *
+ * Because [org.mewx.wenku8.reader.engine.ReaderPage.chapterCharStart] / `chapterCharEnd` are
+ * invariant across font-size, spacing, orientation, dual-column, and vertical-mode reflows,
+ * tracking credited character intervals prevents reflows and cross-chapter flip-backs from
+ * double-counting characters (#243).
+ */
+internal class ChapterCharRangeSet {
+    private data class Interval(var start: Int, var end: Int)
+
+    private val intervals = ArrayList<Interval>()
+
+    fun uncoveredCount(start: Int, end: Int): Int {
+        if (start >= end) return 0
+        var covered = 0
+        for (iv in intervals) {
+            if (iv.end <= start) continue
+            if (iv.start >= end) break
+            val overlapStart = maxOf(start, iv.start)
+            val overlapEnd = minOf(end, iv.end)
+            if (overlapEnd > overlapStart) {
+                covered += (overlapEnd - overlapStart)
+            }
+        }
+        return (end - start - covered).coerceAtLeast(0)
+    }
+
+    /**
+     * Credits up to [maxCharsToCredit] currently-uncovered characters within `[start, end)` in
+     * reading order and merges the credited sub-ranges into this set. Returns the exact count of
+     * newly credited characters.
+     */
+    fun creditUncovered(start: Int, end: Int, maxCharsToCredit: Int): Int {
+        if (start >= end || maxCharsToCredit <= 0) return 0
+        var remaining = maxCharsToCredit
+        var cursor = start
+        val toAdd = ArrayList<Interval>(2)
+
+        for (iv in intervals) {
+            if (iv.end <= cursor) continue
+            if (iv.start >= end) break
+            if (iv.start > cursor) {
+                val gapEnd = minOf(iv.start, end)
+                val take = minOf(gapEnd - cursor, remaining)
+                if (take > 0) {
+                    toAdd.add(Interval(cursor, cursor + take))
+                    remaining -= take
+                }
+                if (remaining <= 0) break
+            }
+            if (iv.end > cursor) {
+                cursor = iv.end
+            }
+            if (cursor >= end) break
+        }
+        if (remaining > 0 && cursor < end) {
+            val take = minOf(end - cursor, remaining)
+            if (take > 0) {
+                toAdd.add(Interval(cursor, cursor + take))
+                remaining -= take
+            }
+        }
+
+        if (toAdd.isEmpty()) return 0
+        for (added in toAdd) {
+            insertAndMerge(added.start, added.end)
+        }
+        return maxCharsToCredit - remaining
+    }
+
+    private fun insertAndMerge(start: Int, end: Int) {
+        if (start >= end) return
+        val merged = ArrayList<Interval>(intervals.size + 1)
+        var newStart = start
+        var newEnd = end
+        var inserted = false
+        for (iv in intervals) {
+            when {
+                iv.end < newStart -> merged.add(iv)
+                iv.start > newEnd -> {
+                    if (!inserted) {
+                        merged.add(Interval(newStart, newEnd))
+                        inserted = true
+                    }
+                    merged.add(iv)
+                }
+                else -> {
+                    newStart = minOf(newStart, iv.start)
+                    newEnd = maxOf(newEnd, iv.end)
+                }
+            }
+        }
+        if (!inserted) {
+            merged.add(Interval(newStart, newEnd))
+        }
+        intervals.clear()
+        intervals.addAll(merged)
+    }
+}
+
+/**
  * Pure, deterministic foreground reading session stopwatch for [UnifiedReaderScreen].
  *
- * Accumulates elapsed monotonic time strictly while the host lifecycle is `RESUMED` so
- * backgrounding the app, switching tasks, locking the screen, or background Activity recreation
- * never inflates `reading_sessions.duration_seconds` (#232).
+ * - Accumulates elapsed monotonic time strictly while the host lifecycle is `RESUMED` so
+ *   backgrounding, task switching, lock-screen deep sleep, or unresumed Activity recreation never
+ *   inflates `reading_sessions.duration_seconds` (#232).
+ * - Defers page character credit until the user leaves the page / stops / switches chapter,
+ *   requiring realistic foreground dwell time ([MIN_PAGE_DWELL_MS]) and capping credited
+ *   characters at [MAX_CREDITED_CHARS_PER_SEC] (1,500 chars/min) so rapidly flipping previous
+ *   chapters or fling-scrolling never inflates `characters_read` (#243).
+ * - Deduplicates credited text via layout-invariant chapter character intervals cached across
+ *   chapters within the session so typography reflows and cross-chapter flip-backs never
+ *   double-count characters.
+ * - Caps uninterrupted non-TTS foreground dwell on a single idle page at [MAX_IDLE_PAGE_DWELL_MS]
+ *   (5 minutes), continuous TTS stretches at [MAX_IDLE_TTS_SEGMENT_MS] (2 hours), and any single
+ *   flushed chapter session at [MAX_SINGLE_SESSION_DURATION_SECONDS] (6 hours) so unattended
+ *   keep-screen-on or stalled TTS engines can never log impossible multi-day durations (#243, #246).
  */
 internal class ReaderSessionDurationTracker(
     initialCid: Int,
     initiallyResumed: Boolean,
     initialElapsedMs: Long,
 ) {
+    internal companion object {
+        const val MIN_PAGE_DWELL_MS: Long = 1_500L
+        const val MAX_CREDITED_CHARS_PER_SEC: Int = 25 // 1,500 chars/min
+        const val MAX_IDLE_PAGE_DWELL_MS: Long = 300_000L // 5 min per idle non-TTS page
+        const val MAX_IDLE_TTS_SEGMENT_MS: Long = 7_200_000L // 2 h per continuous TTS stretch (#246)
+        const val MAX_SINGLE_SESSION_DURATION_SECONDS: Int = 21_600 // 6 h hard ceiling per flush (#246)
+        const val MIN_UNCREDITED_SESSION_FLUSH_SECONDS: Int = 3
+        const val MAX_TRACKED_CHAPTER_RANGE_CACHE: Int = 32
+    }
+
+    private data class PendingPageVisit(
+        val cid: Int,
+        val charStart: Int,
+        val charEnd: Int,
+        var dwellActiveMs: Long = 0L,
+    )
+
     var activeCid: Int = initialCid
         private set
 
     private var activeSegmentStartElapsedMs: Long? =
         if (initiallyResumed) initialElapsedMs else null
+    private var isTtsSpeaking: Boolean = false
     private var accumulatedActiveMs: Long = 0L
     private var accumulatedChars: Int = 0
-    private val visitedPagesInChapter = HashSet<Long>()
+    private var currentPageSegmentActiveMs: Long = 0L
+    private var pendingPage: PendingPageVisit? = null
+    private val creditedRangesByChapter = LinkedHashMap<Int, ChapterCharRangeSet>(16, 0.75f, true)
 
     val isRunning: Boolean
         get() = activeSegmentStartElapsedMs != null
@@ -393,74 +610,144 @@ internal class ReaderSessionDurationTracker(
     }
 
     fun onPaused(nowElapsedMs: Long) {
-        val startedAt = activeSegmentStartElapsedMs ?: return
-        accumulatedActiveMs += (nowElapsedMs - startedAt).coerceAtLeast(0L)
-        activeSegmentStartElapsedMs = null
+        foldRunningSegment(nowElapsedMs = nowElapsedMs, keepRunning = false)
     }
 
-    fun recordPageVisited(cid: Int, pageIndexInChapter: Int, characterCountOnPage: Int) {
-        if (cid <= 0 || characterCountOnPage <= 0) return
-        val pageVisitKey = (cid.toLong() shl 32) or (pageIndexInChapter.toLong() and 0xFFFFFFFFL)
-        if (visitedPagesInChapter.add(pageVisitKey)) {
-            accumulatedChars += characterCountOnPage
+    /**
+     * Records an explicit foreground reader interaction (tap, scroll, brightness drag) that proves
+     * the reader is not unattended, refreshing the per-page idle duration cap.
+     */
+    fun onUserActivity(nowElapsedMs: Long) {
+        foldRunningSegment(nowElapsedMs = nowElapsedMs, keepRunning = activeSegmentStartElapsedMs != null)
+        currentPageSegmentActiveMs = 0L
+    }
+
+    /**
+     * Updates whether TTS audio is actively speaking. While speaking, foreground duration is exempt
+     * from [MAX_IDLE_PAGE_DWELL_MS] and instead bounded by [MAX_IDLE_TTS_SEGMENT_MS] (2 hours) and
+     * [MAX_SINGLE_SESSION_DURATION_SECONDS] (6 hours).
+     */
+    fun onTtsSpeakingChanged(isSpeaking: Boolean, nowElapsedMs: Long) {
+        if (isSpeaking == isTtsSpeaking) return
+        foldRunningSegment(nowElapsedMs = nowElapsedMs, keepRunning = activeSegmentStartElapsedMs != null)
+        isTtsSpeaking = isSpeaking
+        currentPageSegmentActiveMs = 0L
+    }
+
+    /**
+     * Records arrival on a page spanning layout-invariant `[charStart, charEnd)` within [cid].
+     * Settles the previous pending page based on its actual foreground dwell time before starting
+     * to track the newly entered page.
+     */
+    fun onPageEntered(
+        cid: Int,
+        charStart: Int,
+        charEnd: Int,
+        nowElapsedMs: Long,
+    ) {
+        if (cid <= 0 || cid != activeCid) return
+        val safeStart = charStart.coerceAtLeast(0)
+        val safeEnd = charEnd.coerceAtLeast(safeStart)
+        val currentPending = pendingPage
+        if (currentPending != null &&
+            currentPending.cid == cid &&
+            currentPending.charStart == safeStart &&
+            currentPending.charEnd == safeEnd
+        ) {
+            return
         }
+
+        foldRunningSegment(nowElapsedMs = nowElapsedMs, keepRunning = activeSegmentStartElapsedMs != null)
+
+        var carriedDwellMs = 0L
+        if (currentPending != null && currentPending.cid == cid) {
+            val rangesOverlap = currentPending.charStart < safeEnd && safeStart < currentPending.charEnd
+            if (rangesOverlap && currentPending.dwellActiveMs < MIN_PAGE_DWELL_MS) {
+                // Typography/orientation reflow on the same reading position before the dwell
+                // threshold was reached: preserve ongoing dwell instead of treating it as a rapid flip.
+                carriedDwellMs = currentPending.dwellActiveMs
+            } else {
+                settlePendingPage()
+            }
+        } else if (currentPending != null) {
+            settlePendingPage()
+        }
+
+        pendingPage = PendingPageVisit(
+            cid = cid,
+            charStart = safeStart,
+            charEnd = safeEnd,
+            dwellActiveMs = carriedDwellMs,
+        )
+        currentPageSegmentActiveMs = 0L
     }
 
     /**
      * Switches the tracked chapter to [nextCid]. When [nextCid] differs from [activeCid], flushes
-     * any non-trivial foreground reading accumulated for the previous chapter and resets the
-     * per-chapter visited-page deduplication set.
+     * any non-trivial foreground reading accumulated for the previous chapter while preserving the
+     * session-wide LRU cache of credited character ranges so flipping back to recap an earlier
+     * chapter never double-counts previously read text.
      */
     fun onChapterChanged(nextCid: Int, nowElapsedMs: Long): FlushableReadingSession? {
         if (nextCid <= 0 || nextCid == activeCid) return null
         val flushed = consumeFlushable(
             nowElapsedMs = nowElapsedMs,
-            clearVisitedPages = true,
+            clearCreditedRanges = false,
             preserveSubSecondRemainder = false,
             stopRunning = false,
         )
+        pendingPage = null
+        currentPageSegmentActiveMs = 0L
         activeCid = nextCid
         return flushed
     }
 
     /**
-     * Consumes accumulated foreground reading duration and character count for [activeCid].
+     * Consumes accumulated foreground reading duration and qualified character count for [activeCid].
      *
      * - While running (foreground chapter switch or reader exit), folds the in-flight segment up to
-     *   [nowElapsedMs] and restarts the active segment unless [stopRunning] is `true`.
+     *   [nowElapsedMs], settles the active page's accumulated dwell, and restarts the active
+     *   segment unless [stopRunning] is `true`.
      * - While paused (e.g. `ON_STOP` after `ON_PAUSE`, or `onDispose` while backgrounded), only
-     *   previously accumulated foreground time is flushed and the stopwatch remains paused so
-     *   background time is never added.
-     * - Passing [clearVisitedPages] `false` on `ON_STOP` preserves per-chapter page deduplication
-     *   across app switches so returning and flipping back a page never double-counts characters.
+     *   previously accumulated foreground time and dwell are settled so background time is never
+     *   added.
+     * - Passing [clearCreditedRanges] `false` on `ON_STOP` / chapter switch preserves interval
+     *   deduplication across app switches and chapter revisits within the same reader session.
      */
     fun consumeFlushable(
         nowElapsedMs: Long,
-        clearVisitedPages: Boolean,
+        clearCreditedRanges: Boolean,
         preserveSubSecondRemainder: Boolean = false,
         stopRunning: Boolean = false,
     ): FlushableReadingSession? {
         val cidToFlush = activeCid
-        val startedAt = activeSegmentStartElapsedMs
-        if (startedAt != null) {
-            accumulatedActiveMs += (nowElapsedMs - startedAt).coerceAtLeast(0L)
-            activeSegmentStartElapsedMs = if (stopRunning) null else nowElapsedMs
-        }
-
-        if (clearVisitedPages) {
-            visitedPagesInChapter.clear()
-        }
+        foldRunningSegment(nowElapsedMs = nowElapsedMs, keepRunning = !stopRunning)
 
         if (cidToFlush <= 0) {
             accumulatedActiveMs = 0L
             accumulatedChars = 0
+            pendingPage = null
+            currentPageSegmentActiveMs = 0L
+            if (clearCreditedRanges) {
+                creditedRangesByChapter.clear()
+            }
             return null
+        }
+
+        settlePendingPage()
+
+        if (clearCreditedRanges) {
+            creditedRangesByChapter.clear()
+            pendingPage = null
+        }
+        if (stopRunning) {
+            currentPageSegmentActiveMs = 0L
         }
 
         val elapsedSec = (accumulatedActiveMs / 1000L).toInt().coerceAtLeast(0)
         val chars = accumulatedChars
 
-        if (elapsedSec < 1 && chars <= 0) {
+        if (chars <= 0 && elapsedSec < MIN_UNCREDITED_SESSION_FLUSH_SECONDS) {
             if (!preserveSubSecondRemainder) {
                 accumulatedActiveMs = 0L
             }
@@ -476,9 +763,71 @@ internal class ReaderSessionDurationTracker(
 
         return FlushableReadingSession(
             cid = cidToFlush,
-            durationSeconds = elapsedSec.coerceAtLeast(1),
+            durationSeconds = elapsedSec.coerceIn(1, MAX_SINGLE_SESSION_DURATION_SECONDS),
             charactersRead = chars,
         )
+    }
+
+    private fun foldRunningSegment(nowElapsedMs: Long, keepRunning: Boolean) {
+        val startedAt = activeSegmentStartElapsedMs ?: return
+        val rawDeltaMs = (nowElapsedMs - startedAt).coerceAtLeast(0L)
+        val segmentIdleCapMs = if (isTtsSpeaking) {
+            MAX_IDLE_TTS_SEGMENT_MS
+        } else {
+            MAX_IDLE_PAGE_DWELL_MS
+        }
+        val remainingIdleBudget = (segmentIdleCapMs - currentPageSegmentActiveMs)
+            .coerceAtLeast(0L)
+        val maxSessionMs = MAX_SINGLE_SESSION_DURATION_SECONDS.toLong() * 1000L
+        val remainingSessionBudget = (maxSessionMs - accumulatedActiveMs).coerceAtLeast(0L)
+        val countedDeltaMs = rawDeltaMs
+            .coerceAtMost(remainingIdleBudget)
+            .coerceAtMost(remainingSessionBudget)
+        accumulatedActiveMs += countedDeltaMs
+        currentPageSegmentActiveMs += countedDeltaMs
+        pendingPage?.let { pending ->
+            if (pending.cid == activeCid) {
+                pending.dwellActiveMs += countedDeltaMs
+            }
+        }
+        activeSegmentStartElapsedMs = if (keepRunning) nowElapsedMs else null
+    }
+
+    private fun settlePendingPage() {
+        val pending = pendingPage ?: return
+        val dwellMs = pending.dwellActiveMs
+        pending.dwellActiveMs = 0L
+        if (pending.cid <= 0 || pending.charEnd <= pending.charStart || dwellMs <= 0L) return
+
+        val rangeSet = getOrCreateChapterRangeSet(pending.cid)
+        val uncovered = rangeSet.uncoveredCount(pending.charStart, pending.charEnd)
+        if (uncovered <= 0) return
+
+        val maxPlausibleChars = ((dwellMs * MAX_CREDITED_CHARS_PER_SEC.toLong()) / 1000L)
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+            .toInt()
+        val isRapidFlip = dwellMs < MIN_PAGE_DWELL_MS && uncovered > maxPlausibleChars
+        if (isRapidFlip || maxPlausibleChars <= 0) return
+
+        val credited = rangeSet.creditUncovered(
+            start = pending.charStart,
+            end = pending.charEnd,
+            maxCharsToCredit = maxPlausibleChars,
+        )
+        accumulatedChars += credited
+    }
+
+    private fun getOrCreateChapterRangeSet(cid: Int): ChapterCharRangeSet {
+        creditedRangesByChapter[cid]?.let { return it }
+        val created = ChapterCharRangeSet()
+        creditedRangesByChapter[cid] = created
+        if (creditedRangesByChapter.size > MAX_TRACKED_CHAPTER_RANGE_CACHE) {
+            val eldestKey = creditedRangesByChapter.keys.firstOrNull()
+            if (eldestKey != null && eldestKey != cid) {
+                creditedRangesByChapter.remove(eldestKey)
+            }
+        }
+        return created
     }
 }
 
@@ -557,12 +906,16 @@ fun UnifiedReaderScreen(
         paragraphDistanceDp: Int,
         pageEdgeDistanceDp: Int,
     ) -> Unit,
+    onReaderCaptionLayoutChanged: (ReaderCaptionLayoutConfig) -> Unit = {},
     onReaderCustomFontPathChanged: (String) -> Unit = {},
     onReaderCustomBackgroundPathChanged: (String) -> Unit = {},
     onReaderPageTurnModeChanged: (ReaderPageTurnMode) -> Unit = {},
     onReaderColumnModeChanged: (ReaderColumnMode) -> Unit = {},
     onScreenOrientationModeSelected: (AppScreenOrientationMode) -> Unit = {},
     onReaderPaperPresetChanged: (ReaderPaperPreset) -> Unit = {},
+    onReaderAppearanceChanged: ((ReaderAppearanceConfig) -> Unit)? = null,
+    onToggleReaderDayNight: (() -> Unit)? = null,
+    @Suppress("UNUSED_PARAMETER")
     onThemeModeSelected: (Wenku8ThemeMode) -> Unit = {},
     onReaderKeepScreenOnChanged: (Boolean) -> Unit = {},
     onReaderEdgeBrightnessDragChanged: (Boolean) -> Unit = {},
@@ -589,6 +942,7 @@ fun UnifiedReaderScreen(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
     val isEinkMode = LocalEinkMode.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
@@ -625,10 +979,24 @@ fun UnifiedReaderScreen(
     var livePageEdgeDistanceDp by remember(preferences.readerPageEdgeDistanceDp) {
         mutableIntStateOf(preferences.readerPageEdgeDistanceDp)
     }
+    var liveCaptionLayoutConfig by remember(preferences.readerCaptionLayoutConfig) {
+        mutableStateOf(preferences.readerCaptionLayoutConfig)
+    }
+    var liveAppearanceConfig by remember(preferences.readerAppearanceConfig) {
+        mutableStateOf(preferences.readerAppearanceConfig)
+    }
 
     // HUD & overlay panel states.
     var isHudVisible by rememberSaveable { mutableStateOf(false) }
     var isTypographyPanelOpen by rememberSaveable { mutableStateOf(false) }
+    var isCaptionCalibrationOpen by rememberSaveable { mutableStateOf(false) }
+    var isAppearanceStudioOpen by rememberSaveable { mutableStateOf(false) }
+    var activeAppearanceStudioTab by rememberSaveable {
+        mutableStateOf(ReaderAppearanceStudioTab.PAPER_AND_BACKGROUND)
+    }
+    var activeCaptionCalibrationTarget by rememberSaveable {
+        mutableStateOf(ReaderCaptionCalibrationTarget.FOOTER)
+    }
     var activeDraggingSlider by remember { mutableStateOf<ReaderTypographySliderField?>(null) }
     var dragLockedAnchor by remember { mutableStateOf<ReadingAnchor?>(null) }
 
@@ -688,15 +1056,58 @@ fun UnifiedReaderScreen(
         mutableStateOf<ActiveFocalHighlightState?>(null)
     }
 
-    val applyPaperPresetAndSyncGlobalTheme: (ReaderPaperPreset) -> Unit = { nextPreset ->
-        val syncedTheme = resolveSyncedThemeForPaperPreset(
-            preset = nextPreset,
-            currentThemeMode = preferences.themeMode,
-            lastDayThemeMode = preferences.lastDayThemeMode,
+    val applyReaderAppearanceConfig: (ReaderAppearanceConfig) -> Unit = { updated ->
+        val sanitized = updated.sanitized()
+        val previous = liveAppearanceConfig
+        liveAppearanceConfig = sanitized
+        if (onReaderAppearanceChanged != null) {
+            onReaderAppearanceChanged(sanitized)
+        } else {
+            if (sanitized.customBackgroundPath != previous.customBackgroundPath) {
+                onReaderCustomBackgroundPathChanged(sanitized.customBackgroundPath)
+            }
+            if (!sanitized.isUsingCustomBackground &&
+                (sanitized.paperPreset != previous.paperPreset || previous.isUsingCustomBackground)
+            ) {
+                onReaderPaperPresetChanged(sanitized.paperPreset)
+            }
+        }
+    }
+
+    val selectBuiltInPaperPreset: (ReaderPaperPreset) -> Unit = { nextPreset ->
+        val updated = liveAppearanceConfig.copy(
+            paperPreset = nextPreset,
+            customBackgroundEnabled = false,
         )
-        onReaderPaperPresetChanged(nextPreset)
-        if (syncedTheme != preferences.themeMode) {
-            onThemeModeSelected(syncedTheme)
+        liveAppearanceConfig = updated
+        if (onReaderAppearanceChanged != null) {
+            onReaderAppearanceChanged(updated)
+        } else {
+            onReaderPaperPresetChanged(nextPreset)
+        }
+    }
+
+    val performReaderDayNightToggle: () -> Unit = {
+        if (onToggleReaderDayNight != null) {
+            onToggleReaderDayNight()
+        } else {
+            val basePrefs = preferences.copy(
+                readerPaperPreset = liveAppearanceConfig.paperPreset,
+                readerCustomBackgroundPath = liveAppearanceConfig.customBackgroundPath,
+                readerCustomBackgroundEnabled = liveAppearanceConfig.customBackgroundEnabled,
+                readerCustomBackgroundIsDark = liveAppearanceConfig.customBackgroundIsDark,
+                readerCustomBackgroundScrimLevel = liveAppearanceConfig.customBackgroundScrimLevel,
+                readerDayTextColorArgb = liveAppearanceConfig.dayTextColorArgb,
+                readerNightTextColorArgb = liveAppearanceConfig.nightTextColorArgb,
+            )
+            val toggled = computeToggledReaderDayNightPreferences(basePrefs)
+            val toggledAppearance = toggled.readerAppearanceConfig
+            liveAppearanceConfig = toggledAppearance
+            if (onReaderAppearanceChanged != null) {
+                onReaderAppearanceChanged(toggledAppearance)
+            } else {
+                onReaderPaperPresetChanged(toggledAppearance.paperPreset)
+            }
         }
     }
 
@@ -727,30 +1138,28 @@ fun UnifiedReaderScreen(
     }
 
     val systemDarkTheme = isSystemInDarkTheme()
-    val effectivePaperPreset = when {
-        preferences.themeMode != Wenku8ThemeMode.SYSTEM -> preferences.readerPaperPreset
-        systemDarkTheme && !preferences.readerPaperPreset.isDark -> ReaderPaperPreset.CARBON_NIGHT
-        !systemDarkTheme && preferences.readerPaperPreset.isDark -> {
-            preferences.lastDayPaperPreset.takeIf { !it.isDark } ?: ReaderPaperPreset.PARCHMENT
-        }
-        else -> preferences.readerPaperPreset
-    }
-
     val palette = remember(
-        effectivePaperPreset,
+        liveAppearanceConfig,
         isEinkMode,
-        preferences.readerCustomBackgroundPath,
         preferences.readerCustomFontPath,
     ) {
         resolveReaderVisualPalette(
-            paperPreset = effectivePaperPreset,
+            appearance = liveAppearanceConfig,
             isEinkMode = isEinkMode,
-            customBackgroundPath = preferences.readerCustomBackgroundPath,
             customFontPath = preferences.readerCustomFontPath,
         )
     }
     val parchmentAssets = rememberReaderParchmentAssets(
         enabled = palette.useSimulatedParchmentTexture,
+    )
+    val isGlobalThemeDark = !isEinkMode && preferences.themeMode.isDarkEffective(systemDarkTheme)
+    val readerChromeColorScheme = resolveReaderChromeColorScheme(
+        globalColorScheme = MaterialTheme.colorScheme,
+        isGlobalThemeDark = isGlobalThemeDark,
+        isEinkMode = isEinkMode,
+        isCanvasDark = palette.isDarkPalette,
+        usePureAmoledChrome = !liveAppearanceConfig.isUsingCustomBackground &&
+            liveAppearanceConfig.paperPreset == ReaderPaperPreset.PURE_AMOLED,
     )
 
     val windowBuffer = remember(launchRequest.aid) {
@@ -870,7 +1279,7 @@ fun UnifiedReaderScreen(
                     sessionTracker.onPaused(stopElapsed)
                     val flushed = sessionTracker.consumeFlushable(
                         nowElapsedMs = stopElapsed,
-                        clearVisitedPages = false,
+                        clearCreditedRanges = false,
                         preserveSubSecondRemainder = true,
                         stopRunning = true,
                     )
@@ -895,7 +1304,7 @@ fun UnifiedReaderScreen(
         onDispose {
             val flushed = sessionTracker.consumeFlushable(
                 nowElapsedMs = latestMonotonicClock(),
-                clearVisitedPages = true,
+                clearCreditedRanges = true,
                 preserveSubSecondRemainder = false,
                 stopRunning = true,
             )
@@ -928,10 +1337,11 @@ fun UnifiedReaderScreen(
             activeChapter.cid,
         )
         val activePage = snapshot.activeReaderPage ?: return@LaunchedEffect
-        sessionTracker.recordPageVisited(
+        sessionTracker.onPageEntered(
             cid = activeChapter.cid,
-            pageIndexInChapter = activePage.pageIndexInChapter,
-            characterCountOnPage = activePage.characterCountOnPage,
+            charStart = activePage.chapterCharStart,
+            charEnd = activePage.chapterCharEnd,
+            nowElapsedMs = latestMonotonicClock(),
         )
         if (preferences.readerPageTurnMode != ReaderPageTurnMode.CONTINUOUS_SCROLL) {
             persistReadingProgress(
@@ -950,6 +1360,7 @@ fun UnifiedReaderScreen(
     }
 
     // SAF custom `.ttf/.otf` font & custom day wallpaper pickers inside Typography Studio.
+    val noFilePickerMessage = stringResource(R.string.saf_file_picker_unavailable)
     val customFontPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -969,6 +1380,10 @@ fun UnifiedReaderScreen(
         }
     }
 
+    val bgImportedDarkMessage = stringResource(R.string.reader_appearance_bg_imported_dark)
+    val bgImportedLightMessage = stringResource(R.string.reader_appearance_bg_imported_light)
+    val bgImportFailedMessage = stringResource(R.string.reader_appearance_bg_import_failed)
+
     val customBackgroundPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -979,10 +1394,21 @@ fun UnifiedReaderScreen(
                     sourceUri = uri,
                     slot = CustomAssetSlot.READER_BACKGROUND,
                 ).onSuccess { file ->
-                    onReaderCustomBackgroundPathChanged(file.absolutePath)
-                    snackbarHostState.showSnackbar("已更新日间阅读背景图")
+                    val detectedDark = withContext(ioDispatcher) {
+                        analyzeCustomBackgroundIsDark(file)
+                    }
+                    applyReaderAppearanceConfig(
+                        liveAppearanceConfig.copy(
+                            customBackgroundPath = file.absolutePath,
+                            customBackgroundEnabled = true,
+                            customBackgroundIsDark = detectedDark,
+                        ),
+                    )
+                    snackbarHostState.showSnackbar(
+                        if (detectedDark) bgImportedDarkMessage else bgImportedLightMessage,
+                    )
                 }.onFailure {
-                    snackbarHostState.showSnackbar("背景图片导入失败")
+                    snackbarHostState.showSnackbar(bgImportFailedMessage)
                 }
             }
         }
@@ -1021,6 +1447,13 @@ fun UnifiedReaderScreen(
         onDispose { ttsController.close() }
     }
     val ttsUiState by ttsController.uiState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(sessionTracker, ttsUiState.isSpeaking) {
+        sessionTracker.onTtsSpeakingChanged(
+            isSpeaking = ttsUiState.isSpeaking,
+            nowElapsedMs = latestMonotonicClock(),
+        )
+    }
 
     LaunchedEffect(
         preferences.ttsBackendType,
@@ -1064,6 +1497,12 @@ fun UnifiedReaderScreen(
 
     BackHandler(enabled = activeArtbookState == null) {
         when {
+            isAppearanceStudioOpen -> {
+                isAppearanceStudioOpen = false
+            }
+            isCaptionCalibrationOpen -> {
+                isCaptionCalibrationOpen = false
+            }
             isTypographyPanelOpen -> {
                 activeDraggingSlider = null
                 dragLockedAnchor = null
@@ -1083,7 +1522,8 @@ fun UnifiedReaderScreen(
     // Bypass volume-key page turning while any modal/artbook is open OR while TTS is actively
     // speaking so hardware volume keys naturally adjust speech audio volume!
     val latestIsModalOrStudioOpen by rememberUpdatedState(
-        isAnyModalOpen || isTypographyPanelOpen || ttsUiState.isSpeaking,
+        isAnyModalOpen || isTypographyPanelOpen || isCaptionCalibrationOpen ||
+            isAppearanceStudioOpen || ttsUiState.isSpeaking,
     )
     val latestSnapshotForKey by rememberUpdatedState(snapshot)
     val latestPageTurnMode by rememberUpdatedState(preferences.readerPageTurnMode)
@@ -1157,9 +1597,9 @@ fun UnifiedReaderScreen(
 
     val view = LocalView.current
     val surfaceBgLuminance = (
-        0.299f * MaterialTheme.colorScheme.surfaceContainer.red +
-            0.587f * MaterialTheme.colorScheme.surfaceContainer.green +
-            0.114f * MaterialTheme.colorScheme.surfaceContainer.blue
+        0.299f * readerChromeColorScheme.surfaceContainer.red +
+            0.587f * readerChromeColorScheme.surfaceContainer.green +
+            0.114f * readerChromeColorScheme.surfaceContainer.blue
         )
     val shouldUseLightBarAppearance = when {
         activeArtbookState != null -> false
@@ -1169,53 +1609,26 @@ fun UnifiedReaderScreen(
     val shouldShowStatusBar = isHudVisible || activeArtbookState != null
     val latestShouldUseLightBars by rememberUpdatedState(shouldUseLightBarAppearance)
     val latestShouldShowStatusBar by rememberUpdatedState(shouldShowStatusBar)
-
-    val applyReaderSystemBarsState = remember(context, view) {
-        {
-            val window = context.findHostActivity()?.window
-            if (window != null) {
-                val controller = WindowCompat.getInsetsController(window, view)
-                controller.systemBarsBehavior =
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                controller.isAppearanceLightStatusBars = latestShouldUseLightBars
-                controller.isAppearanceLightNavigationBars = latestShouldUseLightBars
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    window.isNavigationBarContrastEnforced = false
-                }
-                // Always hide the bottom system navigation bar in reading mode so night mode is
-                // never ruined by a bright/contrasting gesture bar; swipe up reveals transiently.
-                controller.hide(WindowInsetsCompat.Type.navigationBars())
-                if (latestShouldShowStatusBar) {
-                    controller.show(WindowInsetsCompat.Type.statusBars())
-                } else {
-                    controller.hide(WindowInsetsCompat.Type.statusBars())
-                }
-            }
-        }
+    // In multi-window (split-screen / freeform / picture-in-picture) the system owns the bars (#37):
+    // the reader neither hides them nor drives their icon appearance until it is fullscreen again.
+    val isInMultiWindowMode = rememberIsInMultiWindowMode(context.findHostActivity())
+    val readerSystemBars = remember(context, view) {
+        ReaderSystemBars(context.findHostActivity()?.window, view)
     }
 
-    DisposableEffect(context, view, lifecycleOwner) {
-        val window = context.findHostActivity()?.window
-        val controller = if (window != null) WindowCompat.getInsetsController(window, view) else null
-        val prevLightStatus = controller?.isAppearanceLightStatusBars
-        val prevLightNav = controller?.isAppearanceLightNavigationBars
-        val prevBehavior = controller?.systemBarsBehavior
-        val prevNavContrastEnforced = if (window != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            window.isNavigationBarContrastEnforced
-        } else {
-            null
-        }
-
-        applyReaderSystemBarsState()
+    DisposableEffect(readerSystemBars, view, lifecycleOwner) {
+        readerSystemBars.apply(isInMultiWindowMode.value, shouldUseLightBarAppearance, shouldShowStatusBar)
 
         val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
-            if (hasFocus) applyReaderSystemBarsState()
+            if (hasFocus) {
+                readerSystemBars.apply(isInMultiWindowMode.value, latestShouldUseLightBars, latestShouldShowStatusBar)
+            }
         }
         view.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
 
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                applyReaderSystemBarsState()
+                readerSystemBars.apply(isInMultiWindowMode.value, latestShouldUseLightBars, latestShouldShowStatusBar)
             }
         }
         lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
@@ -1223,32 +1636,38 @@ fun UnifiedReaderScreen(
         onDispose {
             runCatching { view.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener) }
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
-            if (window != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && prevNavContrastEnforced != null) {
-                window.isNavigationBarContrastEnforced = prevNavContrastEnforced
-            }
-            if (controller != null) {
-                if (prevBehavior != null) controller.systemBarsBehavior = prevBehavior
-                if (prevLightStatus != null) controller.isAppearanceLightStatusBars = prevLightStatus
-                if (prevLightNav != null) controller.isAppearanceLightNavigationBars = prevLightNav
-                controller.show(WindowInsetsCompat.Type.systemBars())
-            }
+            readerSystemBars.restore()
         }
     }
 
     val currentOrientation = LocalConfiguration.current.orientation
-    LaunchedEffect(shouldUseLightBarAppearance, shouldShowStatusBar, currentOrientation) {
-        applyReaderSystemBarsState()
+    LaunchedEffect(shouldUseLightBarAppearance, shouldShowStatusBar, currentOrientation, isInMultiWindowMode.value) {
+        readerSystemBars.apply(isInMultiWindowMode.value, shouldUseLightBarAppearance, shouldShowStatusBar)
     }
 
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
     }
 
-    val cutoutInsets = WindowInsets.displayCutout
-    val safeLeftPx = cutoutInsets.getLeft(density, androidx.compose.ui.unit.LayoutDirection.Ltr)
-    val safeRightPx = cutoutInsets.getRight(density, androidx.compose.ui.unit.LayoutDirection.Ltr)
-    val safeTopPx = cutoutInsets.getTop(density)
-    val safeBottomPx = cutoutInsets.getBottom(density)
+    // Content insets. In multi-window the bars stay visible, so the text must avoid them as well as
+    // the cutout. While fullscreen the reader hides the bars and their insets are transient (they
+    // animate on every HUD toggle), so only the stable cutout and caption bar are applied there —
+    // the caption bar is `0` on phones and covers maximized freeform / desktop windows instead.
+    val readerSafeInsets = if (isInMultiWindowMode.value) {
+        WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    } else {
+        WindowInsets.displayCutout.union(WindowInsets.captionBar)
+    }
+    val safeLeftPx = readerSafeInsets.getLeft(density, androidx.compose.ui.unit.LayoutDirection.Ltr)
+    val safeRightPx = readerSafeInsets.getRight(density, androidx.compose.ui.unit.LayoutDirection.Ltr)
+    val safeTopPx = readerSafeInsets.getTop(density)
+    val safeBottomPx = readerSafeInsets.getBottom(density)
+    val maxHeaderTopCutoutLiftPx = if (isInMultiWindowMode.value) {
+        0f
+    } else {
+        WindowInsets.displayCutout.getTop(density).toFloat()
+    }
+    val displayCornerRadiiPx = rememberReaderDisplayCornerRadiiPx()
 
     val verticalHingeBounds by produceState<ReaderVerticalHingeBounds?>(
         initialValue = null,
@@ -1273,6 +1692,12 @@ fun UnifiedReaderScreen(
         }
     }
 
+    MaterialExpressiveTheme(
+        colorScheme = readerChromeColorScheme,
+        motionScheme = MaterialTheme.motionScheme,
+        shapes = MaterialTheme.shapes,
+        typography = MaterialTheme.typography,
+    ) {
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -1289,8 +1714,79 @@ fun UnifiedReaderScreen(
             }
             .testTag(ReaderTestTags.SCREEN),
     ) {
-        val viewportWidthPx = (constraints.maxWidth - safeLeftPx - safeRightPx).coerceAtLeast(320)
-        val viewportHeightPx = (constraints.maxHeight - safeTopPx - safeBottomPx).coerceAtLeast(360)
+        // No hard-coded px floors (#37): a short split-screen pane is paginated against its REAL
+        // height. A pane is unmeasured (`0 x 0`) on the very first frame and again for a frame or two
+        // while a split-screen divider settles or a freeform window is collapsed. Nothing is laid
+        // out for such a frame, but everything below stays mounted: tearing it down mid-reading would
+        // reset the pager, cancel the chapter open in flight and close an open lightbox or sheet.
+        val rawViewportWidthPx = constraints.maxWidth - safeLeftPx - safeRightPx
+        val rawViewportHeightPx = constraints.maxHeight - safeTopPx - safeBottomPx
+        val paneMaxHeightDp = with(density) { constraints.maxHeight.toDp() }
+        // Liveness fallback (#37 follow-up): a pane whose safe insets exceed its own size (a
+        // freeform window collapsed below its caption bar, a divider slammed against the screen
+        // edge) never reaches a positive viewport, and waiting forever would leave the reader blank
+        // for as long as that window shape lasts. After a grace period — long enough to never catch
+        // a settling divider — pagination falls back to [MinUsableReaderViewport] so the chapter
+        // still opens and reading state stays live; the moment the real viewport turns positive,
+        // pagination converges onto it. Positive (real) viewports are never fabricated: a valid but
+        // tiny pane paginates against its true, small size.
+        var degradeToMinimumViewport by remember { mutableStateOf(false) }
+        val isViewportMeasuredNow = rememberUpdatedState(
+            rawViewportWidthPx > 0 && rawViewportHeightPx > 0,
+        )
+        LaunchedEffect(Unit) {
+            snapshotFlow { isViewportMeasuredNow.value }.collectLatest { measured ->
+                if (measured) {
+                    degradeToMinimumViewport = false
+                } else {
+                    delay(UNMEASURED_VIEWPORT_GRACE_MS)
+                    degradeToMinimumViewport = true
+                }
+            }
+        }
+        val minUsableViewportPx = with(density) { MinUsableReaderViewport.toPx() }.roundToInt()
+        val viewportWidthPx = if (degradeToMinimumViewport && rawViewportWidthPx <= 0) {
+            minUsableViewportPx
+        } else {
+            rawViewportWidthPx
+        }
+        val viewportHeightPx = if (degradeToMinimumViewport && rawViewportHeightPx <= 0) {
+            minUsableViewportPx
+        } else {
+            rawViewportHeightPx
+        }
+        val isViewportMeasured = viewportWidthPx > 0 && viewportHeightPx > 0
+
+        val captionGeometry = remember(
+            density.density,
+            density.fontScale,
+            displayCornerRadiiPx,
+            safeLeftPx,
+            safeTopPx,
+            safeRightPx,
+            safeBottomPx,
+            maxHeaderTopCutoutLiftPx,
+            viewportWidthPx,
+            viewportHeightPx,
+            liveCaptionLayoutConfig,
+            layoutDirection,
+        ) {
+            resolveReaderCaptionGeometry(
+                density = density,
+                cornerRadiiPx = displayCornerRadiiPx,
+                outerSafeInsetsPx = ReaderOuterSafeInsetsPx(
+                    leftPx = safeLeftPx.toFloat(),
+                    topPx = safeTopPx.toFloat(),
+                    rightPx = safeRightPx.toFloat(),
+                    bottomPx = safeBottomPx.toFloat(),
+                ),
+                maxHeaderTopCutoutLiftPx = maxHeaderTopCutoutLiftPx,
+                viewportWidthPx = viewportWidthPx,
+                viewportHeightPx = viewportHeightPx,
+                captionLayout = liveCaptionLayoutConfig,
+                layoutDirection = layoutDirection,
+            )
+        }
 
         val spreadGeometry = remember(
             preferences.readerColumnMode,
@@ -1314,7 +1810,10 @@ fun UnifiedReaderScreen(
             }
         }
 
-        val currentLayoutConfig = remember(
+        // `null` while the viewport is unmeasured: a frame without size has no layout, and a
+        // fabricated one would only be thrown away and redone once real bounds arrive.
+        val currentLayoutConfig: ReaderLayoutConfig? = remember(
+            isViewportMeasured,
             viewportWidthPx,
             viewportHeightPx,
             density.density,
@@ -1323,27 +1822,32 @@ fun UnifiedReaderScreen(
             liveLineDistanceDp,
             liveParagraphDistanceDp,
             livePageEdgeDistanceDp,
+            captionGeometry.headerEdgeReservePx,
+            captionGeometry.footerEdgeReservePx,
             palette.customTypeface,
             preferences.readerPageTurnMode,
             spreadGeometry,
         ) {
-            with(density) {
-                val dynamicEdgeReservePx = resolveReaderCaptionEdgeReservePx(this)
-                ReaderLayoutConfig(
-                    viewportWidthPx = viewportWidthPx,
-                    viewportHeightPx = viewportHeightPx,
-                    fontSizePx = liveFontSizeSp.sp.toPx(),
-                    lineDistancePx = liveLineDistanceDp.dp.toPx(),
-                    paragraphDistancePx = liveParagraphDistanceDp.dp.toPx(),
-                    pageEdgeDistancePx = livePageEdgeDistanceDp.dp.toPx(),
-                    headerReservePx = dynamicEdgeReservePx,
-                    footerReservePx = dynamicEdgeReservePx,
-                    typeface = palette.customTypeface,
-                    isVerticalBunkobon = preferences.readerPageTurnMode == ReaderPageTurnMode.VERTICAL_BUNKOBON,
-                    columnCount = spreadGeometry.columnCount,
-                    columnGapPx = spreadGeometry.columnGapPx,
-                    spineCenterXPx = spreadGeometry.spineCenterXPx,
-                )
+            if (!isViewportMeasured) {
+                null
+            } else {
+                with(density) {
+                    ReaderLayoutConfig(
+                        viewportWidthPx = viewportWidthPx,
+                        viewportHeightPx = viewportHeightPx,
+                        fontSizePx = liveFontSizeSp.sp.toPx(),
+                        lineDistancePx = liveLineDistanceDp.dp.toPx(),
+                        paragraphDistancePx = liveParagraphDistanceDp.dp.toPx(),
+                        pageEdgeDistancePx = livePageEdgeDistanceDp.dp.toPx(),
+                        headerReservePx = captionGeometry.headerEdgeReservePx,
+                        footerReservePx = captionGeometry.footerEdgeReservePx,
+                        typeface = palette.customTypeface,
+                        isVerticalBunkobon = preferences.readerPageTurnMode == ReaderPageTurnMode.VERTICAL_BUNKOBON,
+                        columnCount = spreadGeometry.columnCount,
+                        columnGapPx = spreadGeometry.columnGapPx,
+                        spineCenterXPx = spreadGeometry.spineCenterXPx,
+                    )
+                }
             }
         }
 
@@ -1440,7 +1944,7 @@ fun UnifiedReaderScreen(
             windowBuffer.openChapter(
                 cid = targetCid,
                 initialAnchor = resolvedInitialAnchor,
-                layoutConfig = latestLayoutConfig,
+                layoutConfig = awaitMeasuredLayoutConfig { latestLayoutConfig },
                 fallbackVid = targetVid,
                 fallbackVolumeTitle = targetVolumeTitle,
                 fallbackChapterTitle = targetChapterTitle,
@@ -1451,16 +1955,20 @@ fun UnifiedReaderScreen(
         // is still in flight, `ChapterWindowBuffer.updateLayoutConfig` records the newest config
         // without cancelling IO so `openChapter` converges directly onto the latest viewport (#235).
         LaunchedEffect(windowBuffer, currentLayoutConfig) {
+            val layoutConfig = currentLayoutConfig ?: return@LaunchedEffect
             val snap = latestWindowSnapshot
             // Preserve any live/in-flight paged target (e.g. fast Page 1 -> Page 2 flip while
             // immersive system bars asynchronously hide and expand viewportHeightPx).
+            // Anchor to `currentPage`, never `targetPage`: `targetPage` flips to the swipe target
+            // once the drag crosses Pager's 56dp position threshold (~13-15% of a page) while the
+            // page being read (`currentPage`, flips at 50%) still fills most of the viewport.
             val livePagedAnchor = if (preferences.readerPageTurnMode != ReaderPageTurnMode.CONTINUOUS_SCROLL) {
                 val stepTarget = (inFlightStepRef[0] ?: interruptedStepRef[0])
                     ?.takeIf { it.coordinateRevision == snap.coordinateRevision }
                     ?.targetVirtualPage
                 val candidateVirtual = stepTarget
                     ?: if (syncedSnapshotTracker.revision == snap.coordinateRevision) {
-                        if (pagerState.isScrollInProgress) pagerState.targetPage else pagerState.currentPage
+                        pagerState.currentPage
                     } else {
                         null
                     }
@@ -1473,7 +1981,7 @@ fun UnifiedReaderScreen(
                 null
             }
             windowBuffer.updateLayoutConfig(
-                newConfig = currentLayoutConfig,
+                newConfig = layoutConfig,
                 lockedAnchorOverride = dragLockedAnchor ?: livePagedAnchor,
             )
         }
@@ -1854,7 +2362,7 @@ fun UnifiedReaderScreen(
                     windowBuffer.openChapter(
                         cid = targetCid,
                         initialAnchor = targetAnchor,
-                        layoutConfig = latestLayoutConfig,
+                        layoutConfig = awaitMeasuredLayoutConfig { latestLayoutConfig },
                         fallbackVid = meta?.vid ?: launchRequest.vid,
                         fallbackVolumeTitle = meta?.volumeTitle ?: launchRequest.volumeTitle,
                         fallbackChapterTitle = meta?.chapterTitle ?: launchRequest.chapterTitle,
@@ -2072,7 +2580,7 @@ fun UnifiedReaderScreen(
                 windowBuffer.openChapter(
                     cid = nextCid,
                     initialAnchor = ReadingAnchor(),
-                    layoutConfig = latestLayoutConfig,
+                    layoutConfig = awaitMeasuredLayoutConfig { latestLayoutConfig },
                     fallbackVid = meta?.vid ?: launchRequest.vid,
                     fallbackVolumeTitle = meta?.volumeTitle ?: launchRequest.volumeTitle,
                     fallbackChapterTitle = meta?.chapterTitle ?: launchRequest.chapterTitle,
@@ -2177,7 +2685,11 @@ fun UnifiedReaderScreen(
             }
         }
 
-        ReaderViewportHost(
+        val readerViewportRouteEpoch = rememberEffectiveRouteRetryEpoch(
+            isOccluded = activeArtbookState != null,
+        )
+        CompositionLocalProvider(LocalImageRouteRetryEpoch provides readerViewportRouteEpoch) {
+            ReaderViewportHost(
             pageTurnMode = preferences.readerPageTurnMode,
             snapshot = snapshot,
             pagerState = pagerState,
@@ -2190,7 +2702,9 @@ fun UnifiedReaderScreen(
             contentHighlight = contentHighlight,
             continuousScrollJumpCommand = continuousScrollJumpCommand,
             parchmentAssets = parchmentAssets,
-            contentSafeInsets = cutoutInsets,
+            contentSafeInsets = readerSafeInsets,
+            captionGeometry = captionGeometry,
+            activeCaptionCalibrationTarget = if (isCaptionCalibrationOpen) activeCaptionCalibrationTarget else null,
             isDualColumnSpread = spreadGeometry.isDualColumn,
             dualColumnSpineCenterXPx = if (spreadGeometry.isDualColumn) {
                 spreadGeometry.spineCenterXPx + safeLeftPx
@@ -2199,7 +2713,12 @@ fun UnifiedReaderScreen(
             },
             novelTitle = launchRequest.novelTitle,
             onTapZoneAction = { action ->
-                if (isTypographyPanelOpen) {
+                sessionTracker.onUserActivity(latestMonotonicClock())
+                if (isAppearanceStudioOpen) {
+                    isAppearanceStudioOpen = false
+                } else if (isCaptionCalibrationOpen) {
+                    isCaptionCalibrationOpen = false
+                } else if (isTypographyPanelOpen) {
                     interruptedStepRef[0] = null
                     activeDraggingSlider = null
                     dragLockedAnchor = null
@@ -2219,6 +2738,7 @@ fun UnifiedReaderScreen(
                 }
             },
             onBrightnessDragDelta = { delta ->
+                sessionTracker.onUserActivity(latestMonotonicClock())
                 val updated = (brightnessFraction + delta).coerceIn(0.04f, 1f)
                 brightnessFraction = updated
                 showBrightnessPill = true
@@ -2262,6 +2782,7 @@ fun UnifiedReaderScreen(
             hiddenIllustrationKey = hiddenInlineIllustrationKey,
             illustrationAnchorRegistry = illustrationAnchorRegistry,
             onContinuousScrollAnchorChanged = { scrollAnchor, progressFraction ->
+                sessionTracker.onUserActivity(latestMonotonicClock())
                 continuousScrollAnchor = scrollAnchor
                 continuousScrollProgress = progressFraction
                 val activeChapter = snapshot.activeChapter
@@ -2294,6 +2815,7 @@ fun UnifiedReaderScreen(
                 }
             },
         )
+        }
 
         // Floating brightness indicator pill (`24..72dp` left-edge drag feedback).
         AnimatedVisibility(
@@ -2322,6 +2844,7 @@ fun UnifiedReaderScreen(
         }
 
         // Top HUD Bar (hidden while dragging a live-reflow slider).
+        var topHudBarHeightPx by remember { mutableIntStateOf(0) }
         AnimatedVisibility(
             visible = isHudVisible && activeDraggingSlider == null,
             enter = fadeIn(),
@@ -2334,6 +2857,7 @@ fun UnifiedReaderScreen(
                 tonalElevation = 3.dp,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onSizeChanged { topHudBarHeightPx = it.height }
                     .einkHairlineBorder(MaterialTheme.shapes.extraSmall)
                     .testTag(ReaderTestTags.HUD_TOP_BAR),
             ) {
@@ -2783,14 +3307,14 @@ fun UnifiedReaderScreen(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = ReaderHudColumnVerticalPadding),
         ) {
             SnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier.padding(bottom = 8.dp),
             )
 
-            if (ttsUiState.isSessionOpen && activeDraggingSlider == null && !isTypographyPanelOpen) {
+            if (ttsUiState.isSessionOpen && activeDraggingSlider == null && !isTypographyPanelOpen && !isCaptionCalibrationOpen && !isAppearanceStudioOpen) {
                 ReaderTtsFloatingBar(
                     state = ttsUiState,
                     onTogglePlayPause = { ttsController.togglePlayPause(latestAppLang) },
@@ -2893,7 +3417,7 @@ fun UnifiedReaderScreen(
                                     windowBuffer.openChapter(
                                         cid = targetUndo.cid,
                                         initialAnchor = targetUndo.anchor,
-                                        layoutConfig = latestLayoutConfig,
+                                        layoutConfig = awaitMeasuredLayoutConfig { latestLayoutConfig },
                                         fallbackVid = meta?.vid ?: launchRequest.vid,
                                         fallbackVolumeTitle = meta?.volumeTitle ?: launchRequest.volumeTitle,
                                         fallbackChapterTitle = meta?.chapterTitle ?: launchRequest.chapterTitle,
@@ -2915,24 +3439,46 @@ fun UnifiedReaderScreen(
             if (isTypographyPanelOpen) {
                 val isContinuousScrollMode =
                     preferences.readerPageTurnMode == ReaderPageTurnMode.CONTINUOUS_SCROLL
+                // Cap the studio panel by the stricter of the landscape/portrait budget (#238)
+                // and the measured, inset-aware pane height (#37): in short split-screen panes
+                // the measured cap binds so the panel never overlaps the top HUD bar, while on
+                // tall fullscreen phones the 460dp budget binds. The panel content scrolls
+                // internally when capped. The bottom HUD `Column` chrome around the panel — the
+                // navigation bar inset and the column's vertical padding on both sides — belongs
+                // to the same stack, so it is reserved as well. A visible `SnackbarHost` or undo
+                // pill above the panel can still push it higher in the rare case they are on
+                // screen at once.
+                val navBarBottomDp = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
+                val topHudReserveDp = if (isHudVisible && topHudBarHeightPx > 0) {
+                    with(density) { topHudBarHeightPx.toDp() }
+                } else {
+                    0.dp
+                }
+                val measuredMaxPanelHeightDp = (
+                    paneMaxHeightDp - topHudReserveDp - navBarBottomDp - ReaderHudColumnVerticalPadding * 2
+                ).coerceAtLeast(0.dp)
+                val panelMaxHeightDp = minOf(
+                    resolveReaderTypographyPanelMaxHeightDp(paneMaxHeightDp),
+                    measuredMaxPanelHeightDp,
+                )
                 ReaderTypographyReflowOverlay(
                     fontSizeSp = liveFontSizeSp,
                     lineDistanceDp = liveLineDistanceDp,
                     paragraphDistanceDp = liveParagraphDistanceDp,
                     pageEdgeDistanceDp = livePageEdgeDistanceDp,
                     activeDraggingSlider = activeDraggingSlider,
-                    selectedPaperPreset = effectivePaperPreset,
+                    appearanceConfig = liveAppearanceConfig,
                     selectedColumnMode = preferences.readerColumnMode,
                     selectedScreenOrientationMode = preferences.screenOrientationMode,
-                    panelMaxHeightDp = resolveReaderTypographyPanelMaxHeightDp(this@BoxWithConstraints.maxHeight),
+                    panelMaxHeightDp = panelMaxHeightDp,
                     isDualColumnActive = spreadGeometry.isDualColumn && !isContinuousScrollMode,
                     isContinuousScrollMode = isContinuousScrollMode,
                     isBuiltinSerifFont = preferences.isBuiltinSerifFont,
                     hasCustomFont = preferences.hasCustomFontFile,
-                    hasCustomDayBackground = preferences.readerCustomBackgroundPath.isNotBlank(),
                     volumeKeyPagingEnabled = preferences.volumeKeyPagingEnabled,
                     keepScreenOnEnabled = preferences.readerKeepScreenOn,
                     edgeBrightnessDragEnabled = preferences.readerEdgeBrightnessDragEnabled,
+                    captionLayoutConfig = liveCaptionLayoutConfig,
                     canImportCustomAssets = storageAndCacheRepository != null,
                     onSliderDragValueChanged = { field, newValue ->
                         if (activeDraggingSlider != field) {
@@ -2961,23 +3507,70 @@ fun UnifiedReaderScreen(
                             livePageEdgeDistanceDp,
                         )
                     },
-                    onSelectPaperPreset = applyPaperPresetAndSyncGlobalTheme,
+                    onSelectPaperPreset = selectBuiltInPaperPreset,
+                    onSelectCustomBackground = {
+                        applyReaderAppearanceConfig(
+                            liveAppearanceConfig.copy(customBackgroundEnabled = true),
+                        )
+                    },
                     onSelectColumnMode = onReaderColumnModeChanged,
                     onSelectScreenOrientationMode = onScreenOrientationModeSelected,
                     onSelectBuiltinSerifFont = {
                         onReaderCustomFontPathChanged(Wenku8UserPreferences.BUILTIN_SERIF_FONT_TOKEN)
                     },
                     onPickCustomFont = {
-                        customFontPicker.launch(arrayOf("font/*", "application/octet-stream", "*/*"))
+                        customFontPicker.launchSafSafely(
+                            arrayOf("font/*", "application/octet-stream", "*/*"),
+                        ) {
+                            coroutineScope.launch { snackbarHostState.showSnackbar(noFilePickerMessage) }
+                        }
                     },
                     onResetCustomFont = { onReaderCustomFontPathChanged("") },
-                    onPickCustomBackground = {
-                        customBackgroundPicker.launch(arrayOf("image/*"))
+                    onOpenAppearanceStudio = {
+                        activeDraggingSlider = null
+                        dragLockedAnchor = null
+                        isTypographyPanelOpen = false
+                        isHudVisible = false
+                        activeAppearanceStudioTab = ReaderAppearanceStudioTab.PAPER_AND_BACKGROUND
+                        isAppearanceStudioOpen = true
                     },
-                    onResetCustomBackground = { onReaderCustomBackgroundPathChanged("") },
                     onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
                     onKeepScreenOnChanged = onReaderKeepScreenOnChanged,
                     onEdgeBrightnessDragChanged = onReaderEdgeBrightnessDragChanged,
+                    onOpenCaptionCalibration = {
+                        activeDraggingSlider = null
+                        dragLockedAnchor = null
+                        isTypographyPanelOpen = false
+                        isHudVisible = false
+                        activeCaptionCalibrationTarget = ReaderCaptionCalibrationTarget.FOOTER
+                        isCaptionCalibrationOpen = true
+                    },
+                )
+            } else if (isAppearanceStudioOpen) {
+                val studioMaxHeightDp = (paneMaxHeightDp * 0.58f)
+                    .coerceIn(220.dp, 460.dp)
+                ReaderAppearanceStudioCard(
+                    config = liveAppearanceConfig,
+                    activeTab = activeAppearanceStudioTab,
+                    onSelectTab = { activeAppearanceStudioTab = it },
+                    maxHeightDp = studioMaxHeightDp,
+                    canImportCustomAssets = storageAndCacheRepository != null,
+                    onConfigChanged = applyReaderAppearanceConfig,
+                    onPickCustomBackground = {
+                        customBackgroundPicker.launchSafSafely(arrayOf("image/*")) {
+                            coroutineScope.launch { snackbarHostState.showSnackbar(noFilePickerMessage) }
+                        }
+                    },
+                    onResetDefaults = {
+                        applyReaderAppearanceConfig(
+                            liveAppearanceConfig
+                                .withActiveTextColorOverride(0L)
+                                .copy(customBackgroundScrimLevel = ReaderBackgroundScrimLevel.SOFT),
+                        )
+                    },
+                    onDone = {
+                        isAppearanceStudioOpen = false
+                    },
                 )
             } else if (isHudVisible) {
                 // Chapter Scrubber Card + M3e HorizontalFloatingToolbar
@@ -3257,16 +3850,8 @@ fun UnifiedReaderScreen(
                         }
                     }
                 }
-                val isCurrentlyNight = effectivePaperPreset.isDark
-                val onToggleDayNight = {
-                    val nextPreset = if (isCurrentlyNight) {
-                        preferences.lastDayPaperPreset.takeIf { !it.isDark }
-                            ?: ReaderPaperPreset.PARCHMENT
-                    } else {
-                        ReaderPaperPreset.CARBON_NIGHT
-                    }
-                    applyPaperPresetAndSyncGlobalTheme(nextPreset)
-                }
+                val isCurrentlyNight = liveAppearanceConfig.isDarkCanvas
+                val onToggleDayNight = performReaderDayNightToggle
                 val ttsLabel = if (ttsUiState.isSpeaking) "朗读中" else "朗读"
                 val dayNightIcon = if (isCurrentlyNight) Icons.Outlined.LightMode else Icons.Outlined.DarkMode
                 val dayNightLabel = if (isCurrentlyNight) "日间" else "夜间"
@@ -3429,6 +4014,46 @@ fun UnifiedReaderScreen(
             }
         }
 
+        // Centered Live Caption Calibration Card: leaves all four physical display corners,
+        // running header, and running footer 100% unobstructed while adjusting (#257).
+        if (isCaptionCalibrationOpen) {
+            val captionReserveTotalDp = with(density) {
+                (captionGeometry.headerEdgeReservePx + captionGeometry.footerEdgeReservePx).toDp()
+            }
+            val calibrationMaxHeightDp = (paneMaxHeightDp - captionReserveTotalDp - 32.dp)
+                .coerceAtLeast(180.dp)
+                .coerceAtMost(560.dp)
+            val maxHeaderCutoutLiftDp = with(density) { maxHeaderTopCutoutLiftPx.toDp().value.roundToInt() }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 20.dp),
+            ) {
+                ReaderCaptionCalibrationCard(
+                    config = liveCaptionLayoutConfig,
+                    activeTarget = activeCaptionCalibrationTarget,
+                    onSelectTarget = { activeCaptionCalibrationTarget = it },
+                    hasDetectedRoundedCorners = displayCornerRadiiPx.hasAnyRoundedCorner,
+                    isCornerApiSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
+                    maxHeaderCutoutLiftDp = maxHeaderCutoutLiftDp,
+                    maxHeightDp = calibrationMaxHeightDp,
+                    onConfigChanged = { liveCaptionLayoutConfig = it },
+                    onCommitChanges = {
+                        onReaderCaptionLayoutChanged(liveCaptionLayoutConfig)
+                    },
+                    onResetDefaults = {
+                        liveCaptionLayoutConfig = ReaderCaptionLayoutConfig.Default
+                        onReaderCaptionLayoutChanged(ReaderCaptionLayoutConfig.Default)
+                    },
+                    onDone = {
+                        onReaderCaptionLayoutChanged(liveCaptionLayoutConfig)
+                        isCaptionCalibrationOpen = false
+                    },
+                )
+            }
+        }
+
         // Current-Volume Chapter TOC ModalBottomSheet
         if (isTocSheetOpen) {
             val activeChapter = snapshot.activeChapter
@@ -3454,6 +4079,7 @@ fun UnifiedReaderScreen(
             )
             ModalBottomSheet(
                 onDismissRequest = { isTocSheetOpen = false },
+                sheetState = rememberFullyExpandedSheetState(),
                 modifier = Modifier.testTag(ReaderTestTags.TOC_SHEET),
             ) {
                 Column(
@@ -3495,13 +4121,32 @@ fun UnifiedReaderScreen(
                         ) { entry ->
                             val isCurrent = entry.cid == activeChapter?.cid
                             val isCached = entry.cid in cachedChapterIds
+                            val isEinkToc = LocalEinkMode.current
+                            val rowContainerColor = when {
+                                !isCurrent -> Color.Transparent
+                                isEinkToc -> MaterialTheme.colorScheme.surface
+                                else -> MaterialTheme.colorScheme.primaryContainer
+                            }
+                            val rowContentColor = when {
+                                !isCurrent -> MaterialTheme.colorScheme.onSurface
+                                isEinkToc -> MaterialTheme.colorScheme.onSurface
+                                else -> MaterialTheme.colorScheme.onPrimaryContainer
+                            }
+                            val rowBorder = when {
+                                !isCurrent -> null
+                                isEinkToc -> BorderStroke(2.dp, Wenku8ColorSchemes.EinkHairlineBorderColor)
+                                else -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                            }
+                            val accentBarColor = if (isEinkToc) {
+                                Wenku8ColorSchemes.EinkHairlineBorderColor
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            }
                             Surface(
-                                color = if (isCurrent) {
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                } else {
-                                    Color.Transparent
-                                },
+                                color = rowContainerColor,
+                                contentColor = rowContentColor,
                                 shape = MaterialTheme.shapes.medium,
+                                border = rowBorder,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
@@ -3517,21 +4162,78 @@ fun UnifiedReaderScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                        .then(
+                                            if (isCurrent) {
+                                                Modifier
+                                                    .drawBehind {
+                                                        val barWidthPx = 4.dp.toPx()
+                                                        val verticalInsetPx = 2.dp.toPx()
+                                                        val barHeightPx = (size.height - verticalInsetPx * 2f)
+                                                            .coerceAtLeast(barWidthPx)
+                                                        drawRoundRect(
+                                                            color = accentBarColor,
+                                                            topLeft = Offset(0f, (size.height - barHeightPx) / 2f),
+                                                            size = Size(barWidthPx, barHeightPx),
+                                                            cornerRadius = CornerRadius(
+                                                                barWidthPx / 2f,
+                                                                barWidthPx / 2f,
+                                                            ),
+                                                        )
+                                                    }
+                                                    .padding(start = 12.dp)
+                                            } else {
+                                                Modifier
+                                            },
+                                        ),
                                 ) {
                                     Text(
                                         text = entry.chapterTitle,
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                        color = rowContentColor,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
+                                    if (isCurrent) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .padding(start = 8.dp)
+                                                .testTag("${ReaderTestTags.TOC_CURRENT_BADGE_PREFIX}${entry.cid}"),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.AutoStories,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(12.dp),
+                                                )
+                                                Text(
+                                                    text = stringResource(R.string.reader_toc_current_badge),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                        }
+                                    }
                                     if (entry.isIllustrationChapter) {
                                         Text(
                                             text = stringResource(R.string.reader_toc_illustration_badge),
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.tertiary,
+                                            color = if (isCurrent) {
+                                                rowContentColor
+                                            } else {
+                                                MaterialTheme.colorScheme.tertiary
+                                            },
                                             maxLines = 1,
                                             softWrap = false,
                                             modifier = Modifier.padding(start = 8.dp),
@@ -3541,7 +4243,11 @@ fun UnifiedReaderScreen(
                                         Text(
                                             text = stringResource(R.string.reader_toc_cached_badge),
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
+                                            color = if (isCurrent) {
+                                                rowContentColor.copy(alpha = 0.8f)
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
                                             maxLines = 1,
                                             softWrap = false,
                                             modifier = Modifier.padding(start = 8.dp),
@@ -3559,6 +4265,7 @@ fun UnifiedReaderScreen(
         if (isPageModeSheetOpen) {
             ModalBottomSheet(
                 onDismissRequest = { isPageModeSheetOpen = false },
+                sheetState = rememberFullyExpandedSheetState(),
             ) {
                 Column(
                     modifier = Modifier
@@ -3636,6 +4343,7 @@ fun UnifiedReaderScreen(
         if (isBookmarksSheetOpen) {
             ModalBottomSheet(
                 onDismissRequest = { isBookmarksSheetOpen = false },
+                sheetState = rememberFullyExpandedSheetState(),
                 modifier = Modifier.testTag(ReaderTestTags.BOOKMARKS_SHEET),
             ) {
                 Column(
@@ -3887,6 +4595,7 @@ fun UnifiedReaderScreen(
             )
         }
     }
+    }
 }
 
 /**
@@ -3959,7 +4668,7 @@ private fun ReaderTypographyReflowOverlay(
     paragraphDistanceDp: Int,
     pageEdgeDistanceDp: Int,
     activeDraggingSlider: ReaderTypographySliderField?,
-    selectedPaperPreset: ReaderPaperPreset,
+    appearanceConfig: ReaderAppearanceConfig,
     selectedColumnMode: ReaderColumnMode,
     selectedScreenOrientationMode: AppScreenOrientationMode,
     panelMaxHeightDp: Dp,
@@ -3967,24 +4676,25 @@ private fun ReaderTypographyReflowOverlay(
     isContinuousScrollMode: Boolean,
     isBuiltinSerifFont: Boolean,
     hasCustomFont: Boolean,
-    hasCustomDayBackground: Boolean,
     volumeKeyPagingEnabled: Boolean,
     keepScreenOnEnabled: Boolean,
     edgeBrightnessDragEnabled: Boolean,
+    captionLayoutConfig: ReaderCaptionLayoutConfig,
     canImportCustomAssets: Boolean,
     onSliderDragValueChanged: (ReaderTypographySliderField, Int) -> Unit,
     onSliderDragFinished: () -> Unit,
     onSelectPaperPreset: (ReaderPaperPreset) -> Unit,
+    onSelectCustomBackground: () -> Unit,
     onSelectColumnMode: (ReaderColumnMode) -> Unit,
     onSelectScreenOrientationMode: (AppScreenOrientationMode) -> Unit,
     onSelectBuiltinSerifFont: () -> Unit,
     onPickCustomFont: () -> Unit,
     onResetCustomFont: () -> Unit,
-    onPickCustomBackground: () -> Unit,
-    onResetCustomBackground: () -> Unit,
+    onOpenAppearanceStudio: () -> Unit,
     onVolumeKeyPagingChanged: (Boolean) -> Unit,
     onKeepScreenOnChanged: (Boolean) -> Unit,
     onEdgeBrightnessDragChanged: (Boolean) -> Unit,
+    onOpenCaptionCalibration: () -> Unit,
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -4007,32 +4717,37 @@ private fun ReaderTypographyReflowOverlay(
         )
     }
 
+    val typographyBounds = resolveReaderTypographyBounds(
+        smallestScreenWidthDp = configuration.smallestScreenWidthDp,
+        screenWidthDp = configuration.screenWidthDp,
+        screenHeightDp = configuration.screenHeightDp,
+    )
     val sliderDefinitions = listOf(
         ReaderTypographySliderField.FONT_SIZE to SliderSpec(
             value = fontSizeSp,
-            min = Wenku8UserPreferences.MIN_READER_FONT_SIZE_SP,
-            max = Wenku8UserPreferences.MAX_READER_FONT_SIZE_SP,
+            baseRange = typographyBounds.fontSizeSpRange,
+            absoluteMax = Wenku8UserPreferences.MAX_READER_FONT_SIZE_SP,
             unit = "sp",
             tag = ReaderTestTags.SLIDER_FONT_SIZE,
         ),
         ReaderTypographySliderField.LINE_DISTANCE to SliderSpec(
             value = lineDistanceDp,
-            min = Wenku8UserPreferences.MIN_READER_LINE_DISTANCE_DP,
-            max = Wenku8UserPreferences.MAX_READER_LINE_DISTANCE_DP,
+            baseRange = typographyBounds.lineDistanceDpRange,
+            absoluteMax = Wenku8UserPreferences.MAX_READER_LINE_DISTANCE_DP,
             unit = "dp",
             tag = ReaderTestTags.SLIDER_LINE_DISTANCE,
         ),
         ReaderTypographySliderField.PARAGRAPH_DISTANCE to SliderSpec(
             value = paragraphDistanceDp,
-            min = Wenku8UserPreferences.MIN_READER_PARAGRAPH_DISTANCE_DP,
-            max = Wenku8UserPreferences.MAX_READER_PARAGRAPH_DISTANCE_DP,
+            baseRange = typographyBounds.paragraphDistanceDpRange,
+            absoluteMax = Wenku8UserPreferences.MAX_READER_PARAGRAPH_DISTANCE_DP,
             unit = "dp",
             tag = ReaderTestTags.SLIDER_PARAGRAPH_DISTANCE,
         ),
         ReaderTypographySliderField.PAGE_EDGE to SliderSpec(
             value = pageEdgeDistanceDp,
-            min = Wenku8UserPreferences.MIN_READER_PAGE_EDGE_DISTANCE_DP,
-            max = Wenku8UserPreferences.MAX_READER_PAGE_EDGE_DISTANCE_DP,
+            baseRange = typographyBounds.pageEdgeDistanceDpRange,
+            absoluteMax = Wenku8UserPreferences.MAX_READER_PAGE_EDGE_DISTANCE_DP,
             unit = "dp",
             tag = ReaderTestTags.SLIDER_PAGE_EDGE,
         ),
@@ -4046,7 +4761,13 @@ private fun ReaderTypographyReflowOverlay(
         modifier = Modifier
             .widthIn(max = 640.dp)
             .fillMaxWidth()
-            .then(if (isCapsuleMode) Modifier else Modifier.heightIn(max = panelMaxHeightDp))
+            .then(
+                if (isCapsuleMode) {
+                    Modifier
+                } else {
+                    Modifier.heightIn(max = panelMaxHeightDp)
+                },
+            )
             .einkHairlineBorder(containerShape)
             .testTag(
                 if (isCapsuleMode) {
@@ -4068,33 +4789,25 @@ private fun ReaderTypographyReflowOverlay(
         ) {
             if (!isCapsuleMode) {
                 Text(
-                    text = "排版与纸张工作室",
+                    text = stringResource(R.string.reader_typography_studio_title),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                 )
 
-                // Paper preset swatches
-                val paperScrollState = rememberScrollState()
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScrollFadeEdge(
-                            scrollState = paperScrollState,
-                            fadeColor = containerColor,
-                            isEink = isEinkMode,
-                            einkIndicatorColor = MaterialTheme.colorScheme.outlineVariant,
-                        )
-                        .horizontalScroll(paperScrollState),
-                ) {
-                    ReaderPaperPreset.entries.forEach { preset ->
-                        FilterChip(
-                            selected = selectedPaperPreset == preset,
-                            onClick = { onSelectPaperPreset(preset) },
-                            label = { Text(preset.displayTitle, maxLines = 1, softWrap = false) },
-                            modifier = Modifier.testTag("${ReaderTestTags.PAPER_PRESET_CHIP_PREFIX}${preset.name}"),
-                        )
-                    }
+                // Paper preset swatches (+ optional saved custom-image chip, decoupled from global theme)
+                ReaderPaperPresetChipRow(
+                    config = appearanceConfig,
+                    fadeColor = containerColor,
+                    onSelectPaperPreset = onSelectPaperPreset,
+                    onSelectCustomBackground = onSelectCustomBackground,
+                )
+
+                if (isEinkMode) {
+                    Text(
+                        text = stringResource(R.string.reader_appearance_eink_override_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
 
                 // 3-way column layout selector (Auto Dual / Single / Dual)
@@ -4154,8 +4867,8 @@ private fun ReaderTypographyReflowOverlay(
                                 "${field.label} (${spec.value} ${spec.unit})"
                             },
                             value = spec.value,
-                            min = spec.min,
-                            max = spec.max,
+                            baseRange = spec.baseRange,
+                            absoluteMax = spec.absoluteMax,
                             sliderTag = spec.tag,
                             isCapsuleMode = isCapsuleMode,
                             onValueChange = { onSliderDragValueChanged(field, it) },
@@ -4229,30 +4942,43 @@ private fun ReaderTypographyReflowOverlay(
                     )
                 }
 
+                // Quiet progressive-disclosure entry for custom background image & text color (#254, #122)
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenAppearanceStudio)
+                        .padding(vertical = 4.dp),
                 ) {
-                    OutlinedButton(
-                        enabled = canImportCustomAssets,
-                        onClick = onPickCustomBackground,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(
-                            text = if (hasCustomDayBackground) "更换日间背景图" else "自定义日间背景",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            text = stringResource(R.string.reader_appearance_entry_title),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = resolveReaderAppearanceSummaryText(
+                                config = appearanceConfig,
+                                isEinkMode = isEinkMode,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    if (hasCustomDayBackground) {
-                        TextButton(
-                            onClick = onResetCustomBackground,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        ) {
-                            Text("清除背景", maxLines = 1, softWrap = false)
-                        }
+                    OutlinedButton(
+                        onClick = onOpenAppearanceStudio,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag(ReaderTestTags.OPEN_APPEARANCE_STUDIO_BUTTON),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.reader_appearance_entry_action),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
 
@@ -4305,6 +5031,47 @@ private fun ReaderTypographyReflowOverlay(
                     )
                 }
 
+                HorizontalDivider()
+
+                // Quiet progressive-disclosure entry for running header/footer & corner calibration (#257)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenCaptionCalibration)
+                        .padding(vertical = 4.dp),
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.reader_caption_layout_title),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = resolveReaderCaptionLayoutSummaryText(captionLayoutConfig),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenCaptionCalibration,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag(ReaderTestTags.OPEN_CAPTION_CALIBRATION_BUTTON),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.reader_caption_layout_adjust_action),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+
+                HorizontalDivider()
+
                 ReaderToggleSettingRow(
                     title = "音量键翻页",
                     subtitle = "单步不连跳，自动拦截系统音量弹窗",
@@ -4332,16 +5099,27 @@ private fun ReaderTypographyReflowOverlay(
 }
 
 @Composable
-private fun TypographySliderRow(
+internal fun TypographySliderRow(
     label: String,
     value: Int,
-    min: Int,
-    max: Int,
+    baseRange: IntRange,
+    absoluteMax: Int,
     sliderTag: String,
     isCapsuleMode: Boolean,
     onValueChange: (Int) -> Unit,
     onValueChangeFinished: () -> Unit,
 ) {
+    var activeDragMax by remember(baseRange, absoluteMax) { mutableStateOf<Int?>(null) }
+    val effectiveRange = resolveEffectiveTypographySliderRange(
+        baseRange = baseRange,
+        currentValue = value,
+        absoluteMax = absoluteMax,
+        lockedDragMax = if (isCapsuleMode) activeDragMax else null,
+    )
+    val min = effectiveRange.first
+    val sliderMax = effectiveRange.last
+    val maxStepperValue = maxOf(sliderMax, absoluteMax)
+
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -4361,10 +5139,13 @@ private fun TypographySliderRow(
                     IconButton(
                         enabled = value > min,
                         onClick = {
+                            activeDragMax = null
                             onValueChange((value - 1).coerceAtLeast(min))
                             onValueChangeFinished()
                         },
-                        modifier = Modifier.size(38.dp),
+                        modifier = Modifier
+                            .size(38.dp)
+                            .testTag("${sliderTag}_dec"),
                     ) {
                         Text(
                             text = "−",
@@ -4377,17 +5158,20 @@ private fun TypographySliderRow(
                         )
                     }
                     IconButton(
-                        enabled = value < max,
+                        enabled = value < maxStepperValue,
                         onClick = {
-                            onValueChange((value + 1).coerceAtMost(max))
+                            activeDragMax = null
+                            onValueChange((value + 1).coerceAtMost(maxStepperValue))
                             onValueChangeFinished()
                         },
-                        modifier = Modifier.size(38.dp),
+                        modifier = Modifier
+                            .size(38.dp)
+                            .testTag("${sliderTag}_inc"),
                     ) {
                         Text(
                             text = "+",
                             style = MaterialTheme.typography.titleMedium,
-                            color = if (value < max) {
+                            color = if (value < maxStepperValue) {
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
@@ -4398,17 +5182,24 @@ private fun TypographySliderRow(
             }
         }
         Slider(
-            value = value.toFloat(),
-            valueRange = min.toFloat()..max.toFloat(),
-            onValueChange = { onValueChange(it.roundToInt()) },
-            onValueChangeFinished = onValueChangeFinished,
+            value = value.coerceIn(min, sliderMax).toFloat(),
+            valueRange = min.toFloat()..sliderMax.toFloat(),
+            onValueChange = { rawFloat ->
+                val lockedMax = activeDragMax ?: sliderMax
+                activeDragMax = lockedMax
+                onValueChange(rawFloat.roundToInt().coerceIn(min, lockedMax))
+            },
+            onValueChangeFinished = {
+                activeDragMax = null
+                onValueChangeFinished()
+            },
             modifier = Modifier.testTag(sliderTag),
         )
     }
 }
 
 @Composable
-private fun ReaderToggleSettingRow(
+internal fun ReaderToggleSettingRow(
     title: String,
     subtitle: String,
     checked: Boolean,
@@ -4438,8 +5229,8 @@ private fun ReaderToggleSettingRow(
 
 private data class SliderSpec(
     val value: Int,
-    val min: Int,
-    val max: Int,
+    val baseRange: IntRange,
+    val absoluteMax: Int,
     val unit: String,
     val tag: String,
 )
@@ -4470,7 +5261,147 @@ private class InFlightStepTarget(
     var coordinateRevision: Long,
 )
 
-private fun Context.findHostActivity(): Activity? {
+/**
+ * Sheet state shared by the reader's bottom sheets: always open fully expanded.
+ *
+ * In a short split-screen pane the partially-expanded stop reveals little more than a sheet's title
+ * row and hides every control below it until the sheet is dragged up. Opening fully expanded keeps
+ * everything reachable however short the pane is; on a tall phone the sheets simply open at their
+ * full height instead of peeking first.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun rememberFullyExpandedSheetState(): SheetState = rememberBottomSheetState(
+    // All three parameters are required in material3 1.5.0 (no defaults). This is the exact
+    // mapping the deprecated `rememberModalBottomSheetState(skipPartiallyExpanded = true)`
+    // performs internally: omitting `PartiallyExpanded` from `visibleValues` is what makes the
+    // sheet open fully expanded.
+    SheetValue.Hidden,
+    setOf(SheetValue.Hidden, SheetValue.Expanded),
+) { true }
+
+/**
+ * Suspends until a real (non-empty) viewport exists and returns its layout config.
+ *
+ * A pane is unmeasured (`0 x 0`) on its first frame and again for a frame or two while a
+ * split-screen divider settles or a freeform window is collapsed. Opening a chapter against a
+ * fabricated viewport would only have to be redone once real bounds arrive, so callers wait for them.
+ */
+private suspend fun awaitMeasuredLayoutConfig(
+    currentLayoutConfig: () -> ReaderLayoutConfig?,
+): ReaderLayoutConfig = snapshotFlow { currentLayoutConfig() }.filterNotNull().first()
+
+/**
+ * Whether [activity]'s window is in multi-window mode (split-screen, freeform / desktop windowing,
+ * picture-in-picture), as reactive state.
+ *
+ * `Activity.isInMultiWindowMode` is a plain query, so it is read once here and kept current through
+ * `OnMultiWindowModeChangedProvider`: the manifest's `configChanges` keeps the Activity alive across
+ * split-screen entry and exit, so nothing else would tell Compose that the mode has changed.
+ */
+@Composable
+internal fun rememberIsInMultiWindowMode(activity: Activity?): State<Boolean> {
+    val isInMultiWindowMode = remember(activity) {
+        mutableStateOf(activity?.isInMultiWindowMode == true)
+    }
+    DisposableEffect(activity) {
+        val provider = activity as? OnMultiWindowModeChangedProvider
+            ?: return@DisposableEffect onDispose { }
+        val listener = Consumer<MultiWindowModeChangedInfo> { change ->
+            isInMultiWindowMode.value = change.isInMultiWindowMode
+        }
+        provider.addOnMultiWindowModeChangedListener(listener)
+        onDispose { provider.removeOnMultiWindowModeChangedListener(listener) }
+    }
+    return isInMultiWindowMode
+}
+
+/**
+ * Everything the reader changes about its window's system bars while it is on screen.
+ *
+ * - **Fullscreen** ([apply] with `isInMultiWindowMode = false`): the reader owns the bars. The
+ *   navigation bar is always hidden, the status bar follows the HUD / lightbox, and both take the
+ *   reader-driven light/dark icon appearance.
+ * - **Multi-window** ([apply] with `isInMultiWindowMode = true`): the system owns the bars, because
+ *   hiding them clips the pane against its sibling app and makes the insets jitter on every focus
+ *   change (#37). The reader releases them: both bars are shown again and the appearance it found
+ *   on taking over is put back.
+ * - [restore]: puts that appearance back for good when the reader leaves the composition.
+ *
+ * The found state is captured right before the first mutation of each takeover, so a
+ * fullscreen -> multi-window -> fullscreen round trip ends up restoring the same state as a reader
+ * that never left fullscreen.
+ */
+internal class ReaderSystemBars(private val window: Window?, private val view: View) {
+    private val controller: WindowInsetsControllerCompat? =
+        window?.let { WindowCompat.getInsetsController(it, view) }
+
+    private var foundLightStatusBars: Boolean? = null
+    private var foundLightNavigationBars: Boolean? = null
+    private var foundSystemBarsBehavior: Int? = null
+    private var foundNavigationBarContrastEnforced: Boolean? = null
+
+    /** `true` while the reader owns the bars: since the last takeover and until the next release. */
+    private var isTakenOver = false
+
+    fun apply(isInMultiWindowMode: Boolean, shouldUseLightBars: Boolean, shouldShowStatusBar: Boolean) {
+        val insetsController = controller ?: return
+        val hostWindow = window ?: return
+        if (isInMultiWindowMode) {
+            release(insetsController, hostWindow)
+            return
+        }
+        if (!isTakenOver) {
+            foundLightStatusBars = insetsController.isAppearanceLightStatusBars
+            foundLightNavigationBars = insetsController.isAppearanceLightNavigationBars
+            foundSystemBarsBehavior = insetsController.systemBarsBehavior
+            foundNavigationBarContrastEnforced = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                hostWindow.isNavigationBarContrastEnforced
+            } else {
+                null
+            }
+            isTakenOver = true
+        }
+        insetsController.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        insetsController.isAppearanceLightStatusBars = shouldUseLightBars
+        insetsController.isAppearanceLightNavigationBars = shouldUseLightBars
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            hostWindow.isNavigationBarContrastEnforced = false
+        }
+        // Always hide the bottom system navigation bar in reading mode so night mode is never
+        // ruined by a bright/contrasting gesture bar; swipe up reveals transiently.
+        insetsController.hide(WindowInsetsCompat.Type.navigationBars())
+        if (shouldShowStatusBar) {
+            insetsController.show(WindowInsetsCompat.Type.statusBars())
+        } else {
+            insetsController.hide(WindowInsetsCompat.Type.statusBars())
+        }
+    }
+
+    /** Restores the pre-reader state when the reader leaves the composition. */
+    fun restore() {
+        val insetsController = controller ?: return
+        val hostWindow = window ?: return
+        release(insetsController, hostWindow)
+    }
+
+    /** Hands the bars back to the system. A no-op unless the reader currently owns them. */
+    private fun release(insetsController: WindowInsetsControllerCompat, hostWindow: Window) {
+        if (!isTakenOver) return
+        isTakenOver = false
+        val contrastEnforced = foundNavigationBarContrastEnforced
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && contrastEnforced != null) {
+            hostWindow.isNavigationBarContrastEnforced = contrastEnforced
+        }
+        foundSystemBarsBehavior?.let { insetsController.systemBarsBehavior = it }
+        foundLightStatusBars?.let { insetsController.isAppearanceLightStatusBars = it }
+        foundLightNavigationBars?.let { insetsController.isAppearanceLightNavigationBars = it }
+        insetsController.show(WindowInsetsCompat.Type.systemBars())
+    }
+}
+
+internal fun Context.findHostActivity(): Activity? {
     var cur: Context? = this
     while (cur is ContextWrapper) {
         if (cur is Activity) return cur

@@ -43,13 +43,22 @@ class Wenku8V2Application : Application(), SingletonImageLoader.Factory {
             CrashReporter.recordException("Wenku8V2Application.initCrypto", t)
         }
         appContainer = AppContainer(this)
+        appContainer.triggerStartupNetworkRoutingSync()
         appContainer.triggerTelemetryStateSync()
         appContainer.triggerAutomaticInternalMigrationIfNeeded()
         appContainer.triggerStartupAccountAndNoticeSync()
+        appContainer.triggerStartupDonorLeaseRenewal()
         appContainer.triggerConsentGatedAdWarmUp()
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {
         return appContainer.buildOfflineFirstImageLoader()
+    }
+
+    override fun onTerminate() {
+        if (::appContainer.isInitialized) {
+            appContainer.shutdown()
+        }
+        super.onTerminate()
     }
 }

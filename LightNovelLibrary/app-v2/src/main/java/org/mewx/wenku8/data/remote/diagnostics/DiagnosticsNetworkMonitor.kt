@@ -32,7 +32,15 @@ data class NetworkSnapshot(
     val isMetered: Boolean = false,
     val isDataSaverRestricted: Boolean = false,
     val isPowerSaveMode: Boolean = false,
+    val isCaptivePortal: Boolean = false,
 ) {
+    /**
+     * Returns true when this network is both connected and NOT trapped behind a Wi-Fi captive
+     * portal login wall (`NET_CAPABILITY_CAPTIVE_PORTAL`).
+     */
+    val isUsableForOptimizationPrompt: Boolean
+        get() = isConnected && !isCaptivePortal
+
     /**
      * Returns true when a genuine route transition occurred compared to [baseline] (ignoring
      * signal-strength, link-bandwidth, or routine capability updates on the same route).
@@ -40,6 +48,7 @@ data class NetworkSnapshot(
     fun hasTransitionedFrom(baseline: NetworkSnapshot): Boolean {
         if (!baseline.isConnected && !this.isConnected) return false
         if (baseline.isConnected != this.isConnected) return true
+        if (baseline.isCaptivePortal != this.isCaptivePortal) return true
         if (baseline.internalNetworkHandleKey != null &&
             this.internalNetworkHandleKey != null &&
             baseline.internalNetworkHandleKey != this.internalNetworkHandleKey
@@ -183,6 +192,7 @@ class DiagnosticsNetworkMonitor(
         val hasVpn = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
         val isMetered = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
         val hasInternet = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val isCaptivePortal = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
 
         return NetworkSnapshot(
             internalNetworkHandleKey = network.networkHandle.toString(),
@@ -192,6 +202,7 @@ class DiagnosticsNetworkMonitor(
             isMetered = isMetered,
             isDataSaverRestricted = readDataSaverRestricted(cm),
             isPowerSaveMode = powerManager?.isPowerSaveMode == true,
+            isCaptivePortal = isCaptivePortal,
         )
     }
 

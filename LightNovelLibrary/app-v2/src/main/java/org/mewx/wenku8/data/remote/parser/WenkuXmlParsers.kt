@@ -4,6 +4,7 @@ import org.mewx.wenku8.data.repository.ParsedChapterToc
 import org.mewx.wenku8.data.repository.ParsedVolumeToc
 import org.mewx.wenku8.util.CrashReporter
 import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserException
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.StringReader
 
@@ -108,7 +109,7 @@ object WenkuXmlParsers {
     private val IDEOGRAPHIC_AND_ASCII_WHITESPACE = Regex("[\\s\\u3000]+")
 
     fun parseNovelFullMeta(rawXml: String?): ParsedNovelFullMeta? {
-        if (rawXml.isNullOrBlank()) return null
+        if (rawXml.isNullOrBlank() || isLikelyHtmlDocument(rawXml)) return null
 
         return try {
             val parser = newPullParser(rawXml)
@@ -200,7 +201,7 @@ object WenkuXmlParsers {
      * `Wenku8Parser`'s `CDATA[` fallback as a secondary safety net.
      */
     fun parseVolumeTocList(rawXml: String?): List<ParsedVolumeToc> {
-        if (rawXml.isNullOrBlank()) return emptyList()
+        if (rawXml.isNullOrBlank() || isLikelyHtmlDocument(rawXml)) return emptyList()
 
         val parsedVolumes = ArrayList<MutableVolumeAccumulator>()
         var activeVolume: MutableVolumeAccumulator? = null
@@ -282,7 +283,7 @@ object WenkuXmlParsers {
     }
 
     fun parseNovelListWithInfo(rawXml: String?): ParsedNovelListPage? {
-        if (rawXml.isNullOrBlank()) return null
+        if (rawXml.isNullOrBlank() || isLikelyHtmlDocument(rawXml)) return null
 
         return try {
             val parser = newPullParser(rawXml)
@@ -379,7 +380,7 @@ object WenkuXmlParsers {
      * as an empty account shelf.
      */
     fun parseCloudBookshelfList(rawXml: String?): List<ParsedCloudBookshelfEntry>? {
-        if (rawXml.isNullOrBlank()) return null
+        if (rawXml.isNullOrBlank() || isLikelyHtmlDocument(rawXml)) return null
 
         return try {
             val parser = newPullParser(rawXml)
@@ -451,7 +452,7 @@ object WenkuXmlParsers {
      * instead of `emptyList()`.
      */
     fun parseCloudBookshelfAidList(rawXml: String?): List<Int>? {
-        if (rawXml.isNullOrBlank()) return null
+        if (rawXml.isNullOrBlank() || isLikelyHtmlDocument(rawXml)) return null
         if (!rawXml.contains("<metadata", ignoreCase = true)) return null
 
         val orderedUniqueAids = LinkedHashSet<Int>()
@@ -469,7 +470,7 @@ object WenkuXmlParsers {
      * search results and repair sparse feed rows. Rejects non-`<metadata>` or title-less XML.
      */
     fun parseNovelShortInfoUpdate(rawXml: String?): ParsedNovelListItem? {
-        if (rawXml.isNullOrBlank()) return null
+        if (rawXml.isNullOrBlank() || isLikelyHtmlDocument(rawXml)) return null
 
         return try {
             val parser = newPullParser(rawXml)
@@ -553,7 +554,7 @@ object WenkuXmlParsers {
      * when the payload is an error code (e.g. `"0"` / `"11"` cooldown) or gateway HTML.
      */
     fun parseSearchResultAidList(rawXml: String?): List<Int>? {
-        if (rawXml.isNullOrBlank()) return null
+        if (rawXml.isNullOrBlank() || isLikelyHtmlDocument(rawXml)) return null
 
         return try {
             val parser = newPullParser(rawXml)
@@ -592,7 +593,7 @@ object WenkuXmlParsers {
      * both `<metadata>` and a non-empty `<item name="uname">` element are present.
      */
     fun parseUserInfo(rawXml: String?): ParsedUserInfo? {
-        if (rawXml.isNullOrBlank()) return null
+        if (rawXml.isNullOrBlank() || isLikelyHtmlDocument(rawXml)) return null
 
         return try {
             val parser = newPullParser(rawXml)
@@ -657,7 +658,7 @@ object WenkuXmlParsers {
      * and at least one valid integer `score` or `experience` item are present.
      */
     fun parseDailySignResult(rawXml: String?): ParsedDailySignResult? {
-        if (rawXml.isNullOrBlank()) return null
+        if (rawXml.isNullOrBlank() || isLikelyHtmlDocument(rawXml)) return null
 
         return try {
             val parser = newPullParser(rawXml)
@@ -694,95 +695,107 @@ object WenkuXmlParsers {
     /**
      * Parses `Wenku8API.getCommentListParams(aid, page)` (`action=review&do=list`).
      *
-     * Rejects captive-portal / interstitial HTML unless `<page>`, `<metadata>`, `<package>`, or
-     * `<result>` is encountered.
+     * Rejects captive-portal / interstitial HTML early and recovers malformed CDATA or tag
+     * markup using the same two-stage repair/lenient fallback as [parseReviewReplyPage].
      */
     fun parseReviewThreadListPage(rawXml: String?): ParsedReviewThreadPage? {
-        if (rawXml.isNullOrBlank()) return null
+        if (rawXml.isNullOrBlank() || isLikelyHtmlDocument(rawXml)) return null
 
         return try {
-            val parser = newPullParser(rawXml)
-            var sawValidRoot = false
-            var totalPages = 1
-            val items = ArrayList<ParsedReviewThreadItem>()
-
-            var inItem = false
-            var currentRid = 0
-            var currentReplyCount = 0
-            var currentPostTime = ""
-            var currentReplyTime = ""
-            var currentUid = 0
-            var currentUserName = ""
-            var currentTitle = ""
-
-            var eventType = parser.eventType
-            while (eventType != XmlPullParser.END_DOCUMENT) {
-                when (eventType) {
-                    XmlPullParser.START_TAG -> when (parser.name) {
-                        "metadata", "package", "result" -> sawValidRoot = true
-                        "page" -> {
-                            sawValidRoot = true
-                            val parsedPages = (parser.getAttributeValue(null, "num")
-                                ?: parser.safePositionalAttribute(0)).toSafeInt()
-                            if (parsedPages >= 0) {
-                                totalPages = parsedPages.coerceAtLeast(1)
-                            }
-                        }
-                        "item" -> {
-                            sawValidRoot = true
-                            inItem = true
-                            currentRid = parser.getAttributeValue(null, "rid").toSafeInt()
-                            currentReplyCount = parser.getAttributeValue(null, "replies").toSafeInt()
-                            currentPostTime = formatCompactWenkuTimestamp(
-                                parser.getAttributeValue(null, "posttime"),
-                            )
-                            currentReplyTime = formatCompactWenkuTimestamp(
-                                parser.getAttributeValue(null, "replytime"),
-                            )
-                            currentUid = 0
-                            currentUserName = ""
-                            currentTitle = ""
-                        }
-                        "user" -> if (inItem) {
-                            currentUid = (parser.getAttributeValue(null, "uid")
-                                ?: parser.safePositionalAttribute(0)).toSafeInt()
-                            currentUserName = parser.nextText().trim()
-                        }
-                        "content" -> if (inItem) {
-                            currentTitle = parser.nextText().trim()
-                        }
-                    }
-
-                    XmlPullParser.END_TAG -> if (parser.name == "item" && inItem) {
-                        inItem = false
-                        if (currentRid > 0) {
-                            items.add(
-                                ParsedReviewThreadItem(
-                                    rid = currentRid,
-                                    title = currentTitle,
-                                    uid = currentUid,
-                                    userName = currentUserName,
-                                    replyCount = currentReplyCount.coerceAtLeast(0),
-                                    postTimeFormatted = currentPostTime,
-                                    lastReplyTimeFormatted = currentReplyTime.ifEmpty { currentPostTime },
-                                ),
-                            )
-                        }
-                    }
-                }
-                eventType = parser.next()
-            }
-
-            if (sawValidRoot) {
-                ParsedReviewThreadPage(
-                    totalPages = totalPages,
-                    items = items,
-                )
-            } else {
-                null
-            }
+            parseReviewThreadListPageStrictly(rawXml)
+        } catch (e: XmlPullParserException) {
+            recoverReviewXmlPage(
+                parserName = "parseReviewThreadListPage",
+                rawXml = rawXml,
+                cause = e,
+                strictParse = ::parseReviewThreadListPageStrictly,
+                lenientParse = ::parseReviewThreadListPageLeniently,
+            )
         } catch (e: Exception) {
             CrashReporter.recordException("WenkuXmlParsers.parseReviewThreadListPage", e)
+            null
+        }
+    }
+
+    private fun parseReviewThreadListPageStrictly(rawXml: String): ParsedReviewThreadPage? {
+        val parser = newPullParser(rawXml)
+        var sawValidRoot = false
+        var totalPages = 1
+        val items = ArrayList<ParsedReviewThreadItem>()
+
+        var inItem = false
+        var currentRid = 0
+        var currentReplyCount = 0
+        var currentPostTime = ""
+        var currentReplyTime = ""
+        var currentUid = 0
+        var currentUserName = ""
+        var currentTitle = ""
+
+        var eventType = parser.eventType
+        while (eventType != XmlPullParser.END_DOCUMENT) {
+            when (eventType) {
+                XmlPullParser.START_TAG -> when (parser.name) {
+                    "metadata", "package", "result" -> sawValidRoot = true
+                    "page" -> {
+                        sawValidRoot = true
+                        val parsedPages = (parser.getAttributeValue(null, "num")
+                            ?: parser.safePositionalAttribute(0)).toSafeInt()
+                        if (parsedPages >= 0) {
+                            totalPages = parsedPages.coerceAtLeast(1)
+                        }
+                    }
+                    "item" -> {
+                        sawValidRoot = true
+                        inItem = true
+                        currentRid = parser.getAttributeValue(null, "rid").toSafeInt()
+                        currentReplyCount = parser.getAttributeValue(null, "replies").toSafeInt()
+                        currentPostTime = formatCompactWenkuTimestamp(
+                            parser.getAttributeValue(null, "posttime"),
+                        )
+                        currentReplyTime = formatCompactWenkuTimestamp(
+                            parser.getAttributeValue(null, "replytime"),
+                        )
+                        currentUid = 0
+                        currentUserName = ""
+                        currentTitle = ""
+                    }
+                    "user" -> if (inItem) {
+                        currentUid = (parser.getAttributeValue(null, "uid")
+                            ?: parser.safePositionalAttribute(0)).toSafeInt()
+                        currentUserName = parser.nextText().trim()
+                    }
+                    "content" -> if (inItem) {
+                        currentTitle = parser.nextText().trim()
+                    }
+                }
+
+                XmlPullParser.END_TAG -> if (parser.name == "item" && inItem) {
+                    inItem = false
+                    if (currentRid > 0) {
+                        items.add(
+                            ParsedReviewThreadItem(
+                                rid = currentRid,
+                                title = currentTitle,
+                                uid = currentUid,
+                                userName = currentUserName,
+                                replyCount = currentReplyCount.coerceAtLeast(0),
+                                postTimeFormatted = currentPostTime,
+                                lastReplyTimeFormatted = currentReplyTime.ifEmpty { currentPostTime },
+                            ),
+                        )
+                    }
+                }
+            }
+            eventType = parser.next()
+        }
+
+        return if (sawValidRoot) {
+            ParsedReviewThreadPage(
+                totalPages = totalPages,
+                items = items,
+            )
+        } else {
             null
         }
     }
@@ -791,80 +804,420 @@ object WenkuXmlParsers {
      * Parses `Wenku8API.getCommentContentParams(rid, page)` (`action=review&do=show`).
      */
     fun parseReviewReplyPage(rawXml: String?): ParsedReviewReplyPage? {
-        if (rawXml.isNullOrBlank()) return null
+        if (rawXml.isNullOrBlank() || isLikelyHtmlDocument(rawXml)) return null
 
         return try {
-            val parser = newPullParser(rawXml)
-            var sawValidRoot = false
-            var totalPages = 1
-            val items = ArrayList<ParsedReviewReplyItem>()
-
-            var inItem = false
-            var currentReplyTime = ""
-            var currentUid = 0
-            var currentUserName = ""
-            var currentContent = ""
-
-            var eventType = parser.eventType
-            while (eventType != XmlPullParser.END_DOCUMENT) {
-                when (eventType) {
-                    XmlPullParser.START_TAG -> when (parser.name) {
-                        "metadata", "package", "result" -> sawValidRoot = true
-                        "page" -> {
-                            sawValidRoot = true
-                            val parsedPages = (parser.getAttributeValue(null, "num")
-                                ?: parser.safePositionalAttribute(0)).toSafeInt()
-                            if (parsedPages >= 0) {
-                                totalPages = parsedPages.coerceAtLeast(1)
-                            }
-                        }
-                        "item" -> {
-                            sawValidRoot = true
-                            inItem = true
-                            currentReplyTime = formatCompactWenkuTimestamp(
-                                parser.getAttributeValue(null, "timestamp"),
-                            )
-                            currentUid = 0
-                            currentUserName = ""
-                            currentContent = ""
-                        }
-                        "user" -> if (inItem) {
-                            currentUid = (parser.getAttributeValue(null, "uid")
-                                ?: parser.safePositionalAttribute(0)).toSafeInt()
-                            currentUserName = parser.nextText().trim()
-                        }
-                        "content" -> if (inItem) {
-                            currentContent = parser.nextText().trim()
-                        }
-                    }
-
-                    XmlPullParser.END_TAG -> if (parser.name == "item" && inItem) {
-                        inItem = false
-                        items.add(
-                            ParsedReviewReplyItem(
-                                uid = currentUid,
-                                userName = currentUserName,
-                                replyTimeFormatted = currentReplyTime,
-                                content = currentContent,
-                            ),
-                        )
-                    }
-                }
-                eventType = parser.next()
-            }
-
-            if (sawValidRoot) {
-                ParsedReviewReplyPage(
-                    totalPages = totalPages,
-                    items = items,
-                )
-            } else {
-                null
-            }
+            parseReviewReplyPageStrictly(rawXml)
+        } catch (e: XmlPullParserException) {
+            recoverReviewXmlPage(
+                parserName = "parseReviewReplyPage",
+                rawXml = rawXml,
+                cause = e,
+                strictParse = ::parseReviewReplyPageStrictly,
+                lenientParse = ::parseReviewReplyPageLeniently,
+            )
         } catch (e: Exception) {
             CrashReporter.recordException("WenkuXmlParsers.parseReviewReplyPage", e)
             null
         }
+    }
+
+    private fun parseReviewReplyPageStrictly(rawXml: String): ParsedReviewReplyPage? {
+        val parser = newPullParser(rawXml)
+        var sawValidRoot = false
+        var totalPages = 1
+        val items = ArrayList<ParsedReviewReplyItem>()
+
+        var inItem = false
+        var currentReplyTime = ""
+        var currentUid = 0
+        var currentUserName = ""
+        var currentContent = ""
+
+        var eventType = parser.eventType
+        while (eventType != XmlPullParser.END_DOCUMENT) {
+            when (eventType) {
+                XmlPullParser.START_TAG -> when (parser.name) {
+                    "metadata", "package", "result" -> sawValidRoot = true
+                    "page" -> {
+                        sawValidRoot = true
+                        val parsedPages = (parser.getAttributeValue(null, "num")
+                            ?: parser.safePositionalAttribute(0)).toSafeInt()
+                        if (parsedPages >= 0) {
+                            totalPages = parsedPages.coerceAtLeast(1)
+                        }
+                    }
+                    "item" -> {
+                        sawValidRoot = true
+                        inItem = true
+                        currentReplyTime = formatCompactWenkuTimestamp(
+                            parser.getAttributeValue(null, "timestamp"),
+                        )
+                        currentUid = 0
+                        currentUserName = ""
+                        currentContent = ""
+                    }
+                    "user" -> if (inItem) {
+                        currentUid = (parser.getAttributeValue(null, "uid")
+                            ?: parser.safePositionalAttribute(0)).toSafeInt()
+                        currentUserName = parser.nextText().trim()
+                    }
+                    "content" -> if (inItem) {
+                        currentContent = parser.nextText().trim()
+                    }
+                }
+
+                XmlPullParser.END_TAG -> if (parser.name == "item" && inItem) {
+                    inItem = false
+                    items.add(
+                        ParsedReviewReplyItem(
+                            uid = currentUid,
+                            userName = currentUserName,
+                            replyTimeFormatted = currentReplyTime,
+                            content = currentContent,
+                        ),
+                    )
+                }
+            }
+            eventType = parser.next()
+        }
+
+        return if (sawValidRoot) {
+            ParsedReviewReplyPage(
+                totalPages = totalPages,
+                items = items,
+            )
+        } else {
+            null
+        }
+    }
+
+    /**
+     * Salvages a review thread/reply XML page the strict parser rejected, most faithful repair
+     * first: restore CDATA closers that lost a bracket and re-run the strict parser, then fall
+     * back to lenient scanning. A recovery only leaves a breadcrumb; if nothing can be recovered
+     * the original parse failure is still recorded, like every other parser here.
+     */
+    private inline fun <T> recoverReviewXmlPage(
+        parserName: String,
+        rawXml: String,
+        cause: XmlPullParserException,
+        strictParse: (String) -> T?,
+        lenientParse: (String) -> T?,
+    ): T? {
+        val recovered = try {
+            repairBrokenCdataClosers(rawXml)?.let { repaired ->
+                try {
+                    strictParse(repaired)
+                } catch (_: Exception) {
+                    null
+                }
+            } ?: lenientParse(rawXml)
+        } catch (e: Exception) {
+            CrashReporter.recordException("WenkuXmlParsers.${parserName}Leniently", e)
+            null
+        }
+        if (recovered == null) {
+            CrashReporter.recordException("WenkuXmlParsers.$parserName", cause)
+        } else {
+            CrashReporter.log("WenkuXmlParsers.$parserName recovered malformed XML")
+        }
+        return recovered
+    }
+
+    private const val CDATA_OPEN = "<![CDATA["
+    private const val CDATA_CLOSE = "]]>"
+
+    private val LEADING_HTML_DOCUMENT_REGEX =
+        Regex("""<!doctype\s+html\b|<(?:html|head|body)\b""", RegexOption.IGNORE_CASE)
+    private val REVIEW_REPLY_ENVELOPE_REGEX = Regex("""<(?:metadata|package|result|page)\b""")
+    private val HTML_DOCUMENT_REGEX = Regex("""<(?:html|!doctype)\b""", RegexOption.IGNORE_CASE)
+    private val REVIEW_REPLY_ITEM_REGEX =
+        Regex("""<item\b([^>]*)>(.*?)(?=</item>|<item\b|\z)""", RegexOption.DOT_MATCHES_ALL)
+    private val REVIEW_REPLY_TIMESTAMP_REGEX = Regex("""\btimestamp\s*=\s*["']([^"']*)["']""")
+    private val REVIEW_THREAD_RID_REGEX = Regex("""\brid\s*=\s*["'](\d*)["']""")
+    private val REVIEW_THREAD_REPLIES_REGEX = Regex("""\breplies\s*=\s*["'](-?\d*)["']""")
+    private val REVIEW_THREAD_POSTTIME_REGEX = Regex("""\bposttime\s*=\s*["']([^"']*)["']""")
+    private val REVIEW_THREAD_REPLYTIME_REGEX = Regex("""\breplytime\s*=\s*["']([^"']*)["']""")
+    private val REVIEW_REPLY_USER_REGEX = Regex(
+        """<user\b([^>]*)>(.*?)(?=</user>|<content\b|</item>|\z)""",
+        RegexOption.DOT_MATCHES_ALL,
+    )
+    private val REVIEW_REPLY_UID_REGEX = Regex("""\buid\s*=\s*["'](\d*)["']""")
+
+    // A reply may legitimately contain a literal `</user>`, so match up to `</content>` when the
+    // item has one and only fall back to the other boundaries when it is missing.
+    private val REVIEW_REPLY_CLOSED_CONTENT_REGEX =
+        Regex("""<content\b[^>]*>(.*?)</content>""", RegexOption.DOT_MATCHES_ALL)
+    private val REVIEW_REPLY_OPEN_CONTENT_REGEX = Regex(
+        """<content\b[^>]*>(.*?)(?=</user>|</item>|<item\b|\z)""",
+        RegexOption.DOT_MATCHES_ALL,
+    )
+    private val REVIEW_REPLY_PAGE_NUM_REGEX = Regex("""<page\b[^>]*?\bnum\s*=\s*["'](\d+)["']""")
+
+    private val UNCLOSED_CDATA_BOUNDARY_REGEX = Regex("""</user>|</content>|</item>|<item\b""")
+    private val XML_CHAR_REF_REGEX =
+        Regex("""&(?:#x([0-9A-Fa-f]+)|#(\d+)|(amp|lt|gt|quot|apos));""")
+
+    /**
+     * Detects upstream HTML error pages and captive portals (e.g. nginx 502/503, Cloudflare
+     * interstitials) before invoking `KXmlParser`, so expected upstream HTML errors degrade
+     * cleanly to `null` / `emptyList()` without recording `XmlPullParserException` non-fatals.
+     *
+     * Inspects only the document prolog and root tag so valid Wenku8 XML whose CDATA payload
+     * mentions `<html>` or `<body>` is never rejected.
+     */
+    internal fun isLikelyHtmlDocument(rawXml: String): Boolean {
+        var idx = 0
+        val len = rawXml.length
+        while (idx < len) {
+            while (idx < len && (rawXml[idx].isWhitespace() || rawXml[idx] == '\uFEFF')) {
+                idx++
+            }
+            if (idx >= len) return false
+            if (rawXml.startsWith("<?", idx)) {
+                val end = rawXml.indexOf("?>", idx + 2)
+                if (end < 0) return false
+                idx = end + 2
+            } else if (rawXml.startsWith("<!--", idx)) {
+                val end = rawXml.indexOf("-->", idx + 4)
+                if (end < 0) return false
+                idx = end + 3
+            } else {
+                break
+            }
+        }
+        return idx < len && LEADING_HTML_DOCUMENT_REGEX.matchesAt(rawXml, idx)
+    }
+
+    /**
+     * One `<![CDATA[` section. [end] is exclusive and [contentEnd] is where the text stops, which
+     * is before the closer (`]]>`, or the broken `]>`) when there is one.
+     */
+    private class CdataBlock(val start: Int, val end: Int, val contentEnd: Int, val brokenCloser: Boolean)
+
+    /**
+     * Finds a closer that lost a bracket inside `[fromIndex, limitExclusive)`: Wenku8 converts
+     * GBK text to UTF-8, and a stray GBK lead byte at the end of a `<![CDATA[...]]>` value
+     * swallows the first `]` (a valid GBK trail byte), leaving `]>`. Bounding the search by
+     * [limitExclusive] keeps [scanCdataBlocks] strictly linear across multi-item pages.
+     */
+    private fun findBrokenCdataCloser(raw: String, fromIndex: Int, limitExclusive: Int): Int {
+        var pos = fromIndex
+        while (pos < limitExclusive) {
+            val idx = raw.indexOf("]>", pos)
+            if (idx < 0 || idx >= limitExclusive) return -1
+            val precededByBracket = idx > 0 && raw[idx - 1] == ']'
+            if (!precededByBracket) {
+                val after = idx + 2
+                if (after == raw.length ||
+                    raw.startsWith("</user>", after) ||
+                    raw.startsWith("</content>", after)
+                ) {
+                    return idx
+                }
+            }
+            pos = idx + 2
+        }
+        return -1
+    }
+
+    /**
+     * Finds the CDATA sections of [raw]. XML cannot nest CDATA, so a section is never allowed to
+     * run across another `<![CDATA[` or past a broken closer, which would swallow the markup between
+     * two elements. A section that has no closer at all stops at the next tag boundary.
+     */
+    private fun scanCdataBlocks(raw: String): List<CdataBlock> {
+        val blocks = ArrayList<CdataBlock>()
+        var from = 0
+        while (true) {
+            val start = raw.indexOf(CDATA_OPEN, from)
+            if (start < 0) break
+            val bodyStart = start + CDATA_OPEN.length
+            val close = raw.indexOf(CDATA_CLOSE, bodyStart)
+            val nextOpen = raw.indexOf(CDATA_OPEN, bodyStart)
+            val searchLimit = when {
+                close >= 0 && nextOpen >= 0 -> minOf(close, nextOpen)
+                close >= 0 -> close
+                nextOpen >= 0 -> nextOpen
+                else -> raw.length
+            }
+            val broken = findBrokenCdataCloser(raw, bodyStart, searchLimit)
+            val block = when {
+                broken >= 0 ->
+                    CdataBlock(start, broken + "]>".length, broken, brokenCloser = true)
+                close >= 0 && (nextOpen < 0 || close < nextOpen) ->
+                    CdataBlock(start, close + CDATA_CLOSE.length, close, brokenCloser = false)
+                else -> {
+                    val tagBoundary = UNCLOSED_CDATA_BOUNDARY_REGEX.find(raw, bodyStart)?.range?.first
+                        ?: raw.length
+                    val boundary = if (nextOpen in bodyStart until tagBoundary) nextOpen else tagBoundary
+                    CdataBlock(start, boundary, boundary, brokenCloser = false)
+                }
+            }
+            blocks.add(block)
+            from = block.end
+        }
+        return blocks
+    }
+
+    /** Puts the missing bracket back into broken CDATA closers; null when there is none. */
+    private fun repairBrokenCdataClosers(raw: String): String? {
+        val broken = scanCdataBlocks(raw).filter { it.brokenCloser }
+        if (broken.isEmpty()) return null
+        val out = StringBuilder(raw.length + broken.size)
+        var last = 0
+        for (block in broken) {
+            out.append(raw, last, block.contentEnd).append(CDATA_CLOSE)
+            last = block.end
+        }
+        out.append(raw, last, raw.length)
+        return out.toString()
+    }
+
+    /** XML 1.0 `Char`: this excludes the surrogates, which `Character.toChars` would pass on unpaired. */
+    private fun isValidXmlCodePoint(cp: Int): Boolean {
+        return cp == 0x9 || cp == 0xA || cp == 0xD ||
+            cp in 0x20..0xD7FF || cp in 0xE000..0xFFFD || cp in 0x10000..0x10FFFF
+    }
+
+    /** Decodes entities and unwraps CDATA so the result matches `XmlPullParser.nextText()`. */
+    private fun decodeXmlText(raw: String): String {
+        // A single value that is wrapped once keeps a literal `]]>` inside it (`<![CDATA[a]]>b]]>`).
+        val trimmed = raw.trim()
+        if (trimmed.length >= CDATA_OPEN.length + CDATA_CLOSE.length &&
+            trimmed.startsWith(CDATA_OPEN) &&
+            trimmed.endsWith(CDATA_CLOSE) &&
+            trimmed.indexOf(CDATA_OPEN, CDATA_OPEN.length) < 0
+        ) {
+            return trimmed.substring(CDATA_OPEN.length, trimmed.length - CDATA_CLOSE.length)
+        }
+
+        val out = StringBuilder()
+        var last = 0
+        fun appendEscaped(text: String) {
+            out.append(
+                XML_CHAR_REF_REGEX.replace(text) { m ->
+                    val hex = m.groups[1]?.value
+                    val dec = m.groups[2]?.value
+                    when {
+                        hex != null || dec != null -> {
+                            val cp = if (hex != null) hex.toIntOrNull(16) else dec?.toIntOrNull()
+                            if (cp != null && isValidXmlCodePoint(cp)) {
+                                String(Character.toChars(cp))
+                            } else {
+                                m.value
+                            }
+                        }
+                        m.groupValues[3] == "amp" -> "&"
+                        m.groupValues[3] == "lt" -> "<"
+                        m.groupValues[3] == "gt" -> ">"
+                        m.groupValues[3] == "quot" -> "\""
+                        else -> "'"
+                    }
+                },
+            )
+        }
+        for (block in scanCdataBlocks(raw)) {
+            appendEscaped(raw.substring(last, block.start))
+            out.append(raw, block.start + CDATA_OPEN.length, block.contentEnd)
+            last = block.end
+        }
+        appendEscaped(raw.substring(last))
+        return out.toString()
+    }
+
+    private fun maskCdataAndValidateReviewEnvelope(rawXml: String): String? {
+        // Blank out CDATA sections (same length) so literal markup inside them is never mistaken
+        // for a boundary, then slice the original text by the matched ranges.
+        val masked = StringBuilder(rawXml).also { sb ->
+            for (block in scanCdataBlocks(rawXml)) {
+                sb.replace(block.start, block.end, "x".repeat(block.end - block.start))
+            }
+        }.toString()
+        // Same envelope check as the strict path, and HTML or other markup that merely contains
+        // an `<item>` must not turn into review threads or replies.
+        if (!REVIEW_REPLY_ENVELOPE_REGEX.containsMatchIn(masked) ||
+            HTML_DOCUMENT_REGEX.containsMatchIn(masked)
+        ) {
+            return null
+        }
+        return masked
+    }
+
+    private fun parseReviewThreadListPageLeniently(rawXml: String): ParsedReviewThreadPage? {
+        val masked = maskCdataAndValidateReviewEnvelope(rawXml) ?: return null
+        val items = REVIEW_REPLY_ITEM_REGEX.findAll(masked).mapNotNull { match ->
+            val attributes = match.groupValues[1]
+            if (attributes.trimEnd().endsWith("/")) return@mapNotNull null // `<item .../>`
+            val rid = REVIEW_THREAD_RID_REGEX.find(attributes)?.groupValues?.get(1).toSafeInt()
+            if (rid <= 0) return@mapNotNull null
+            val bodyRange = match.groups[2]!!.range
+            val body = masked.substring(bodyRange.first, bodyRange.last + 1)
+            val rawBody = rawXml.substring(bodyRange.first, bodyRange.last + 1)
+            val userMatch = REVIEW_REPLY_USER_REGEX.find(body)
+            val contentMatch = REVIEW_REPLY_CLOSED_CONTENT_REGEX.find(body)
+                ?: REVIEW_REPLY_OPEN_CONTENT_REGEX.find(body)
+            val postTime = formatCompactWenkuTimestamp(
+                REVIEW_THREAD_POSTTIME_REGEX.find(attributes)?.groupValues?.get(1),
+            )
+            val replyTime = formatCompactWenkuTimestamp(
+                REVIEW_THREAD_REPLYTIME_REGEX.find(attributes)?.groupValues?.get(1),
+            )
+            val replyCount = REVIEW_THREAD_REPLIES_REGEX.find(attributes)?.groupValues?.get(1)
+                .toSafeInt().coerceAtLeast(0)
+            ParsedReviewThreadItem(
+                rid = rid,
+                title = contentMatch?.groups?.get(1)?.range
+                    ?.let { decodeXmlText(rawBody.substring(it.first, it.last + 1)).trim() }
+                    .orEmpty(),
+                uid = userMatch?.let { REVIEW_REPLY_UID_REGEX.find(it.groupValues[1]) }
+                    ?.groupValues?.get(1).toSafeInt(),
+                userName = userMatch?.groups?.get(2)?.range
+                    ?.let { decodeXmlText(rawBody.substring(it.first, it.last + 1)).trim() }
+                    .orEmpty(),
+                replyCount = replyCount,
+                postTimeFormatted = postTime,
+                lastReplyTimeFormatted = replyTime.ifEmpty { postTime },
+            )
+        }.toList()
+        if (items.isEmpty()) return null
+        val totalPages = REVIEW_REPLY_PAGE_NUM_REGEX.find(masked)?.groupValues?.get(1).toSafeInt()
+            .coerceAtLeast(1)
+        return ParsedReviewThreadPage(totalPages = totalPages, items = items)
+    }
+
+    private fun parseReviewReplyPageLeniently(rawXml: String): ParsedReviewReplyPage? {
+        val masked = maskCdataAndValidateReviewEnvelope(rawXml) ?: return null
+        val items = REVIEW_REPLY_ITEM_REGEX.findAll(masked).mapNotNull { match ->
+            val attributes = match.groupValues[1]
+            if (attributes.trimEnd().endsWith("/")) return@mapNotNull null // `<item .../>`
+            val bodyRange = match.groups[2]!!.range
+            val body = masked.substring(bodyRange.first, bodyRange.last + 1)
+            val rawBody = rawXml.substring(bodyRange.first, bodyRange.last + 1)
+            val userMatch = REVIEW_REPLY_USER_REGEX.find(body)
+            val contentMatch = REVIEW_REPLY_CLOSED_CONTENT_REGEX.find(body)
+                ?: REVIEW_REPLY_OPEN_CONTENT_REGEX.find(body)
+            val timestamp = REVIEW_REPLY_TIMESTAMP_REGEX.find(attributes)?.groupValues?.get(1)
+            if (userMatch == null && contentMatch == null && timestamp == null) {
+                return@mapNotNull null
+            }
+            ParsedReviewReplyItem(
+                uid = userMatch?.let { REVIEW_REPLY_UID_REGEX.find(it.groupValues[1]) }
+                    ?.groupValues?.get(1).toSafeInt(),
+                userName = userMatch?.groups?.get(2)?.range
+                    ?.let { decodeXmlText(rawBody.substring(it.first, it.last + 1)).trim() }
+                    .orEmpty(),
+                replyTimeFormatted = formatCompactWenkuTimestamp(timestamp),
+                content = contentMatch?.groups?.get(1)?.range
+                    ?.let { decodeXmlText(rawBody.substring(it.first, it.last + 1)).trim() }
+                    .orEmpty(),
+            )
+        }.toList()
+        if (items.isEmpty()) return null
+        val totalPages = REVIEW_REPLY_PAGE_NUM_REGEX.find(masked)?.groupValues?.get(1).toSafeInt()
+            .coerceAtLeast(1)
+        return ParsedReviewReplyPage(totalPages = totalPages, items = items)
     }
 
     /**

@@ -363,9 +363,13 @@ class AdaptiveMainScaffoldTest {
     @Test
     fun activeReader_survivesSavedInstanceStateRecreation_withoutKickingBackToPreviousScreen() {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        val directExecutor = java.util.concurrent.Executor { runnable -> runnable.run() }
         val db = Room.inMemoryDatabaseBuilder(context, Wenku8Database::class.java)
             .allowMainThreadQueries()
+            .setQueryExecutor(directExecutor)
+            .setTransactionExecutor(directExecutor)
             .build()
+        var keepScaffoldMounted by mutableStateOf(true)
         try {
             val tocRepo = NovelTocSyncRepository(db)
             val gateway = object : WenkuCatalogGateway {
@@ -429,20 +433,24 @@ class AdaptiveMainScaffoldTest {
             var pendingExternalRequest: ReaderLaunchRequest? = initialRequest
             val restorationTester = StateRestorationTester(composeTestRule)
             restorationTester.setContent {
-                Box(modifier = Modifier.size(width = 412.dp, height = 892.dp)) {
-                    Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
-                        AdaptiveMainScaffold(
-                            preferredHomeDestination = DefaultHomeDestination.BOOKSHELF,
-                            isNetworkAvailableOnColdStart = true,
-                            currentThemeMode = Wenku8ThemeMode.ARCHIVAL_DAY,
-                            onThemeModeSelected = {},
-                            onDefaultHomeSelected = {},
-                            database = db,
-                            catalogGateway = gateway,
-                            novelTocSyncRepository = tocRepo,
-                            externalReaderLaunchRequest = pendingExternalRequest,
-                            onExternalLaunchConsumed = { pendingExternalRequest = null },
-                        )
+                if (keepScaffoldMounted) {
+                    Box(modifier = Modifier.size(width = 412.dp, height = 892.dp)) {
+                        Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                            AdaptiveMainScaffold(
+                                preferredHomeDestination = DefaultHomeDestination.BOOKSHELF,
+                                isNetworkAvailableOnColdStart = true,
+                                currentThemeMode = Wenku8ThemeMode.ARCHIVAL_DAY,
+                                onThemeModeSelected = {},
+                                onDefaultHomeSelected = {},
+                                database = db,
+                                catalogGateway = gateway,
+                                novelTocSyncRepository = tocRepo,
+                                externalReaderLaunchRequest = pendingExternalRequest,
+                                onExternalLaunchConsumed = { pendingExternalRequest = null },
+                                readerIoDispatcher = Dispatchers.Main.immediate,
+                                readerComputeDispatcher = Dispatchers.Main.immediate,
+                            )
+                        }
                     }
                 }
             }
@@ -463,7 +471,16 @@ class AdaptiveMainScaffoldTest {
             }
             composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).assertIsDisplayed()
             composeTestRule.onNodeWithTag(MainScaffoldTestTags.COMPACT_SHORT_NAV_BAR).assertDoesNotExist()
+            composeTestRule.waitForIdle()
+            assertEquals(
+                50011,
+                runBlocking { db.readingProgressDao().getProgressForNovel(5001)?.cid },
+            )
         } finally {
+            runCatching {
+                composeTestRule.runOnIdle { keepScaffoldMounted = false }
+                composeTestRule.waitForIdle()
+            }
             db.close()
         }
     }
@@ -477,6 +494,7 @@ class AdaptiveMainScaffoldTest {
             .setQueryExecutor(directExecutor)
             .setTransactionExecutor(directExecutor)
             .build()
+        var keepScaffoldMounted by mutableStateOf(true)
         try {
             val tocRepo = NovelTocSyncRepository(db)
             val gateway = object : WenkuCatalogGateway {
@@ -545,25 +563,29 @@ class AdaptiveMainScaffoldTest {
             composeTestRule.setContent {
                 backDispatcher = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current
                     ?.onBackPressedDispatcher
-                CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
-                    Box(modifier = Modifier.size(width = 412.dp, height = 892.dp)) {
-                        Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
-                            AdaptiveMainScaffold(
-                                preferredHomeDestination = DefaultHomeDestination.BOOKSHELF,
-                                isNetworkAvailableOnColdStart = true,
-                                currentThemeMode = Wenku8ThemeMode.ARCHIVAL_DAY,
-                                onThemeModeSelected = {},
-                                onDefaultHomeSelected = {},
-                                database = db,
-                                catalogGateway = gateway,
-                                novelTocSyncRepository = tocRepo,
-                                externalReaderLaunchRequest = pendingExternalRequest,
-                                onExternalLaunchConsumed = { pendingExternalRequest = null },
-                                readerSessionClockMonoMs = { fakeMonoMs },
-                                onReaderSessionEndedAnalytics = { aid, durationSec ->
-                                    reportedAnalytics += aid to durationSec
-                                },
-                            )
+                if (keepScaffoldMounted) {
+                    CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+                        Box(modifier = Modifier.size(width = 412.dp, height = 892.dp)) {
+                            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                                AdaptiveMainScaffold(
+                                    preferredHomeDestination = DefaultHomeDestination.BOOKSHELF,
+                                    isNetworkAvailableOnColdStart = true,
+                                    currentThemeMode = Wenku8ThemeMode.ARCHIVAL_DAY,
+                                    onThemeModeSelected = {},
+                                    onDefaultHomeSelected = {},
+                                    database = db,
+                                    catalogGateway = gateway,
+                                    novelTocSyncRepository = tocRepo,
+                                    externalReaderLaunchRequest = pendingExternalRequest,
+                                    onExternalLaunchConsumed = { pendingExternalRequest = null },
+                                    readerSessionClockMonoMs = { fakeMonoMs },
+                                    readerIoDispatcher = Dispatchers.Main.immediate,
+                                    readerComputeDispatcher = Dispatchers.Main.immediate,
+                                    onReaderSessionEndedAnalytics = { aid, durationSec ->
+                                        reportedAnalytics += aid to durationSec
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -646,6 +668,10 @@ class AdaptiveMainScaffoldTest {
                 persistedDurationSec,
             )
         } finally {
+            runCatching {
+                composeTestRule.runOnIdle { keepScaffoldMounted = false }
+                composeTestRule.waitForIdle()
+            }
             db.close()
         }
     }
@@ -662,6 +688,7 @@ class AdaptiveMainScaffoldTest {
         val tempAssetRoot = Files.createTempDirectory("wenku8_scaffold_reviews_test").toFile()
         val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val requestedThreadPages = CopyOnWriteArrayList<Int>()
+        var keepScaffoldMounted by mutableStateOf(true)
         try {
             val page1Items = (1..12).map { index ->
                 ParsedReviewThreadItem(
@@ -775,24 +802,28 @@ class AdaptiveMainScaffoldTest {
             var externalAid by mutableIntStateOf(5003)
             val restorationTester = StateRestorationTester(composeTestRule)
             restorationTester.setContent {
-                Box(modifier = Modifier.size(width = 412.dp, height = 892.dp)) {
-                    Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
-                        AdaptiveMainScaffold(
-                            preferredHomeDestination = DefaultHomeDestination.BOOKSHELF,
-                            isNetworkAvailableOnColdStart = true,
-                            currentThemeMode = Wenku8ThemeMode.ARCHIVAL_DAY,
-                            onThemeModeSelected = {},
-                            onDefaultHomeSelected = {},
-                            database = db,
-                            catalogGateway = gateway,
-                            novelTocSyncRepository = tocRepo,
-                            bookshelfRepository = bookshelfRepo,
-                            novelDetailRepository = detailRepo,
-                            novelDownloadRepository = downloadRepo,
-                            reviewsRepository = reviewsRepo,
-                            externalOpenNovelAid = externalAid,
-                            onExternalLaunchConsumed = { externalAid = 0 },
-                        )
+                if (keepScaffoldMounted) {
+                    Box(modifier = Modifier.size(width = 412.dp, height = 892.dp)) {
+                        Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                            AdaptiveMainScaffold(
+                                preferredHomeDestination = DefaultHomeDestination.BOOKSHELF,
+                                isNetworkAvailableOnColdStart = true,
+                                currentThemeMode = Wenku8ThemeMode.ARCHIVAL_DAY,
+                                onThemeModeSelected = {},
+                                onDefaultHomeSelected = {},
+                                database = db,
+                                catalogGateway = gateway,
+                                novelTocSyncRepository = tocRepo,
+                                bookshelfRepository = bookshelfRepo,
+                                novelDetailRepository = detailRepo,
+                                novelDownloadRepository = downloadRepo,
+                                reviewsRepository = reviewsRepo,
+                                externalOpenNovelAid = externalAid,
+                                onExternalLaunchConsumed = { externalAid = 0 },
+                                readerIoDispatcher = Dispatchers.Main.immediate,
+                                readerComputeDispatcher = Dispatchers.Main.immediate,
+                            )
+                        }
                     }
                 }
             }
@@ -871,6 +902,10 @@ class AdaptiveMainScaffoldTest {
             }
             assertNull(reviewsRepo.threadListSession.value)
         } finally {
+            runCatching {
+                composeTestRule.runOnIdle { keepScaffoldMounted = false }
+                composeTestRule.waitForIdle()
+            }
             testScope.cancel()
             db.close()
             tempAssetRoot.deleteRecursively()

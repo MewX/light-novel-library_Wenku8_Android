@@ -68,7 +68,13 @@ import kotlinx.coroutines.launch
 import org.mewx.wenku8.BuildConfig
 import org.mewx.wenku8.R
 import org.mewx.wenku8.api.Wenku8API
+import org.mewx.wenku8.data.donor.DonorEntitlementRepository
+import org.mewx.wenku8.data.donor.DonorEntitlementState
+import org.mewx.wenku8.data.donor.DonorEntryMode
+import org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig
+import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
+import org.mewx.wenku8.data.migration.LegacyMigrationCoordinator
 import org.mewx.wenku8.data.migration.LegacyV1StorageMigrator
 import org.mewx.wenku8.data.remote.diagnostics.AutoRoutingModeState
 import org.mewx.wenku8.data.remote.diagnostics.RecordedCandidateSummary
@@ -113,6 +119,8 @@ object ProfileStudioTestTags {
     const val PARA_DIST_SLIDER = "profile_para_dist_slider"
     const val EDGE_DIST_SLIDER = "profile_edge_dist_slider"
     const val RESET_TYPOGRAPHY_BUTTON = "profile_reset_typography_button"
+    const val CAPTION_LAYOUT_CALIBRATE_BUTTON = "profile_caption_layout_calibrate_button"
+    const val APPEARANCE_STUDIO_OPEN_BUTTON = "profile_appearance_studio_open_button"
     const val VOLUME_PAGING_SWITCH = "profile_volume_paging_switch"
     const val FAST_CLEAN_BUTTON = "profile_fast_clean_button"
     const val DEEP_CLEAN_BUTTON = "profile_deep_clean_button"
@@ -131,9 +139,11 @@ object ProfileStudioTestTags {
     const val CUSTOM_CLEAN_ACTION_BUTTON = "profile_custom_clean_action_button"
     const val CUSTOM_CLEAN_CONFIRM_DIALOG = "profile_custom_clean_confirm_dialog"
     const val CUSTOM_CLEAN_CONFIRM_BUTTON = "profile_custom_clean_confirm_button"
+    const val BACKUP_PROGRESS_BANNER = "profile_backup_progress_banner"
     const val STORAGE_STATUS_BANNER = "profile_storage_status_banner"
     const val EXPORT_BACKUP_BUTTON = "profile_export_backup_button"
     const val IMPORT_BACKUP_BUTTON = "profile_import_backup_button"
+    const val IMPORT_LEGACY_INTERNAL_BUTTON = "profile_import_legacy_internal_button"
     const val IMPORT_LEGACY_SAF_BUTTON = "profile_import_legacy_saf_button"
     const val OPEN_LICENSE_BUTTON = "profile_open_license_button"
     const val OPEN_ABOUT_BUTTON = "profile_open_about_button"
@@ -198,16 +208,24 @@ fun ProfileAndStudioScreen(
         paragraphDistanceDp: Int,
         pageEdgeDistanceDp: Int,
     ) -> Unit = { _, _, _, _ -> },
+    onReaderCaptionLayoutChanged: (ReaderCaptionLayoutConfig) -> Unit = {},
+    onReaderAppearanceChanged: (ReaderAppearanceConfig) -> Unit = {},
     onReaderCustomFontPathChanged: (String) -> Unit = {},
     onReaderCustomBackgroundPathChanged: (String) -> Unit = {},
     onVolumeKeyPagingChanged: (Boolean) -> Unit = {},
     ttsPreferencesActions: TtsPreferencesActions = TtsPreferencesActions(),
     userSessionRepository: UserSessionRepository? = null,
+    donorEntitlementRepository: DonorEntitlementRepository? = null,
+    donorEntryMode: DonorEntryMode = DonorEntryMode.fromConfigValue(),
+    onDonorHideAdsChanged: (Boolean) -> Unit = {},
+    onDonorCardCollapsedChanged: (Boolean) -> Unit = {},
+    onOpenDonorVerificationSheet: () -> Unit = {},
     serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository? = null,
     appUpdateCoordinator: AppUpdateCoordinator? = null,
     storageAndCacheRepository: StorageAndCacheRepository? = null,
     backupArchiveRepository: BackupArchiveRepository? = null,
     legacyV1StorageMigrator: LegacyV1StorageMigrator? = null,
+    legacyMigrationCoordinator: LegacyMigrationCoordinator? = null,
     isPrivacyOptionsRequired: Boolean = false,
     onOpenPrivacyOptions: () -> Unit = {},
     onOpenLoginSheet: () -> Unit = {},
@@ -228,6 +246,14 @@ fun ProfileAndStudioScreen(
         }
     }
 
+    val donorState = if (donorEntitlementRepository != null) {
+        val state by donorEntitlementRepository.state.collectAsStateWithLifecycle()
+        state
+    } else {
+        DonorEntitlementState.Unverified
+    }
+    val verifiedDonorState = donorState as? DonorEntitlementState.Verified
+
     if (onOpenSettingsSection == null && localOpenSection != null) {
         ProfileSettingsSubscreen(
             section = localOpenSection!!,
@@ -239,6 +265,8 @@ fun ProfileAndStudioScreen(
             onAppLanguageSelected = onAppLanguageSelected,
             onEinkModeChanged = onEinkModeChanged,
             onReaderTypographyChanged = onReaderTypographyChanged,
+            onReaderCaptionLayoutChanged = onReaderCaptionLayoutChanged,
+            onReaderAppearanceChanged = onReaderAppearanceChanged,
             onReaderCustomFontPathChanged = onReaderCustomFontPathChanged,
             onReaderCustomBackgroundPathChanged = onReaderCustomBackgroundPathChanged,
             onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
@@ -246,9 +274,17 @@ fun ProfileAndStudioScreen(
             storageAndCacheRepository = storageAndCacheRepository,
             backupArchiveRepository = backupArchiveRepository,
             legacyV1StorageMigrator = legacyV1StorageMigrator,
+            legacyMigrationCoordinator = legacyMigrationCoordinator,
             isPlayStoreChannel = isPlayStoreChannel,
             isPrivacyOptionsRequired = isPrivacyOptionsRequired,
             onOpenPrivacyOptions = onOpenPrivacyOptions,
+            donorEntryMode = donorEntryMode,
+            isDonorVerified = verifiedDonorState != null,
+            onTriggerHiddenDonorVerification = {
+                if (verifiedDonorState == null) {
+                    onOpenDonorVerificationSheet()
+                }
+            },
             modifier = Modifier.fillMaxSize(),
         )
         return
@@ -269,6 +305,21 @@ fun ProfileAndStudioScreen(
         state
     } else {
         null
+    }
+    val donorNoticeEvent = if (donorEntitlementRepository != null) {
+        val ev by donorEntitlementRepository.noticeEvent.collectAsStateWithLifecycle()
+        ev
+    } else {
+        null
+    }
+    LaunchedEffect(donorEntitlementRepository, verifiedDonorState != null) {
+        if (verifiedDonorState != null) {
+            donorEntitlementRepository?.renewIfDue(
+                force = false,
+                minIntervalMs = DonorEntitlementRepository.PROFILE_ENTRY_REFRESH_INTERVAL_MS,
+                failureBackoffMs = DonorEntitlementRepository.PROFILE_ENTRY_FAILURE_BACKOFF_MS,
+            )
+        }
     }
     val appUpdateUiState: AppUpdateUiState? = if (appUpdateCoordinator != null) {
         val state by appUpdateCoordinator.uiState.collectAsStateWithLifecycle()
@@ -358,6 +409,32 @@ fun ProfileAndStudioScreen(
             }
         }
 
+        // 1b. One-shot supporter status notice (device eviction / entitlement update)
+        if (donorNoticeEvent != null && donorEntitlementRepository != null) {
+            item(key = "profile_donor_notice_banner") {
+                DonorStatusNoticeBanner(
+                    event = donorNoticeEvent,
+                    onDismiss = { donorEntitlementRepository.dismissNoticeEvent() },
+                )
+            }
+        }
+
+        // 1c. Verified Supporter Collector Pass (shown regardless of Wenku8 login)
+        if (donorEntitlementRepository != null && donorEntryMode.isEnabled && verifiedDonorState != null) {
+            item(key = "profile_donor_honor_card") {
+                DonorHonorCard(
+                    state = verifiedDonorState,
+                    hideAdsEnabled = preferences.donorHideAdsEnabled,
+                    entryMode = donorEntryMode,
+                    isCollapsed = preferences.donorCardCollapsed,
+                    onCollapsedChanged = onDonorCardCollapsedChanged,
+                    onHideAdsChanged = onDonorHideAdsChanged,
+                    onRefreshLease = { donorEntitlementRepository.renewIfDue(force = true) },
+                    onLogoutConfirmed = { donorEntitlementRepository.logoutDevice() },
+                )
+            }
+        }
+
         // 2. Wenku8 Account Card (`cert.wk8` / Avatar / Daily Sign-In)
         if (userSessionRepository != null && sessionState != null) {
             item(key = "profile_account_card") {
@@ -374,6 +451,7 @@ fun ProfileAndStudioScreen(
                         }
                     },
                     onLogoutConfirmed = { userSessionRepository.logout() },
+                    donorBadgeServerCount = verifiedDonorState?.serverCount,
                 )
             }
         }
@@ -464,13 +542,28 @@ fun ProfileAndStudioScreen(
 
         // 6. MD3e Segmented Group 3: App Updates, Feedback & About
         item(key = "profile_group_app_support") {
-            val groupCount = if (showUpdateEntry) 2 else 1
+            val showDonorSupportRow = donorEntitlementRepository != null &&
+                donorEntryMode.isDirectVisibleEntry &&
+                verifiedDonorState == null
+            val groupCount = (if (showDonorSupportRow) 1 else 0) +
+                (if (showUpdateEntry) 1 else 0) +
+                1
+            var rowIndex = 0
             ProfileSegmentedListSection(
                 title = stringResource(R.string.profile_group_app_support),
             ) {
+                if (showDonorSupportRow) {
+                    DonorSupportSegmentedRow(
+                        index = rowIndex++,
+                        count = groupCount,
+                        listWidthDp = listWidthDp,
+                        entryMode = donorEntryMode,
+                        onOpenVerificationSheet = onOpenDonorVerificationSheet,
+                    )
+                }
                 if (showUpdateEntry) {
                     CompactAppUpdateSegmentedRow(
-                        index = 0,
+                        index = rowIndex++,
                         count = groupCount,
                         listWidthDp = listWidthDp,
                         appUpdateUiState = appUpdateUiState,
@@ -481,11 +574,17 @@ fun ProfileAndStudioScreen(
                                 appUpdateCoordinator?.checkForUpdate(isUserInitiated = true)
                             }
                         },
+                        onStartDirectUpdateDownload = {
+                            appUpdateCoordinator?.startDirectUpdateDownload()
+                        },
+                        onCancelUpdateDownload = {
+                            appUpdateCoordinator?.cancelUpdateDownload()
+                        },
                         onCompleteAppUpdate = { appUpdateCoordinator?.completeUpdate() },
                     )
                 }
                 ProfileSegmentedSettingRow(
-                    index = if (showUpdateEntry) 1 else 0,
+                    index = rowIndex,
                     count = groupCount,
                     icon = Icons.Outlined.Info,
                     title = stringResource(R.string.profile_about_section_title),
@@ -636,6 +735,8 @@ private fun CompactAppUpdateSegmentedRow(
     serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository?,
     isPlayStoreChannel: Boolean,
     onManualCheckForUpdate: () -> Unit,
+    onStartDirectUpdateDownload: () -> Unit,
+    onCancelUpdateDownload: () -> Unit,
     onCompleteAppUpdate: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -660,23 +761,47 @@ private fun CompactAppUpdateSegmentedRow(
                 R.string.update_up_to_date_format,
                 appUpdateUiState.currentVersionCode,
             )
-            is AppUpdateUiState.UpdateAvailable -> stringResource(
-                R.string.update_available_card_format,
-                appUpdateUiState.targetVersionCode,
-            )
+            is AppUpdateUiState.UpdateAvailable -> {
+                val verName = appUpdateUiState.versionName?.takeIf { it.isNotBlank() }
+                if (verName != null) {
+                    stringResource(
+                        R.string.update_available_card_version_format,
+                        verName,
+                        appUpdateUiState.targetVersionCode,
+                    )
+                } else {
+                    stringResource(
+                        R.string.update_available_card_format,
+                        appUpdateUiState.targetVersionCode,
+                    )
+                }
+            }
             is AppUpdateUiState.Downloading -> {
                 val fraction = appUpdateUiState.progressFraction
-                if (fraction != null) {
+                if (fraction != null && appUpdateUiState.totalBytes >= 100L * 1024L) {
+                    stringResource(
+                        R.string.update_downloading_percent_mb_format,
+                        (fraction * 100f).toInt(),
+                        formatUpdateSizeMb(appUpdateUiState.bytesDownloaded),
+                        formatUpdateSizeMb(appUpdateUiState.totalBytes),
+                    )
+                } else if (fraction != null) {
                     stringResource(R.string.update_downloading_percent_format, (fraction * 100f).toInt())
                 } else {
                     stringResource(R.string.update_downloading)
                 }
             }
-            AppUpdateUiState.ReadyToInstall -> stringResource(R.string.update_ready_to_install)
+            AppUpdateUiState.ReadyToInstall -> stringResource(
+                if (isPlayStoreChannel) {
+                    R.string.update_ready_to_install
+                } else {
+                    R.string.update_ready_to_install_direct
+                },
+            )
             is AppUpdateUiState.Failed -> if (appUpdateUiState.canOpenPlayStoreFallback) {
                 stringResource(R.string.update_play_check_failed)
             } else {
-                stringResource(R.string.update_check_failed)
+                stringResource(directFailureMessageRes(appUpdateUiState.failureReason))
             }
         }
 
@@ -684,14 +809,16 @@ private fun CompactAppUpdateSegmentedRow(
             when (appUpdateUiState) {
                 AppUpdateUiState.ReadyToInstall -> onCompleteAppUpdate()
                 is AppUpdateUiState.UpdateAvailable -> {
-                    if (appUpdateUiState.isPlayStoreManaged) {
-                        onManualCheckForUpdate()
-                    } else {
-                        val url = appUpdateUiState.downloadPageUrl.orEmpty()
-                        if (url.isNotBlank()) {
-                            openSafeBrowserUrl(context, url)
-                        } else {
-                            onManualCheckForUpdate()
+                    when {
+                        appUpdateUiState.isPlayStoreManaged -> onManualCheckForUpdate()
+                        appUpdateUiState.supportsInAppDownload -> onStartDirectUpdateDownload()
+                        else -> {
+                            val url = appUpdateUiState.downloadPageUrl.orEmpty()
+                            if (url.isNotBlank()) {
+                                openSafeBrowserUrl(context, url)
+                            } else {
+                                onManualCheckForUpdate()
+                            }
                         }
                     }
                 }
@@ -712,7 +839,13 @@ private fun CompactAppUpdateSegmentedRow(
                         modifier = Modifier.testTag(ProfileAccountTestTags.UPDATE_RESTART_INSTALL_BUTTON),
                     ) {
                         Text(
-                            text = stringResource(R.string.update_action_restart_install),
+                            text = stringResource(
+                                if (isPlayStoreChannel) {
+                                    R.string.update_action_restart_install
+                                } else {
+                                    R.string.update_action_install_now
+                                },
+                            ),
                             maxLines = 1,
                             softWrap = false,
                         )
@@ -726,7 +859,7 @@ private fun CompactAppUpdateSegmentedRow(
                     ) {
                         Text(
                             text = stringResource(
-                                if (appUpdateUiState.isPlayStoreManaged) {
+                                if (appUpdateUiState.isPlayStoreManaged || appUpdateUiState.supportsInAppDownload) {
                                     R.string.update_action_update_now
                                 } else {
                                     R.string.update_action_download
@@ -744,9 +877,13 @@ private fun CompactAppUpdateSegmentedRow(
         val isRowEnabled = appUpdateUiState !is AppUpdateUiState.Checking &&
             appUpdateUiState !is AppUpdateUiState.Downloading
 
+        val hasDirectFallbackUrl = appUpdateUiState is AppUpdateUiState.Failed &&
+            !appUpdateUiState.canOpenPlayStoreFallback &&
+            !appUpdateUiState.fallbackDownloadPageUrl.isNullOrBlank()
         val showBottomContent = (hasInlinePrimaryAction && stackActionBelow) ||
             appUpdateUiState is AppUpdateUiState.Downloading ||
-            (appUpdateUiState is AppUpdateUiState.Failed && appUpdateUiState.canOpenPlayStoreFallback)
+            (appUpdateUiState is AppUpdateUiState.Failed &&
+                (appUpdateUiState.canOpenPlayStoreFallback || hasDirectFallbackUrl))
 
         ProfileSegmentedSettingRow(
             index = index,
@@ -768,6 +905,20 @@ private fun CompactAppUpdateSegmentedRow(
                     }
                 }
                 hasInlinePrimaryAction && !stackActionBelow -> primaryActionButton
+                appUpdateUiState is AppUpdateUiState.Downloading && !isPlayStoreChannel -> {
+                    {
+                        TextButton(
+                            onClick = onCancelUpdateDownload,
+                            modifier = Modifier.testTag(ProfileAccountTestTags.UPDATE_CANCEL_DOWNLOAD_BUTTON),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.update_action_cancel_download),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
                 appUpdateUiState is AppUpdateUiState.Downloading -> {
                     { Spacer(modifier = Modifier.size(1.dp)) }
                 }
@@ -811,6 +962,19 @@ private fun CompactAppUpdateSegmentedRow(
                                     modifier = Modifier.testTag(ProfileAccountTestTags.UPDATE_PLAY_FALLBACK_BUTTON),
                                 ) {
                                     Text(text = stringResource(R.string.update_action_open_play_store))
+                                }
+                            }
+                        } else if (appUpdateUiState is AppUpdateUiState.Failed && hasDirectFallbackUrl) {
+                            val fallbackUrl = appUpdateUiState.fallbackDownloadPageUrl.orEmpty()
+                            Row(
+                                horizontalArrangement = Arrangement.End,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                TextButton(
+                                    onClick = { openSafeBrowserUrl(context, fallbackUrl) },
+                                    modifier = Modifier.testTag(ProfileAccountTestTags.UPDATE_DIRECT_FALLBACK_BUTTON),
+                                ) {
+                                    Text(text = stringResource(R.string.update_action_download))
                                 }
                             }
                         }

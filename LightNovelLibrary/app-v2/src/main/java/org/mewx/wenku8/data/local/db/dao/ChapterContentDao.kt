@@ -116,6 +116,9 @@ interface ChapterContentDao {
     @Query("SELECT cid, image_urls_json FROM chapter_contents WHERE aid = :aid AND image_count > 0")
     suspend fun getCachedImageChaptersForNovel(aid: Int): List<CachedChapterImagesRow>
 
+    @Query("SELECT cid FROM chapter_contents")
+    suspend fun getAllCachedChapterIds(): List<Int>
+
     @Query("SELECT cid, aid, byte_length, image_urls_json, image_count FROM chapter_contents")
     suspend fun getAllCachedChapterCacheMeta(): List<CachedChapterCacheMeta>
 

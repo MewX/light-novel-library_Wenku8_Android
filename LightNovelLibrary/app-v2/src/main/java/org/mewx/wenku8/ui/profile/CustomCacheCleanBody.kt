@@ -70,9 +70,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
 import org.mewx.wenku8.R
+import org.mewx.wenku8.data.media.WenkuCoverAsyncImage
 import org.mewx.wenku8.data.media.WenkuImageRequests
 import org.mewx.wenku8.data.repository.CustomCacheBookItem
 import org.mewx.wenku8.data.repository.CustomCacheCleanRequest
@@ -789,14 +789,12 @@ private fun CustomCacheBookCard(
                         modifier = Modifier.size(20.dp),
                     )
                     if (book.coverUrl.isNotBlank()) {
-                        AsyncImage(
-                            model = WenkuImageRequests.rememberCoverImageRequest(
-                                aid = book.aid,
-                                coverUrl = book.coverUrl,
-                                enableCrossfade = false,
-                            ),
+                        WenkuCoverAsyncImage(
+                            aid = book.aid,
+                            coverUrl = book.coverUrl,
                             contentDescription = book.title,
                             contentScale = ContentScale.Crop,
+                            enableCrossfade = false,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }

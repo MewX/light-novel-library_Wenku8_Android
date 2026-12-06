@@ -58,6 +58,7 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
     private var pendingWidgetReaderRequest by mutableStateOf<ReaderLaunchRequest?>(null)
     private var pendingWidgetOpenBookshelf by mutableStateOf(false)
     private var pendingExternalNovelAid by mutableIntStateOf(0)
+    private var hasGatheredAdConsentThisSession: Boolean = false
 
     private val playUpdateLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult(),
@@ -67,6 +68,11 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
         lifecycleScope.launch {
             coordinator.onUpdateFlowResult(result.resultCode)
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        (application as? Wenku8V2Application)?.appContainer?.triggerStartupDonorLeaseRenewal()
     }
 
     override fun onResume() {
@@ -152,10 +158,7 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
 
         val appContainer = (application as Wenku8V2Application).appContainer
         val adConsentManager = appContainer.adConsentManager
-        adConsentManager.gatherConsent(
-            activity = this,
-            debugConfig = resolveDebugConsentConfig(intent),
-        )
+        val donorEntitlementRepository = appContainer.donorEntitlementRepository
         val preferencesRepository = appContainer.userPreferencesRepository
         val discoveryRepository = appContainer.discoveryRepository
         val hasActiveNetworkOnColdStart = checkActiveNetworkConnectivity(this)
@@ -163,7 +166,9 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
         setContent {
             val nullablePreferences by preferencesRepository.preferencesFlow
                 .collectAsStateWithLifecycle(initialValue = null)
-            val canRequestAds by adConsentManager.canRequestAds
+            val donorState by donorEntitlementRepository.state
+                .collectAsStateWithLifecycle()
+            val canRequestAds by appContainer.effectiveCanRequestAds
                 .collectAsStateWithLifecycle()
             val isPrivacyOptionsRequired by adConsentManager.isPrivacyOptionsRequired
                 .collectAsStateWithLifecycle()
@@ -171,6 +176,18 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
             val activePreferences = nullablePreferences ?: Wenku8UserPreferences()
 
             val loadedPreferences = nullablePreferences
+            val isSuppressedByDonor =
+                donorState is org.mewx.wenku8.data.donor.DonorEntitlementState.Verified &&
+                    activePreferences.donorHideAdsEnabled
+            LaunchedEffect(loadedPreferences != null, isSuppressedByDonor) {
+                if (loadedPreferences != null && !isSuppressedByDonor && !hasGatheredAdConsentThisSession) {
+                    hasGatheredAdConsentThisSession = true
+                    adConsentManager.gatherConsent(
+                        activity = this@MainActivity,
+                        debugConfig = resolveDebugConsentConfig(intent),
+                    )
+                }
+            }
             LaunchedEffect(loadedPreferences?.screenOrientationMode) {
                 val mode = loadedPreferences?.screenOrientationMode ?: return@LaunchedEffect
                 applyScreenOrientationMode(mode)
@@ -223,8 +240,20 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
                                     pendingExternalNovelAid = 0
                                 },
                                 relayRouteController = appContainer.relayRouteController,
+                                imageLoadHealthMonitor = appContainer.imageLoadHealthMonitor,
                                 discoveryRepository = discoveryRepository,
                                 userSessionRepository = appContainer.userSessionRepository,
+                                donorEntitlementRepository = donorEntitlementRepository,
+                                onDonorHideAdsChanged = { enabled ->
+                                    coroutineScope.launch {
+                                        preferencesRepository.setDonorHideAdsEnabled(enabled)
+                                    }
+                                },
+                                onDonorCardCollapsedChanged = { collapsed ->
+                                    coroutineScope.launch {
+                                        preferencesRepository.setDonorCardCollapsed(collapsed)
+                                    }
+                                },
                                 serverNoticeAndUpdateRepository = appContainer.serverNoticeAndUpdateRepository,
                                 appUpdateCoordinator = appContainer.appUpdateCoordinator,
                                 onLaunchPlayFlexibleUpdate = {
@@ -237,6 +266,7 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
                                 novelDetailRepository = appContainer.novelDetailRepository,
                                 novelDownloadRepository = appContainer.novelDownloadRepository,
                                 legacyV1StorageMigrator = appContainer.legacyV1StorageMigrator,
+                                legacyMigrationCoordinator = appContainer.legacyMigrationCoordinator,
                                 isPrivacyOptionsRequired = isPrivacyOptionsRequired,
                                 onOpenPrivacyOptions = {
                                     adConsentManager.showPrivacyOptionsForm(this@MainActivity)
@@ -282,6 +312,11 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
                                         )
                                     }
                                 },
+                                onReaderCaptionLayoutChanged = { captionLayout ->
+                                    coroutineScope.launch {
+                                        preferencesRepository.setReaderCaptionLayout(captionLayout)
+                                    }
+                                },
                                 onReaderCustomFontPathChanged = { path ->
                                     coroutineScope.launch {
                                         preferencesRepository.setReaderCustomFontPath(path)
@@ -305,6 +340,16 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
                                 onReaderPaperPresetChanged = { preset ->
                                     coroutineScope.launch {
                                         preferencesRepository.setReaderPaperPreset(preset)
+                                    }
+                                },
+                                onReaderAppearanceChanged = { appearance ->
+                                    coroutineScope.launch {
+                                        preferencesRepository.setReaderAppearanceConfig(appearance)
+                                    }
+                                },
+                                onToggleReaderDayNight = {
+                                    coroutineScope.launch {
+                                        preferencesRepository.toggleReaderDayNight()
                                     }
                                 },
                                 onReaderKeepScreenOnChanged = { enabled ->

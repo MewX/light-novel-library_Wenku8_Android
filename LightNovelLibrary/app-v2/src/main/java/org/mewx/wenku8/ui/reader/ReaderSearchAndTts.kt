@@ -307,14 +307,20 @@ fun ReaderInBookSearchSheet(
             .coerceAtLeast(if (activeChapterAst != null) 1 else 0)
     }
 
+    // Like every reader sheet, always fully expanded so the scope chips stay reachable in a
+    // short split-screen pane (#37).
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = rememberFullyExpandedSheetState(),
         modifier = Modifier.testTag(ReaderTestTags.SEARCH_SHEET),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 320.dp, max = 560.dp)
+                // No `min` height (#37): a fabricated minimum taller than a short split-screen
+                // pane pushes the scope chips out of the visible sheet area. The sheet container
+                // already caps the content at the pane height.
+                .heightIn(max = 560.dp)
                 .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
             Text(

@@ -47,6 +47,8 @@ import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -62,6 +64,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -86,7 +89,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -96,6 +98,7 @@ import org.mewx.wenku8.data.local.db.Wenku8Database
 import org.mewx.wenku8.data.local.db.dao.BookmarkNoteWithNovel
 import org.mewx.wenku8.data.local.db.dao.ReadingHistoryWithNovel
 import org.mewx.wenku8.data.local.db.entity.ReadingSessionEntity
+import org.mewx.wenku8.data.media.WenkuCoverAsyncImage
 import org.mewx.wenku8.data.media.WenkuImageRequests
 import org.mewx.wenku8.ui.components.horizontalScrollFadeEdge
 import org.mewx.wenku8.domain.model.DiscoveryNovelCardItem
@@ -114,6 +117,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.max
+import kotlin.math.roundToLong
 
 /** Entry tab selection when opening [ReadingFootprintScreen] from Profile. */
 enum class ReadingFootprintTab {
@@ -131,9 +135,14 @@ object ReadingFootprintTestTags {
     const val TAB_BOOKMARKS = "reading_footprint_tab_bookmarks"
     const val CURRENT_STREAK_VALUE = "reading_footprint_current_streak"
     const val LONGEST_STREAK_VALUE = "reading_footprint_longest_streak"
+    const val DAILY_AVERAGE_VALUE = "reading_footprint_daily_average"
+    const val TOTAL_CHARACTERS_VALUE = "reading_footprint_total_characters"
     const val HEATMAP_GRID = "reading_footprint_heatmap_grid"
     const val HEATMAP_CELL_PREFIX = "reading_footprint_cell_"
     const val HEATMAP_SELECTED_LABEL = "reading_footprint_selected_day_label"
+    const val RESET_STATS_BUTTON = "reading_footprint_reset_stats_button"
+    const val RESET_STATS_CONFIRM_BUTTON = "reading_footprint_reset_stats_confirm"
+    const val RESET_STATS_CANCEL_BUTTON = "reading_footprint_reset_stats_cancel"
     const val HISTORY_ITEM_PREFIX = "reading_footprint_history_"
     const val HISTORY_RESUME_PREFIX = "reading_footprint_resume_"
     const val BOOKMARK_SEARCH_INPUT = "reading_footprint_bookmark_search"
@@ -160,6 +169,40 @@ data class HeatmapDayCell(
     val isFutureDay: Boolean,
 )
 
+internal const val SESSION_MAX_CREDITED_CHARS_PER_SEC: Long = 25L // 1,500 chars/min
+internal const val SESSION_OUTLIER_DROP_CHARS_PER_SEC: Long = 50L // 3,000 chars/min
+internal const val SESSION_OUTLIER_DROP_DURATION_SECONDS: Long = 21_600L // 6 hours per single chapter session
+internal const val MAX_DAILY_READING_SECONDS: Long = 86_400L // 24 hours physical cap per calendar day
+
+/**
+ * Non-destructive read-time sanitization for historical `reading_sessions.duration_seconds` rows
+ * so legacy pre-#232 background/lock-screen inflation (e.g. a 50-hour sleep span flushed as one
+ * chapter row, #246) or pre-#243 unattended keep-screen-on sessions never inflate cumulative
+ * reading time, daily averages, or heatmap cells while keeping all normal historical reading
+ * intact.
+ *
+ * Mirrors [org.mewx.wenku8.data.local.db.dao.ReadingSessionDao.observeTotalReadingSeconds].
+ */
+internal fun sanitizeSessionDuration(durationSeconds: Long): Long {
+    if (durationSeconds <= 0L || durationSeconds > SESSION_OUTLIER_DROP_DURATION_SECONDS) return 0L
+    return durationSeconds
+}
+
+/**
+ * Non-destructive read-time sanitization for historical and newly recorded `reading_sessions` rows
+ * so legacy rapid-flip outliers (e.g. flipping 20 pages in 10s -> 60,000 chars/min) and legacy
+ * duration outliers (>6h single-session background inflation) never inflate cumulative character
+ * counts while keeping all normal historical reading intact (#243, #246).
+ *
+ * Mirrors [org.mewx.wenku8.data.local.db.dao.ReadingSessionDao.observeTotalCharactersRead].
+ */
+internal fun sanitizeSessionCharacters(durationSeconds: Long, charactersRead: Long): Long {
+    val safeDuration = sanitizeSessionDuration(durationSeconds)
+    if (safeDuration <= 0L || charactersRead <= 0L) return 0L
+    if (charactersRead > safeDuration * SESSION_OUTLIER_DROP_CHARS_PER_SEC) return 0L
+    return charactersRead.coerceAtMost(safeDuration * SESSION_MAX_CREDITED_CHARS_PER_SEC)
+}
+
 /**
  * Deterministic reading statistics & calendar heatmap summary computed from `reading_sessions`.
  */
@@ -169,13 +212,14 @@ data class ReadingActivityStats(
     val activeDaysCount: Int,
     val totalReadingSeconds: Long,
     val totalCharactersRead: Long,
-    val averageSpeedCharsPerMinute: Int,
+    val averageDailyReadingMinutes: Long,
     val heatmapWeeks: List<List<HeatmapDayCell>>,
 )
 
 /**
- * Aggregates raw [ReadingSessionEntity] rows into streaks, cumulative totals, reading speed, and
- * an ISO Monday-aligned `weeksCount × 7` calendar heatmap ending on the week containing [todayEpochDay].
+ * Aggregates raw [ReadingSessionEntity] rows into streaks, cumulative totals, daily average
+ * reading duration, and an ISO Monday-aligned `weeksCount × 7` calendar heatmap ending on the week
+ * containing [todayEpochDay].
  */
 fun computeReadingActivityStats(
     sessions: List<ReadingSessionEntity>,
@@ -189,18 +233,27 @@ fun computeReadingActivityStats(
     var totalChars = 0L
 
     for (session in sessions) {
-        val dur = session.durationSeconds.coerceAtLeast(0).toLong()
-        val ch = session.charactersRead.coerceAtLeast(0).toLong()
-        if (dur == 0L && ch == 0L) continue
-        totalSeconds += dur
-        totalChars += ch
+        val dur = sanitizeSessionDuration(session.durationSeconds.toLong())
+        if (dur == 0L) continue
+        val sanitizedChars = sanitizeSessionCharacters(
+            durationSeconds = dur,
+            charactersRead = session.charactersRead.coerceAtLeast(0).toLong(),
+        )
         durationByDay[session.dateEpochDay] = (durationByDay[session.dateEpochDay] ?: 0L) + dur
-        charsByDay[session.dateEpochDay] = (charsByDay[session.dateEpochDay] ?: 0L) + ch
+        charsByDay[session.dateEpochDay] = (charsByDay[session.dateEpochDay] ?: 0L) + sanitizedChars
+        totalChars += sanitizedChars
+    }
+
+    // Enforce the physical 24-hour ceiling (`86,400s`) per calendar day so aggregated durations
+    // can never display impossible >24h/day values even if multiple long rows land on one day (#246).
+    for (day in durationByDay.keys.toList()) {
+        val cappedDaySeconds = (durationByDay[day] ?: 0L).coerceAtMost(MAX_DAILY_READING_SECONDS)
+        durationByDay[day] = cappedDaySeconds
+        totalSeconds += cappedDaySeconds
     }
 
     val sortedActiveDays = durationByDay.keys
-        .union(charsByDay.keys)
-        .filter { day -> (durationByDay[day] ?: 0L) > 0L || (charsByDay[day] ?: 0L) > 0L }
+        .filter { day -> (durationByDay[day] ?: 0L) > 0L }
         .sorted()
 
     // Longest streak across all recorded days
@@ -249,7 +302,7 @@ fun computeReadingActivityStats(
             val isFuture = cellDay > todayEpochDay
             val daySeconds = if (isFuture) 0L else (durationByDay[cellDay] ?: 0L)
             val dayChars = if (isFuture) 0L else (charsByDay[cellDay] ?: 0L)
-            val level = quantizeReadingIntensity(daySeconds, dayChars)
+            val level = quantizeReadingIntensity(daySeconds)
             weekCells.add(
                 HeatmapDayCell(
                     epochDay = cellDay,
@@ -263,10 +316,12 @@ fun computeReadingActivityStats(
         weeks.add(weekCells)
     }
 
-    val speedCpm = if (totalSeconds >= 10L && totalChars > 0L) {
-        ((totalChars * 60L) / totalSeconds).coerceIn(1L, 99_999L).toInt()
+    val avgDailyMinutes = if (sortedActiveDays.isNotEmpty() && totalSeconds > 0L) {
+        ((totalSeconds.toDouble() / 60.0) / sortedActiveDays.size.toDouble())
+            .roundToLong()
+            .coerceAtLeast(1L)
     } else {
-        0
+        0L
     }
 
     return ReadingActivityStats(
@@ -275,17 +330,17 @@ fun computeReadingActivityStats(
         activeDaysCount = sortedActiveDays.size,
         totalReadingSeconds = totalSeconds,
         totalCharactersRead = totalChars,
-        averageSpeedCharsPerMinute = speedCpm,
+        averageDailyReadingMinutes = avgDailyMinutes,
         heatmapWeeks = weeks,
     )
 }
 
-internal fun quantizeReadingIntensity(durationSeconds: Long, charactersRead: Long): Int {
-    if (durationSeconds <= 0L && charactersRead <= 0L) return 0
+internal fun quantizeReadingIntensity(durationSeconds: Long): Int {
+    if (durationSeconds <= 0L) return 0
     return when {
-        durationSeconds >= 3_600L || charactersRead >= 24_000L -> 4
-        durationSeconds >= 1_800L || charactersRead >= 12_000L -> 3
-        durationSeconds >= 900L || charactersRead >= 5_000L -> 2
+        durationSeconds >= 3_600L -> 4
+        durationSeconds >= 1_800L -> 3
+        durationSeconds >= 900L -> 2
         else -> 1
     }
 }
@@ -493,6 +548,7 @@ fun ReadingFootprintScreen(
     val coroutineScope = rememberCoroutineScope()
 
     var selectedTab by rememberSaveable(initialTab) { mutableStateOf(initialTab) }
+    var showResetStatsDialog by rememberSaveable { mutableStateOf(false) }
     val sessions by database.readingSessionDao()
         .observeAllSessions()
         .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -628,7 +684,7 @@ fun ReadingFootprintScreen(
                 ReadingStatsHeatmapTabContent(
                     stats = stats,
                     todayEpochDay = todayEpochDay,
-                    bookmarkCount = allBookmarks.size,
+                    hasReadingSessions = sessions.isNotEmpty(),
                     onSharePoster = {
                         coroutineScope.launch {
                             runCatching {
@@ -640,6 +696,7 @@ fun ReadingFootprintScreen(
                             }
                         }
                     },
+                    onRequestResetStats = { showResetStatsDialog = true },
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding),
@@ -686,14 +743,51 @@ fun ReadingFootprintScreen(
             }
         }
     }
+
+    if (showResetStatsDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetStatsDialog = false },
+            title = {
+                Text(text = stringResource(R.string.footprint_reset_stats_dialog_title))
+            },
+            text = {
+                Text(text = stringResource(R.string.footprint_reset_stats_dialog_message))
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetStatsDialog = false
+                        coroutineScope.launch {
+                            database.readingSessionDao().deleteAllSessions()
+                        }
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                    modifier = Modifier.testTag(ReadingFootprintTestTags.RESET_STATS_CONFIRM_BUTTON),
+                ) {
+                    Text(text = stringResource(R.string.footprint_reset_stats_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showResetStatsDialog = false },
+                    modifier = Modifier.testTag(ReadingFootprintTestTags.RESET_STATS_CANCEL_BUTTON),
+                ) {
+                    Text(text = stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
 }
 
 @Composable
 private fun ReadingStatsHeatmapTabContent(
     stats: ReadingActivityStats,
     todayEpochDay: Long,
-    bookmarkCount: Int,
+    hasReadingSessions: Boolean,
     onSharePoster: () -> Unit,
+    onRequestResetStats: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isEinkMode = LocalEinkMode.current
@@ -817,6 +911,7 @@ private fun ReadingStatsHeatmapTabContent(
                             StatsMetricBox(
                                 valueText = formatPosterCompactCount(stats.totalCharactersRead),
                                 labelText = stringResource(R.string.profile_footprint_chars_label),
+                                valueTestTag = ReadingFootprintTestTags.TOTAL_CHARACTERS_VALUE,
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight(),
@@ -842,19 +937,12 @@ private fun ReadingStatsHeatmapTabContent(
                                     .fillMaxHeight(),
                             )
                             StatsMetricBox(
-                                valueText = if (stats.averageSpeedCharsPerMinute > 0) {
-                                    stringResource(
-                                        R.string.footprint_speed_cpm_format,
-                                        stats.averageSpeedCharsPerMinute,
-                                    )
-                                } else {
-                                    "$bookmarkCount"
-                                },
-                                labelText = if (stats.averageSpeedCharsPerMinute > 0) {
-                                    stringResource(R.string.footprint_speed_label)
-                                } else {
-                                    stringResource(R.string.profile_footprint_notes_label)
-                                },
+                                valueText = stringResource(
+                                    R.string.footprint_daily_avg_minutes_format,
+                                    stats.averageDailyReadingMinutes,
+                                ),
+                                labelText = stringResource(R.string.footprint_daily_avg_label),
+                                valueTestTag = ReadingFootprintTestTags.DAILY_AVERAGE_VALUE,
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight(),
@@ -1076,6 +1164,35 @@ private fun ReadingStatsHeatmapTabContent(
                     }
                 }
             }
+
+            if (hasReadingSessions) {
+                item(key = "stats_reset_sessions_action") {
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        TextButton(
+                            onClick = onRequestResetStats,
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = if (isEinkMode) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
+                            ),
+                            modifier = Modifier.testTag(ReadingFootprintTestTags.RESET_STATS_BUTTON),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(text = stringResource(R.string.footprint_reset_stats_action))
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1114,6 +1231,7 @@ private fun StatsMetricBox(
     valueText: String,
     labelText: String,
     modifier: Modifier = Modifier,
+    valueTestTag: String? = null,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1133,6 +1251,7 @@ private fun StatsMetricBox(
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
+                modifier = if (valueTestTag != null) Modifier.testTag(valueTestTag) else Modifier,
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
@@ -1250,14 +1369,12 @@ private fun ReadingHistoryTabContent(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    AsyncImage(
-                                        model = WenkuImageRequests.rememberCoverImageRequest(
-                                            aid = item.aid,
-                                            coverUrl = coverUrl,
-                                            enableCrossfade = false,
-                                        ),
+                                    WenkuCoverAsyncImage(
+                                        aid = item.aid,
+                                        coverUrl = coverUrl,
                                         contentDescription = item.novelTitle,
                                         contentScale = ContentScale.Crop,
+                                        enableCrossfade = false,
                                         modifier = Modifier
                                             .size(width = 56.dp, height = 78.dp)
                                             .wenku8SharedNovelCover(
@@ -1358,14 +1475,12 @@ private fun ReadingHistoryTabContent(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
-                                AsyncImage(
-                                    model = WenkuImageRequests.rememberCoverImageRequest(
-                                        aid = item.aid,
-                                        coverUrl = coverUrl,
-                                        enableCrossfade = false,
-                                    ),
+                                WenkuCoverAsyncImage(
+                                    aid = item.aid,
+                                    coverUrl = coverUrl,
                                     contentDescription = item.novelTitle,
                                     contentScale = ContentScale.Crop,
+                                    enableCrossfade = false,
                                     modifier = Modifier
                                         .size(width = 60.dp, height = 84.dp)
                                         .wenku8SharedNovelCover(

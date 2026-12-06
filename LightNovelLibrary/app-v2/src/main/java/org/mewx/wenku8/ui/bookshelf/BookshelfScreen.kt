@@ -115,10 +115,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.R
+import org.mewx.wenku8.data.media.WenkuCoverAsyncImage
 import org.mewx.wenku8.data.media.WenkuImageRequests
 import org.mewx.wenku8.data.repository.BookshelfFilter
 import org.mewx.wenku8.data.repository.BookshelfItemModel
@@ -1428,14 +1428,12 @@ private fun ContinueReadingCardBody(
                 modifier = Modifier.size(24.dp),
             )
             if (item.coverUrl.isNotBlank()) {
-                AsyncImage(
-                    model = WenkuImageRequests.rememberCoverImageRequest(
-                        aid = item.aid,
-                        coverUrl = item.coverUrl,
-                        enableCrossfade = false,
-                    ),
+                WenkuCoverAsyncImage(
+                    aid = item.aid,
+                    coverUrl = item.coverUrl,
                     contentDescription = item.novel.title,
                     contentScale = ContentScale.Crop,
+                    enableCrossfade = false,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -1761,14 +1759,12 @@ private fun BookshelfGridItemCard(
                         .size(28.dp),
                 )
                 if (item.coverUrl.isNotBlank()) {
-                    AsyncImage(
-                        model = WenkuImageRequests.rememberCoverImageRequest(
-                            aid = item.aid,
-                            coverUrl = item.coverUrl,
-                            enableCrossfade = false,
-                        ),
+                    WenkuCoverAsyncImage(
+                        aid = item.aid,
+                        coverUrl = item.coverUrl,
                         contentDescription = item.novel.title,
                         contentScale = ContentScale.Crop,
+                        enableCrossfade = false,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -1882,14 +1878,12 @@ private fun BookshelfDetailListCard(
                         .size(24.dp),
                 )
                 if (item.coverUrl.isNotBlank()) {
-                    AsyncImage(
-                        model = WenkuImageRequests.rememberCoverImageRequest(
-                            aid = item.aid,
-                            coverUrl = item.coverUrl,
-                            enableCrossfade = false,
-                        ),
+                    WenkuCoverAsyncImage(
+                        aid = item.aid,
+                        coverUrl = item.coverUrl,
                         contentDescription = item.novel.title,
                         contentScale = ContentScale.Crop,
+                        enableCrossfade = false,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }

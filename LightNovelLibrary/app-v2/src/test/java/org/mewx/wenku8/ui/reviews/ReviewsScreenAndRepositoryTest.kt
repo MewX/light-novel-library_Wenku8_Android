@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -21,6 +23,7 @@ import androidx.compose.ui.test.swipeDown
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -79,8 +82,11 @@ class ReviewsScreenAndRepositoryTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        val directExecutor = java.util.concurrent.Executor { runnable -> runnable.run() }
         database = Room.inMemoryDatabaseBuilder(context, Wenku8Database::class.java)
             .allowMainThreadQueries()
+            .setQueryExecutor(directExecutor)
+            .setTransactionExecutor(directExecutor)
             .build()
         tempAssetRoot = File(context.cacheDir, "review_test_assets_${System.nanoTime()}").apply {
             mkdirs()
@@ -91,6 +97,27 @@ class ReviewsScreenAndRepositoryTest {
     fun tearDown() {
         database.close()
         tempAssetRoot.deleteRecursively()
+    }
+
+    /**
+     * Waits until the `LazyColumn`'s committed semantics (`CollectionInfo.rowCount`) exposes at
+     * least `targetIndex + 1` items before invoking `performScrollToIndex`, preventing CI timing
+     * races where `LazyLayoutSemanticsModifierNode` still reports the prior page's item count.
+     */
+    private fun waitForListItemCountAndScrollToIndex(targetIndex: Int) {
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            val listNode = composeTestRule
+                .onAllNodes(hasScrollToIndexAction())
+                .fetchSemanticsNodes()
+                .firstOrNull()
+            val rowCount = listNode
+                ?.config
+                ?.getOrNull(SemanticsProperties.CollectionInfo)
+                ?.rowCount
+                ?: 0
+            rowCount > targetIndex
+        }
+        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(targetIndex)
     }
 
     @Test
@@ -359,6 +386,7 @@ class ReviewsScreenAndRepositoryTest {
             userSessionRepository = null,
             monotonicClockMs = { fakeClockMs },
             wallClockMs = { fakeClockMs },
+            ioDispatcher = Dispatchers.Main.immediate,
         )
 
         val item1 = ReviewThreadCardItem(
@@ -549,6 +577,7 @@ class ReviewsScreenAndRepositoryTest {
             database = database,
             catalogGateway = gateway,
             userSessionRepository = null,
+            ioDispatcher = Dispatchers.Main.immediate,
         )
 
         var openedThread by androidx.compose.runtime.mutableStateOf<ReviewThreadCardItem?>(null)
@@ -660,6 +689,7 @@ class ReviewsScreenAndRepositoryTest {
             database = database,
             catalogGateway = gateway,
             userSessionRepository = null,
+            ioDispatcher = Dispatchers.Main.immediate,
         )
 
         composeTestRule.setContent {
@@ -726,7 +756,7 @@ class ReviewsScreenAndRepositoryTest {
                 .isEmpty()
         }
 
-        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(17)
+        waitForListItemCountAndScrollToIndex(17)
         composeTestRule.waitUntil(timeoutMillis = 5_000L) {
             composeTestRule
                 .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}1018"))
@@ -779,6 +809,7 @@ class ReviewsScreenAndRepositoryTest {
             database = database,
             catalogGateway = gateway,
             userSessionRepository = null,
+            ioDispatcher = Dispatchers.Main.immediate,
         )
 
         composeTestRule.setContent {
@@ -816,7 +847,7 @@ class ReviewsScreenAndRepositoryTest {
         }
         // Only scroll to index 12 after REVIEW_LIST_APPEND_ERROR has committed to the LazyColumn so
         // the Retry button is fully inside the viewport rather than clipped at the bottom edge.
-        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(12)
+        waitForListItemCountAndScrollToIndex(12)
         composeTestRule.waitForIdle()
         assertEquals(1, page2Attempts.get())
 
@@ -824,6 +855,7 @@ class ReviewsScreenAndRepositoryTest {
         composeTestRule.onNodeWithText("重试").assertIsDisplayed().performClick()
         composeTestRule.waitUntil(timeoutMillis = 5_000L) {
             page2Attempts.get() == 2 &&
+                repo.getThreadListSession(1306, Wenku8API.AppLanguage.SC)?.items?.size == 13 &&
                 composeTestRule
                     .onAllNodes(hasTestTag(ReviewScreensTestTags.REVIEW_LIST_APPEND_ERROR))
                     .fetchSemanticsNodes()
@@ -833,8 +865,8 @@ class ReviewsScreenAndRepositoryTest {
                     .fetchSemanticsNodes()
                     .isEmpty()
         }
-        // Explicitly scroll to index 12 in case LazyColumn clamped upward while Dispatchers.IO was in flight.
-        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(12)
+        // Explicitly wait for LazyColumn semantics to expose index 12 before scrolling.
+        waitForListItemCountAndScrollToIndex(12)
         composeTestRule.waitUntil(timeoutMillis = 5_000L) {
             composeTestRule
                 .onAllNodes(hasTestTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}2013"))
@@ -906,6 +938,7 @@ class ReviewsScreenAndRepositoryTest {
             database = database,
             catalogGateway = gateway,
             userSessionRepository = null,
+            ioDispatcher = Dispatchers.Main.immediate,
         )
         val thread = ReviewThreadCardItem(
             rid = 9002,
@@ -1002,6 +1035,7 @@ class ReviewsScreenAndRepositoryTest {
             database = database,
             catalogGateway = gateway,
             userSessionRepository = null,
+            ioDispatcher = Dispatchers.Main.immediate,
         )
         val thread = ReviewThreadCardItem(
             rid = 9003,
@@ -1069,6 +1103,7 @@ class ReviewsScreenAndRepositoryTest {
             database = database,
             catalogGateway = gateway,
             userSessionRepository = null,
+            ioDispatcher = Dispatchers.Main.immediate,
         )
         val thread = ReviewThreadCardItem(
             rid = 9004,
@@ -1157,6 +1192,7 @@ class ReviewsScreenAndRepositoryTest {
             userSessionRepository = null,
             monotonicClockMs = { fakeClockMs },
             wallClockMs = { fakeClockMs },
+            ioDispatcher = Dispatchers.Main.immediate,
         )
         val thread = ReviewThreadCardItem(
             rid = 9005,
@@ -1269,6 +1305,7 @@ class ReviewsScreenAndRepositoryTest {
             database = database,
             catalogGateway = gateway,
             userSessionRepository = null,
+            ioDispatcher = Dispatchers.Main.immediate,
         )
         var openedThread by androidx.compose.runtime.mutableStateOf<ReviewThreadCardItem?>(null)
 
@@ -1312,7 +1349,7 @@ class ReviewsScreenAndRepositoryTest {
                     .fetchSemanticsNodes()
                     .isEmpty()
         }
-        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(17)
+        waitForListItemCountAndScrollToIndex(17)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}3018")
             .assertIsDisplayed()
@@ -1395,6 +1432,7 @@ class ReviewsScreenAndRepositoryTest {
             database = database,
             catalogGateway = gateway,
             userSessionRepository = null,
+            ioDispatcher = Dispatchers.Main.immediate,
         )
         var openedThread by androidx.compose.runtime.mutableStateOf<ReviewThreadCardItem?>(null)
 
@@ -1437,7 +1475,7 @@ class ReviewsScreenAndRepositoryTest {
                     .fetchSemanticsNodes()
                     .isEmpty()
         }
-        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(17)
+        waitForListItemCountAndScrollToIndex(17)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}4018")
             .performClick()
@@ -1507,6 +1545,7 @@ class ReviewsScreenAndRepositoryTest {
             database = database,
             catalogGateway = gateway,
             userSessionRepository = null,
+            ioDispatcher = Dispatchers.Main.immediate,
         )
 
         composeTestRule.setContent {
@@ -1536,7 +1575,7 @@ class ReviewsScreenAndRepositoryTest {
                     .fetchSemanticsNodes()
                     .isEmpty()
         }
-        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(17)
+        waitForListItemCountAndScrollToIndex(17)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}5018")
             .assertIsDisplayed()
@@ -1630,6 +1669,7 @@ class ReviewsScreenAndRepositoryTest {
             database = database,
             catalogGateway = gateway,
             userSessionRepository = null,
+            ioDispatcher = Dispatchers.Main.immediate,
         )
         var openedThread by androidx.compose.runtime.mutableStateOf<ReviewThreadCardItem?>(null)
 
@@ -1673,7 +1713,7 @@ class ReviewsScreenAndRepositoryTest {
                     .fetchSemanticsNodes()
                     .isEmpty()
         }
-        composeTestRule.onNode(hasScrollToIndexAction()).performScrollToIndex(17)
+        waitForListItemCountAndScrollToIndex(17)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("${ReviewScreensTestTags.REVIEW_THREAD_CARD_PREFIX}6018")
             .assertIsDisplayed()
@@ -1791,6 +1831,7 @@ class ReviewsScreenAndRepositoryTest {
             database = database,
             catalogGateway = gateway,
             userSessionRepository = null,
+            ioDispatcher = Dispatchers.Main.immediate,
         )
         var openedThread by androidx.compose.runtime.mutableStateOf<ReviewThreadCardItem?>(null)
 
@@ -1973,6 +2014,7 @@ class ReviewsScreenAndRepositoryTest {
             database = database,
             catalogGateway = gateway,
             userSessionRepository = null,
+            ioDispatcher = Dispatchers.Main.immediate,
         )
         var openedThread by androidx.compose.runtime.mutableStateOf<ReviewThreadCardItem?>(null)
 
@@ -2092,6 +2134,7 @@ class ReviewsScreenAndRepositoryTest {
             database = database,
             catalogGateway = gateway,
             userSessionRepository = null,
+            ioDispatcher = Dispatchers.Main.immediate,
         )
 
         composeTestRule.setContent {

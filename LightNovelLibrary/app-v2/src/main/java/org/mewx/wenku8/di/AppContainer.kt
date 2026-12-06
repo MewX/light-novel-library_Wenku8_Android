@@ -9,24 +9,35 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import okhttp3.Call
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
+import org.mewx.wenku8.data.donor.AndroidDonorDeviceKeyManager
+import org.mewx.wenku8.data.donor.DonorEntitlementRepository
+import org.mewx.wenku8.data.donor.DonorEntitlementState
+import org.mewx.wenku8.data.donor.DonorEntitlementStore
+import org.mewx.wenku8.data.donor.DonorTokenVerifier
 import org.mewx.wenku8.data.local.db.Wenku8Database
 import org.mewx.wenku8.data.local.preferences.UserPreferencesRepository
+import org.mewx.wenku8.data.media.ImageLoadHealthMonitor
 import org.mewx.wenku8.data.media.OfflineFirstWenkuImageFetcher
 import org.mewx.wenku8.data.media.WenkuCanonicalUriKeyer
+import org.mewx.wenku8.data.media.WenkuCoilHealthEventListener
 import org.mewx.wenku8.data.media.WenkuImageRequests
 import org.mewx.wenku8.data.media.WenkuImmutableImageCacheInterceptor
-import org.mewx.wenku8.data.migration.InternalFileSaveSource
+import org.mewx.wenku8.data.migration.LegacyMigrationCoordinator
 import org.mewx.wenku8.data.migration.LegacyMigrationProgress
 import org.mewx.wenku8.data.migration.LegacyV1StorageMigrator
 import org.mewx.wenku8.api.Wenku8API
@@ -92,6 +103,9 @@ class AppContainer(context: Context) {
      * automatically ride that preferred Cloudflare Anycast IP on an isolated connection pool with
      * transparent per-host fallback to [Dns.SYSTEM] (never polluting the relay lease).
      */
+    @Volatile
+    private var initializedDirectGetCallFactory: CloudflareAcceleratedCallFactory? = null
+
     val sharedDirectGetCallFactory: CloudflareAcceleratedCallFactory by lazy {
         CloudflareAcceleratedCallFactory(
             baseOkHttpClient = sharedBaseOkHttpClient,
@@ -99,7 +113,10 @@ class AppContainer(context: Context) {
             systemDns = Dns.SYSTEM,
             networkInterceptors = listOf(WenkuImmutableImageCacheInterceptor),
             dynamicPictureMirrorsProvider = { manifestRepository.currentDynamicPictureMirrorsOrEmpty() },
-        )
+            onDirectMediaNetworkFailure = { relayRouteController.triggerRecoveryIfEnabledWithoutLease() },
+        ).also { factory ->
+            initializedDirectGetCallFactory = factory
+        }
     }
 
     // =========================================================================
@@ -169,6 +186,7 @@ class AppContainer(context: Context) {
             stalledDnsGuard = stalledDnsGuard,
             allowBootstrapRecoveryOnDefaultFailure = true,
             allowAutoSelectOnEnable = true,
+            onRouteBypassesShouldClear = { initializedDirectGetCallFactory?.clearHostBypasses() },
         ).also { controller ->
             applicationScope.launch {
                 userPreferencesRepository.preferencesFlow
@@ -176,9 +194,61 @@ class AppContainer(context: Context) {
                     .distinctUntilChanged()
                     .collect { enabled ->
                         controller.setAutoOptimizeEnabled(enabled)
+                        initializedImageLoadHealthMonitor?.onRouteChangedOrAutoOptimizeToggled(enabled)
                     }
             }
         }
+    }
+
+    @Volatile
+    private var initializedImageLoadHealthMonitor: ImageLoadHealthMonitor? = null
+
+    val imageLoadHealthMonitor: ImageLoadHealthMonitor by lazy {
+        ImageLoadHealthMonitor(
+            isOnlineProvider = { diagnosticsNetworkMonitor.currentSnapshot().isUsableForOptimizationPrompt },
+            isAutoOptimizeEnabledProvider = {
+                val state = relayRouteController.uiState.value
+                state !is org.mewx.wenku8.data.remote.diagnostics.AutoRoutingModeState.DisabledByUser &&
+                    state !is org.mewx.wenku8.data.remote.diagnostics.AutoRoutingModeState.UnavailableStub
+            },
+            isOptimizationAvailableProvider = {
+                DiagnosticsEndpointConfig.resolveFromCompiledApi() is DiagnosticsEndpointResolution.Available
+            },
+            isDiagnosticsRunningProvider = {
+                relayRouteController.uiState.value is org.mewx.wenku8.data.remote.diagnostics.AutoRoutingModeState.ComparingConnections
+            },
+        ).also { monitor ->
+            initializedImageLoadHealthMonitor = monitor
+            applicationScope.launch {
+                var previousSnapshot: org.mewx.wenku8.data.remote.diagnostics.NetworkSnapshot? = null
+                diagnosticsNetworkMonitor.observeDefaultNetworkSnapshots().collect { snapshot ->
+                    val prev = previousSnapshot
+                    previousSnapshot = snapshot
+                    if (prev != null && snapshot.hasTransitionedFrom(prev)) {
+                        monitor.onNetworkTransition()
+                    }
+                }
+            }
+            applicationScope.launch {
+                var lastGeneration = 0L
+                relayRouteController.activeEdgeRouteGeneration.collect { generation ->
+                    if (generation > lastGeneration) {
+                        lastGeneration = generation
+                        monitor.onRouteChangedOrAutoOptimizeToggled(enabled = true)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Eagerly starts observing the persisted `"自动优化连接"` preference on cold start so route
+     * discovery begins immediately instead of racing lazily behind first-frame cover/API requests.
+     */
+    fun triggerStartupNetworkRoutingSync() {
+        // Touching `relayRouteController` starts its DataStore preference & network-transition
+        // collectors immediately on `applicationScope`.
+        relayRouteController
     }
 
     private val hasTriggeredSoftUpdateHintCheck = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -267,6 +337,37 @@ class AppContainer(context: Context) {
         )
     }
 
+    val donorEntitlementRepository: DonorEntitlementRepository by lazy {
+        DonorEntitlementRepository(
+            transport = wenkuTransport,
+            store = DonorEntitlementStore(appContext.filesDir),
+            keyProvider = AndroidDonorDeviceKeyManager.create(appContext),
+            tokenVerifier = DonorTokenVerifier.production(),
+        )
+    }
+
+    /**
+     * Effective ad eligibility combining UMP consent and verified supporter preference.
+     * When a verified installation enables hiding ads, preloading and inline banner slots
+     * stay collapsed with zero network requests.
+     */
+    val effectiveCanRequestAds: StateFlow<Boolean> by lazy {
+        combine(
+            adConsentManager.canRequestAds,
+            donorEntitlementRepository.state,
+            userPreferencesRepository.preferencesFlow
+                .map { it.donorHideAdsEnabled }
+                .distinctUntilChanged(),
+        ) { consentAllows, donorState, hideAds ->
+            val suppressed = (donorState is DonorEntitlementState.Verified) && hideAds
+            consentAllows && !suppressed
+        }.stateIn(
+            scope = applicationScope,
+            started = SharingStarted.Eagerly,
+            initialValue = false,
+        )
+    }
+
     val serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository by lazy {
         ServerNoticeAndUpdateRepository(
             transport = wenkuTransport,
@@ -279,6 +380,9 @@ class AppContainer(context: Context) {
             context = appContext,
             serverNoticeAndUpdateRepository = serverNoticeAndUpdateRepository,
             userPreferencesRepository = userPreferencesRepository,
+            applicationScope = applicationScope,
+            directGetCallFactory = sharedDirectGetCallFactory,
+            relayRouteController = relayRouteController,
         )
     }
 
@@ -298,6 +402,7 @@ class AppContainer(context: Context) {
             userPreferencesRepository = userPreferencesRepository,
             cacheRootProvider = { appContext.cacheDir },
             assetRootsProvider = ::resolveLocalAssetRoots,
+            applicationScope = applicationScope,
         )
     }
 
@@ -337,6 +442,7 @@ class AppContainer(context: Context) {
             assetRootsProvider = ::resolveLocalAssetRoots,
             applicationScope = applicationScope,
             appContext = appContext,
+            imageLoadHealthMonitor = imageLoadHealthMonitor,
         )
     }
 
@@ -344,8 +450,18 @@ class AppContainer(context: Context) {
         LegacyV1StorageMigrator(database, userPreferencesRepository)
     }
 
-    private val _migrationProgressFlow = MutableStateFlow<LegacyMigrationProgress?>(null)
-    val migrationProgressFlow: StateFlow<LegacyMigrationProgress?> = _migrationProgressFlow.asStateFlow()
+    val legacyMigrationCoordinator: LegacyMigrationCoordinator by lazy {
+        LegacyMigrationCoordinator(
+            appContext = appContext,
+            applicationScope = applicationScope,
+            migrator = legacyV1StorageMigrator,
+            userPreferencesRepository = userPreferencesRepository,
+            assetRootsProvider = ::resolveLocalAssetRoots,
+        )
+    }
+
+    val migrationProgressFlow: StateFlow<LegacyMigrationProgress?>
+        get() = legacyMigrationCoordinator.progressFlow
 
     /**
      * Ordered local asset roots (`filesDir` first, optional legacy `/sdcard/wenku8` second)
@@ -362,7 +478,8 @@ class AppContainer(context: Context) {
     }
 
     fun buildOfflineFirstImageLoader(): ImageLoader {
-        return ImageLoader.Builder(appContext)
+        var builtLoader: ImageLoader? = null
+        val loader = ImageLoader.Builder(appContext)
             .memoryCache {
                 MemoryCache.Builder()
                     .maxSizePercent(appContext, 0.25)
@@ -379,6 +496,13 @@ class AppContainer(context: Context) {
                     .maxSizeBytes(WenkuImageRequests.COIL_DISK_CACHE_MAX_BYTES)
                     .build()
             }
+            .eventListenerFactory(
+                WenkuCoilHealthEventListener.Factory(
+                    healthMonitor = imageLoadHealthMonitor,
+                    diskCacheProvider = { builtLoader?.diskCache },
+                    memoryCacheProvider = { builtLoader?.memoryCache },
+                ),
+            )
             .components {
                 add(WenkuCanonicalUriKeyer)
                 add(
@@ -394,20 +518,22 @@ class AppContainer(context: Context) {
                 )
             }
             .build()
+        builtLoader = loader
+        return loader
     }
 
     /**
-     * Observes [adConsentManager] continuously:
-     * - Mirrors every `canRequestAds` transition into [ServerSupportBannerPreloader] so GDPR
-     *   consent revocation immediately calls `BannerAdPreloader.destroyAll()`.
+     * Observes [effectiveCanRequestAds] continuously:
+     * - Mirrors every transition into [ServerSupportBannerPreloader] so GDPR revocation or enabling
+     *   the ad-free preference immediately calls `BannerAdPreloader.destroyAll()`.
      * - Warms up the Next-Gen Google Mobile Ads SDK in the background at most once, strictly after
-     *   `canRequestAds` becomes `true`.
+     *   [effectiveCanRequestAds] becomes `true`.
      */
     fun triggerConsentGatedAdWarmUp() {
         if (!hasStartedConsentGatedAdWarmUp.compareAndSet(false, true)) return
         applicationScope.launch {
             var hasWarmedUpSdk = false
-            adConsentManager.canRequestAds.collect { canRequest ->
+            effectiveCanRequestAds.collect { canRequest ->
                 org.mewx.wenku8.ui.detail.ServerSupportBannerPreloader.onConsentStateChanged(canRequest)
                 if (canRequest && !hasWarmedUpSdk) {
                     hasWarmedUpSdk = true
@@ -416,6 +542,19 @@ class AppContainer(context: Context) {
                         scope = applicationScope,
                     )
                 }
+            }
+        }
+    }
+
+    /**
+     * Triggers daily (24h throttled) silent lease renewal in the background when this device holds
+     * a verified offline token.
+     */
+    fun triggerStartupDonorLeaseRenewal() {
+        if (!donorEntitlementRepository.isVerifiedNow()) return
+        applicationScope.launch {
+            runCatching {
+                donorEntitlementRepository.renewIfDue(force = false)
             }
         }
     }
@@ -505,56 +644,19 @@ class AppContainer(context: Context) {
     }
 
     /**
-     * Runs automatic non-blocking `v1.31 -> v2.0` internal-storage migration once on cold start
-     * when upgrading an existing installation (`legacyV1InternalMigrationVersion < 2`).
+     * Runs automatic non-blocking `v1.x -> v2.x` internal-storage migration & intelligent
+     * incomplete-migration detection/repair on cold start (#256).
      */
     fun triggerAutomaticInternalMigrationIfNeeded() {
-        applicationScope.launch {
-            val prefs = userPreferencesRepository.preferencesFlow.first()
-            if (prefs.legacyV1InternalMigrationVersion >= UserPreferencesRepository.CURRENT_V1_MIGRATION_VERSION) {
-                return@launch
-            }
-            val roots = resolveLocalAssetRoots()
-            val primaryRoot = roots.firstOrNull() ?: return@launch
-            val fallbackRoot = roots.getOrNull(1)
-            val source = InternalFileSaveSource(
-                primaryInternalRoot = primaryRoot,
-                fallbackExternalRoot = fallbackRoot,
-            )
-            try {
-                val report = legacyV1StorageMigrator.migrateFromSource(
-                    source = source,
-                    onProgress = { progress -> _migrationProgressFlow.value = progress },
-                )
-                val migratedAnyLegacyData = report.migratedSettingsCount > 0 ||
-                    report.migratedBookshelfNovelsCount > 0 ||
-                    report.migratedChaptersCount > 0 ||
-                    report.migratedReadingProgressCount > 0 ||
-                    report.restoredAccountCredential
-                if (migratedAnyLegacyData) {
-                    org.mewx.wenku8.util.AnalyticsTracker.logLegacyMigration(
-                        source = "auto_internal",
-                        status = "completed",
-                        novelsCount = report.migratedBookshelfNovelsCount,
-                        chaptersCount = report.migratedChaptersCount,
-                        progressCount = report.migratedReadingProgressCount,
-                        restoredAccount = report.restoredAccountCredential,
-                    )
-                }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (e: Throwable) {
-                org.mewx.wenku8.util.CrashReporter.recordException(
-                    "AppContainer.automaticInternalMigration",
-                    e,
-                )
-                org.mewx.wenku8.util.AnalyticsTracker.logLegacyMigration(
-                    source = "auto_internal",
-                    status = "failed",
-                )
-            } finally {
-                _migrationProgressFlow.value = null
-            }
-        }
+        legacyMigrationCoordinator.triggerAutomaticInternalMigrationIfNeeded()
+    }
+
+    /**
+     * Cancels application-scoped startup/sync coroutines during emulated/Robolectric teardown
+     * (`Application.onTerminate`) so background tasks do not continue writing into the test dataDir
+     * after a test completes.
+     */
+    fun shutdown() {
+        applicationScope.cancel()
     }
 }

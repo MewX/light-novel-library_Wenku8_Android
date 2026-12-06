@@ -59,8 +59,8 @@ enum class OnlineSearchField {
 
 /**
  * Abstracts static `Wenku8API` raw query generation so host-JVM unit tests can exercise every
- * branch of [WenkuApiClient] without loading Android Bionic `libmewx.so`, while production code
- * delegates 100% to `:api`'s [Wenku8API].
+ * branch of [WenkuApiClient] without loading the Android Bionic native `:api` library, while
+ * production code delegates 100% to `:api`'s [Wenku8API].
  */
 interface WenkuParamsFactory {
     fun baseUrlOrUnknown(): String

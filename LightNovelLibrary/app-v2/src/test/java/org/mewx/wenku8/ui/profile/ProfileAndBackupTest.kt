@@ -4,10 +4,20 @@ import android.app.Activity
 import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
+import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ProviderInfo
+import android.database.Cursor
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.core.app.ActivityOptionsCompat
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
@@ -22,12 +32,15 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -54,6 +67,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.mewx.wenku8.BuildConfig
+import org.mewx.wenku8.R
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.api.Wenku8Error
 import org.mewx.wenku8.data.local.db.Wenku8Database
@@ -65,8 +79,12 @@ import org.mewx.wenku8.data.local.db.entity.NovelEntity
 import org.mewx.wenku8.data.local.db.entity.ReadingProgressEntity
 import org.mewx.wenku8.data.local.db.entity.ReadingSessionEntity
 import org.mewx.wenku8.data.local.db.entity.VolumeEntity
+import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.UserPreferencesRepository
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
+import org.mewx.wenku8.reader.model.ReaderPaperPreset
+import org.mewx.wenku8.data.migration.LegacyMigrationCoordinator
+import org.mewx.wenku8.data.migration.LegacyV1StorageMigrator
 import org.mewx.wenku8.data.remote.api.OnlineSearchField
 import org.mewx.wenku8.data.remote.api.WenkuApiResult
 import org.mewx.wenku8.data.remote.api.WenkuCatalogGateway
@@ -77,7 +95,9 @@ import org.mewx.wenku8.data.remote.parser.ParsedNovelListPage
 import org.mewx.wenku8.data.remote.parser.WenkuXmlParsers
 import org.mewx.wenku8.data.remote.transport.WenkuTransport
 import org.mewx.wenku8.data.repository.AccountAuthGateway
+import org.mewx.wenku8.data.repository.BackupArchiveActiveOperation
 import org.mewx.wenku8.data.repository.BackupArchiveMode
+import org.mewx.wenku8.data.repository.BackupArchiveOperationOutcome
 import org.mewx.wenku8.data.repository.BackupArchiveRepository
 import org.mewx.wenku8.data.repository.BookshelfRepository
 import org.mewx.wenku8.data.repository.BookshelfSortMode
@@ -98,16 +118,23 @@ import org.mewx.wenku8.ui.navigation.AdaptiveMainScaffold
 import org.mewx.wenku8.ui.navigation.DefaultHomeDestination
 import org.mewx.wenku8.ui.navigation.MainScaffoldTestTags
 import org.mewx.wenku8.ui.navigation.TopLevelDestination
+import org.mewx.wenku8.ui.reader.LocalReaderDisplayCornerRadiiOverride
+import org.mewx.wenku8.ui.reader.ReaderDisplayCornerRadiiPx
+import org.mewx.wenku8.ui.reader.ReaderTestTags
 import org.mewx.wenku8.ui.theme.AppScreenOrientationMode
 import org.mewx.wenku8.ui.theme.Wenku8ExpressiveTheme
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
+import org.mewx.wenku8.util.SafPickerLaunchResult
+import org.mewx.wenku8.util.launchSafPickerSafely
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileNotFoundException
 import java.nio.charset.StandardCharsets
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -529,6 +556,237 @@ class ProfileAndBackupTest {
         }
 
     @Test
+    fun backupArchive_roundTripsLegacyReadingSessions_andSanitizesOutliersAtReadTime() =
+        runTest {
+            val sourceDb = buildFileBackedDb("legacy_sessions_source")
+            val destDb = buildFileBackedDb("legacy_sessions_dest")
+            try {
+                val sourceFilesDir = tempFolder.newFolder("legacy_src_files")
+                val sourceCacheDir = tempFolder.newFolder("legacy_src_cache")
+                val sourcePrefsFile = File(tempFolder.newFolder("legacy_src_prefs"), "settings.preferences_pb")
+                val sourcePrefsRepo = UserPreferencesRepository(
+                    PreferenceDataStoreFactory.create(scope = backgroundScope) { sourcePrefsFile },
+                )
+
+                val destFilesDir = tempFolder.newFolder("legacy_dst_files")
+                val destCacheDir = tempFolder.newFolder("legacy_dst_cache")
+                val destPrefsFile = File(tempFolder.newFolder("legacy_dst_prefs"), "settings.preferences_pb")
+                val destPrefsRepo = UserPreferencesRepository(
+                    PreferenceDataStoreFactory.create(scope = backgroundScope) { destPrefsFile },
+                )
+
+                // Seed a mix of normal v2.x reading sessions + historical rapid-flip & skimming outliers
+                sourceDb.readingSessionDao().insertSession(
+                    ReadingSessionEntity(
+                        aid = 1306,
+                        cid = 41001,
+                        dateEpochDay = 20_000L,
+                        durationSeconds = 1_800,
+                        charactersRead = 9_500,
+                    ),
+                )
+                sourceDb.readingSessionDao().insertSession(
+                    ReadingSessionEntity(
+                        aid = 1306,
+                        cid = 41002,
+                        dateEpochDay = 20_001L,
+                        durationSeconds = 10,
+                        charactersRead = 12_000, // 72,000 chars/min -> sanitized to 0
+                    ),
+                )
+                sourceDb.readingSessionDao().insertSession(
+                    ReadingSessionEntity(
+                        aid = 1306,
+                        cid = 41003,
+                        dateEpochDay = 20_002L,
+                        durationSeconds = 20,
+                        charactersRead = 800, // 2,400 chars/min -> clamped to 500
+                    ),
+                )
+                sourceDb.readingSessionDao().insertSession(
+                    ReadingSessionEntity(
+                        aid = 1306,
+                        cid = 41004,
+                        dateEpochDay = 20_002L,
+                        durationSeconds = 193_200, // #246 53h 40m legacy sleep outlier -> dropped at read time
+                        charactersRead = 4_000,
+                    ),
+                )
+
+                val sourceBackupRepo = BackupArchiveRepository(
+                    database = sourceDb,
+                    userPreferencesRepository = sourcePrefsRepo,
+                    cacheRootProvider = { sourceCacheDir },
+                    assetRootsProvider = { listOf(sourceFilesDir) },
+                    ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+                )
+                val destBackupRepo = BackupArchiveRepository(
+                    database = destDb,
+                    userPreferencesRepository = destPrefsRepo,
+                    cacheRootProvider = { destCacheDir },
+                    assetRootsProvider = { listOf(destFilesDir) },
+                    ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+                )
+
+                val zipBytes = ByteArrayOutputStream().also { out ->
+                    val exportRes = sourceBackupRepo.exportBackupArchive(BackupArchiveMode.LIGHT_SAVE, out)
+                    assertTrue("Backup export must succeed: ${exportRes.exceptionOrNull()}", exportRes.isSuccess)
+                }.toByteArray()
+
+                // First import merges all 4 rows losslessly; second import is 100% idempotent
+                val firstImport = destBackupRepo.importBackupArchiveSmartMerge(ByteArrayInputStream(zipBytes))
+                assertTrue("First import must succeed: ${firstImport.exceptionOrNull()}", firstImport.isSuccess)
+                val secondImport = destBackupRepo.importBackupArchiveSmartMerge(ByteArrayInputStream(zipBytes))
+                assertTrue("Second import must succeed: ${secondImport.exceptionOrNull()}", secondImport.isSuccess)
+
+                val restoredRows = destDb.readingSessionDao().getAllSessions()
+                assertEquals(4, restoredRows.size)
+
+                // Read-time sanitization matches identically across Room DAO and ReadingFootprintScreen
+                val stats = computeReadingActivityStats(
+                    sessions = restoredRows,
+                    todayEpochDay = 20_002L,
+                )
+                assertEquals(1_830L, destDb.readingSessionDao().observeTotalReadingSeconds().first())
+                assertEquals(1_830L, stats.totalReadingSeconds)
+                assertEquals(10_000L, destDb.readingSessionDao().observeTotalCharactersRead().first())
+                assertEquals(10_000L, stats.totalCharactersRead)
+            } finally {
+                sourceDb.close()
+                destDb.close()
+            }
+        }
+
+    @Test
+    fun backupArchive_roundTripsLargeTabletTypography_andPreservesCrossDeviceSaveCompatibility() =
+        runTest {
+            val sourceDb = buildFileBackedDb("tablet_typo_source")
+            val destDb = buildFileBackedDb("tablet_typo_dest")
+            try {
+                val sourceFilesDir = tempFolder.newFolder("tablet_typo_src_files")
+                val sourceCacheDir = tempFolder.newFolder("tablet_typo_src_cache")
+                val sourcePrefsFile = File(tempFolder.newFolder("tablet_typo_src_prefs"), "settings.preferences_pb")
+                val sourcePrefsRepo = UserPreferencesRepository(
+                    PreferenceDataStoreFactory.create(scope = backgroundScope) { sourcePrefsFile },
+                )
+
+                val destFilesDir = tempFolder.newFolder("tablet_typo_dst_files")
+                val destCacheDir = tempFolder.newFolder("tablet_typo_dst_cache")
+                val destPrefsFile = File(tempFolder.newFolder("tablet_typo_dst_prefs"), "settings.preferences_pb")
+                val destPrefsRepo = UserPreferencesRepository(
+                    PreferenceDataStoreFactory.create(scope = backgroundScope) { destPrefsFile },
+                )
+
+                // Tablet-sized typography + custom caption layout persisted on source device
+                sourcePrefsRepo.setReaderTypography(
+                    fontSizeSp = 64,
+                    lineDistanceDp = 52,
+                    paragraphDistanceDp = 84,
+                    pageEdgeDistanceDp = 76,
+                )
+                sourcePrefsRepo.setReaderCaptionLayout(
+                    ReaderCaptionLayoutConfig(
+                        autoAvoidCorners = false,
+                        headerHorizontalInsetDp = 4,
+                        headerVerticalInsetDp = -18,
+                        footerHorizontalInsetDp = 22,
+                        footerVerticalInsetDp = 10,
+                    ),
+                )
+
+                val sourceBackupRepo = BackupArchiveRepository(
+                    database = sourceDb,
+                    userPreferencesRepository = sourcePrefsRepo,
+                    cacheRootProvider = { sourceCacheDir },
+                    assetRootsProvider = { listOf(sourceFilesDir) },
+                    ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+                )
+                val destBackupRepo = BackupArchiveRepository(
+                    database = destDb,
+                    userPreferencesRepository = destPrefsRepo,
+                    cacheRootProvider = { destCacheDir },
+                    assetRootsProvider = { listOf(destFilesDir) },
+                    ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+                )
+
+                val tabletZipBytes = ByteArrayOutputStream().also { out ->
+                    val exportRes = sourceBackupRepo.exportBackupArchive(BackupArchiveMode.LIGHT_SAVE, out)
+                    assertTrue("Tablet typography export must succeed: ${exportRes.exceptionOrNull()}", exportRes.isSuccess)
+                }.toByteArray()
+
+                // Verify portable settings.json keeps identical schema field names for backward compatibility
+                var settingsJsonText: String? = null
+                java.util.zip.ZipInputStream(ByteArrayInputStream(tabletZipBytes)).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        if (entry.name == "settings.json") {
+                            settingsJsonText = zis.readBytes().toString(Charsets.UTF_8)
+                            break
+                        }
+                        entry = zis.nextEntry
+                    }
+                }
+                assertNotNull("Backup archive must contain settings.json", settingsJsonText)
+                val exportedJson = org.json.JSONObject(settingsJsonText!!)
+                assertEquals(64, exportedJson.getInt("readerFontSizeSp"))
+                assertEquals(52, exportedJson.getInt("readerLineDistanceDp"))
+                assertEquals(84, exportedJson.getInt("readerParagraphDistanceDp"))
+                assertEquals(76, exportedJson.getInt("readerPageEdgeDistanceDp"))
+                assertFalse(exportedJson.getBoolean("readerCaptionAutoAvoidCorners"))
+                assertEquals(4, exportedJson.getInt("readerCaptionHeaderHorizontalInsetDp"))
+                assertEquals(-18, exportedJson.getInt("readerCaptionHeaderVerticalInsetDp"))
+                assertEquals(22, exportedJson.getInt("readerCaptionFooterHorizontalInsetDp"))
+                assertEquals(10, exportedJson.getInt("readerCaptionFooterVerticalInsetDp"))
+
+                // Restoring onto destination device (e.g. a phone) preserves all values losslessly
+                val importRes = destBackupRepo.importBackupArchiveSmartMerge(ByteArrayInputStream(tabletZipBytes))
+                assertTrue("Tablet backup import must succeed: ${importRes.exceptionOrNull()}", importRes.isSuccess)
+                val restored = destPrefsRepo.preferencesFlow.first()
+                assertEquals(64, restored.readerFontSizeSp)
+                assertEquals(52, restored.readerLineDistanceDp)
+                assertEquals(84, restored.readerParagraphDistanceDp)
+                assertEquals(76, restored.readerPageEdgeDistanceDp)
+                assertFalse(restored.readerCaptionAutoAvoidCorners)
+                assertEquals(4, restored.readerCaptionHeaderHorizontalInsetDp)
+                assertEquals(-18, restored.readerCaptionHeaderVerticalInsetDp)
+                assertEquals(22, restored.readerCaptionFooterHorizontalInsetDp)
+                assertEquals(10, restored.readerCaptionFooterVerticalInsetDp)
+
+                // Importing an older archive whose settings.json predates caption fields preserves defaults cleanly
+                val legacyJson = org.json.JSONObject(settingsJsonText).apply {
+                    remove("readerCaptionAutoAvoidCorners")
+                    remove("readerCaptionHeaderHorizontalInsetDp")
+                    remove("readerCaptionHeaderVerticalInsetDp")
+                    remove("readerCaptionFooterHorizontalInsetDp")
+                    remove("readerCaptionFooterVerticalInsetDp")
+                    remove("readerCaptionHorizontalInsetDp")
+                    remove("readerCaptionVerticalInsetDp")
+                    put("readerFontSizeSp", 20)
+                    put("readerLineDistanceDp", 12)
+                    put("readerParagraphDistanceDp", 16)
+                    put("readerPageEdgeDistanceDp", 8)
+                }
+                val legacyZipWithoutCaptionKeys = replaceZipEntries(
+                    baseZip = tabletZipBytes,
+                    replacements = mapOf("settings.json" to legacyJson.toString(2).toByteArray(Charsets.UTF_8)),
+                )
+                destPrefsRepo.setReaderCaptionLayout(ReaderCaptionLayoutConfig.Default)
+                assertTrue(
+                    destBackupRepo.importBackupArchiveSmartMerge(ByteArrayInputStream(legacyZipWithoutCaptionKeys)).isSuccess,
+                )
+                val restoredLegacy = destPrefsRepo.preferencesFlow.first()
+                assertEquals(20, restoredLegacy.readerFontSizeSp)
+                assertEquals(12, restoredLegacy.readerLineDistanceDp)
+                assertEquals(16, restoredLegacy.readerParagraphDistanceDp)
+                assertEquals(8, restoredLegacy.readerPageEdgeDistanceDp)
+                assertEquals(ReaderCaptionLayoutConfig.Default, restoredLegacy.readerCaptionLayoutConfig)
+            } finally {
+                sourceDb.close()
+                destDb.close()
+            }
+        }
+
+    @Test
     fun profileAndStudioScreenRendersAllCardsTriggersFastCleanLicenseAndAboutEasterEgg() {
         val db = buildFileBackedDb("ui_profile")
         try {
@@ -730,6 +988,9 @@ class ProfileAndBackupTest {
                 .performScrollTo()
                 .assertIsDisplayed()
             composeTestRule.onNodeWithText("Jack Liu <https://github.com/aaassseee>")
+                .performScrollTo()
+                .assertIsDisplayed()
+            composeTestRule.onNodeWithText("pureey <https://github.com/SantaChains>")
                 .performScrollTo()
                 .assertIsDisplayed()
             composeTestRule.onNodeWithText("ZERO (原界面设计) <78283358@qq.com>")
@@ -1159,12 +1420,35 @@ class ProfileAndBackupTest {
             "Expected mailto:$FEEDBACK_EMAIL_ADDRESS URI, got: $emailUri",
             emailUri.startsWith("mailto:$FEEDBACK_EMAIL_ADDRESS?"),
         )
+        assertTrue(
+            "Expected RFC 6068 CRLF (%0D%0A) line breaks in mailto URI, got: $emailUri",
+            emailUri.contains("%0D%0A"),
+        )
+        assertFalse(
+            "mailto URI must not contain bare LF (%0A) without preceding %0D: $emailUri",
+            emailUri.replace("%0D%0A", "").contains("%0A", ignoreCase = true),
+        )
         val subject = emailIntent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
         val body = emailIntent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
         assertTrue("Subject must mention version name", subject.contains(BuildConfig.VERSION_NAME))
         assertTrue("Subject must mention version code", subject.contains(BuildConfig.VERSION_CODE.toString()))
         assertTrue("Body must mention version name", body.contains(BuildConfig.VERSION_NAME))
         assertTrue("Body must mention version code", body.contains(BuildConfig.VERSION_CODE.toString()))
+        assertTrue("Body should separate metadata from user message", body.contains("\n---\n"))
+        assertFalse("EXTRA_TEXT should use canonical LF without stray CR", body.contains('\r'))
+
+        // 2b. buildFeedbackEmailIntent normalizes mixed CRLF/CR/LF and strips subject newlines
+        val mixedIntent = buildFeedbackEmailIntent(
+            address = " $FEEDBACK_EMAIL_ADDRESS ",
+            subject = "Line1\r\nLine2\nLine3",
+            body = "A\r\nB\rC\nD",
+        )
+        val mixedUri = mixedIntent.dataString.orEmpty()
+        assertTrue(mixedUri.startsWith("mailto:$FEEDBACK_EMAIL_ADDRESS?"))
+        assertEquals("Line1 Line2 Line3", mixedIntent.getStringExtra(Intent.EXTRA_SUBJECT))
+        assertEquals("A\nB\nC\nD", mixedIntent.getStringExtra(Intent.EXTRA_TEXT))
+        assertTrue(mixedUri.contains("body=A%0D%0AB%0D%0AC%0D%0AD"))
+        assertFalse(mixedUri.contains("%0D%0D%0A", ignoreCase = true))
 
         // 3. Fallback copies email address to clipboard if no email app is installed
         val noMailContext = object : ContextWrapper(app) {
@@ -1181,9 +1465,12 @@ class ProfileAndBackupTest {
         val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         assertEquals(FEEDBACK_EMAIL_ADDRESS, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
 
-        // 4. Device model formatting avoids duplicating manufacturer prefix
+        // 4. Device model formatting avoids duplicating manufacturer prefix and falls back to device codename
         assertEquals("Google Pixel 8", formatDeviceModel("Google", "Pixel 8"))
         assertEquals("Pixel 8", formatDeviceModel("Pixel", "Pixel 8"))
+        assertEquals("Xiaomi (dada)", formatDeviceModel("Xiaomi", "Xiaomi", "dada"))
+        assertEquals("Xiaomi (dada)", formatDeviceModel("Xiaomi", "", "dada"))
+        assertEquals("Xiaomi", formatDeviceModel("Xiaomi", "Xiaomi", "unknown"))
         assertEquals("Unknown", formatDeviceModel("", ""))
     }
 
@@ -2065,6 +2352,1139 @@ class ProfileAndBackupTest {
             .assertIsDisplayed()
     }
 
+    @Test
+    fun readerTypographySubscreen_onPhone_supportsPlusOverflowStepperAndPreservesRestoredTabletValues() {
+        var prefsState by mutableStateOf(
+            Wenku8UserPreferences(
+                readerFontSizeSp = 36,
+                readerLineDistanceDp = 16,
+                readerParagraphDistanceDp = 20,
+                readerPageEdgeDistanceDp = 8,
+            ),
+        )
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme {
+                ProfileSettingsSubscreen(
+                    section = ProfileSettingsSection.READER_TYPOGRAPHY,
+                    preferences = prefsState,
+                    onNavigateBack = {},
+                    onThemeModeSelected = {},
+                    onDefaultHomeSelected = {},
+                    onAppLanguageSelected = {},
+                    onEinkModeChanged = {},
+                    onReaderTypographyChanged = { size, line, para, edge ->
+                        prefsState = prefsState.copy(
+                            readerFontSizeSp = size,
+                            readerLineDistanceDp = line,
+                            readerParagraphDistanceDp = para,
+                            readerPageEdgeDistanceDp = edge,
+                        )
+                    },
+                    onReaderCustomFontPathChanged = {},
+                    onReaderCustomBackgroundPathChanged = {},
+                    onVolumeKeyPagingChanged = {},
+                )
+            }
+        }
+
+        fun sliderRangeOf(tag: String): ClosedFloatingPointRange<Float> {
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(tag))
+            return composeTestRule
+                .onNodeWithTag(tag)
+                .fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo]
+                .range
+        }
+
+        // Compact phone tier bounds
+        assertEquals(8f..36f, sliderRangeOf(ProfileStudioTestTags.FONT_SIZE_SLIDER))
+        assertEquals(0f..32f, sliderRangeOf(ProfileStudioTestTags.LINE_DIST_SLIDER))
+        assertEquals(0f..48f, sliderRangeOf(ProfileStudioTestTags.PARA_DIST_SLIDER))
+        assertEquals(0f..32f, sliderRangeOf(ProfileStudioTestTags.EDGE_DIST_SLIDER))
+
+        // Option 2: '+' stepper can nudge past 36sp on phone and expands slider max cleanly
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag("${ProfileStudioTestTags.FONT_SIZE_SLIDER}_inc"))
+        composeTestRule.onNodeWithTag("${ProfileStudioTestTags.FONT_SIZE_SLIDER}_inc").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(37, prefsState.readerFontSizeSp)
+        assertEquals(8f..37f, sliderRangeOf(ProfileStudioTestTags.FONT_SIZE_SLIDER))
+
+        // '-' returns to 36sp
+        composeTestRule.onNodeWithTag("${ProfileStudioTestTags.FONT_SIZE_SLIDER}_dec").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(36, prefsState.readerFontSizeSp)
+        assertEquals(8f..36f, sliderRangeOf(ProfileStudioTestTags.FONT_SIZE_SLIDER))
+
+        // Restored tablet backup values remain intact on phone without truncation and preview stays visible
+        prefsState = prefsState.copy(
+            readerFontSizeSp = 60,
+            readerLineDistanceDp = 52,
+            readerParagraphDistanceDp = 80,
+            readerPageEdgeDistanceDp = 72,
+        )
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.TYPOGRAPHY_PREVIEW_BOX).assertIsDisplayed()
+        assertEquals(8f..60f, sliderRangeOf(ProfileStudioTestTags.FONT_SIZE_SLIDER))
+        assertEquals(0f..52f, sliderRangeOf(ProfileStudioTestTags.LINE_DIST_SLIDER))
+        assertEquals(0f..80f, sliderRangeOf(ProfileStudioTestTags.PARA_DIST_SLIDER))
+        assertEquals(0f..72f, sliderRangeOf(ProfileStudioTestTags.EDGE_DIST_SLIDER))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w1024dp-h640dp")
+    fun readerTypographySubscreen_onMediumTablet_expandsAllFourSliderCaps() {
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme {
+                ProfileSettingsSubscreen(
+                    section = ProfileSettingsSection.READER_TYPOGRAPHY,
+                    preferences = Wenku8UserPreferences(),
+                    onNavigateBack = {},
+                    onThemeModeSelected = {},
+                    onDefaultHomeSelected = {},
+                    onAppLanguageSelected = {},
+                    onEinkModeChanged = {},
+                    onReaderTypographyChanged = { _, _, _, _ -> },
+                    onReaderCustomFontPathChanged = {},
+                    onReaderCustomBackgroundPathChanged = {},
+                    onVolumeKeyPagingChanged = {},
+                )
+            }
+        }
+
+        fun sliderRangeOf(tag: String): ClosedFloatingPointRange<Float> {
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(tag))
+            return composeTestRule
+                .onNodeWithTag(tag)
+                .fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo]
+                .range
+        }
+
+        assertEquals(8f..56f, sliderRangeOf(ProfileStudioTestTags.FONT_SIZE_SLIDER))
+        assertEquals(0f..48f, sliderRangeOf(ProfileStudioTestTags.LINE_DIST_SLIDER))
+        assertEquals(0f..72f, sliderRangeOf(ProfileStudioTestTags.PARA_DIST_SLIDER))
+        assertEquals(0f..64f, sliderRangeOf(ProfileStudioTestTags.EDGE_DIST_SLIDER))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h915dp")
+    fun readerTypographySubscreen_launchesFullscreenLiveCaptionCalibration_verifiesCornerAvoidanceAndResets() {
+        var prefs by mutableStateOf(Wenku8UserPreferences())
+        val emitted = mutableListOf<ReaderCaptionLayoutConfig>()
+
+        composeTestRule.setContent {
+            val density = LocalDensity.current
+            val largeCornerPx = with(density) { 44.dp.toPx() }
+            CompositionLocalProvider(
+                LocalReaderDisplayCornerRadiiOverride provides ReaderDisplayCornerRadiiPx(
+                    topLeftPx = largeCornerPx,
+                    topRightPx = largeCornerPx,
+                    bottomLeftPx = largeCornerPx,
+                    bottomRightPx = largeCornerPx,
+                ),
+            ) {
+                Wenku8ExpressiveTheme {
+                    ProfileSettingsSubscreen(
+                        section = ProfileSettingsSection.READER_TYPOGRAPHY,
+                        preferences = prefs,
+                        onNavigateBack = {},
+                        onThemeModeSelected = {},
+                        onDefaultHomeSelected = {},
+                        onAppLanguageSelected = {},
+                        onEinkModeChanged = {},
+                        onReaderTypographyChanged = { _, _, _, _ -> },
+                        onReaderCaptionLayoutChanged = { updated ->
+                            emitted += updated
+                            prefs = prefs.copy(
+                                readerCaptionAutoAvoidCorners = updated.autoAvoidCorners,
+                                readerCaptionHeaderHorizontalInsetDp = updated.headerHorizontalInsetDp,
+                                readerCaptionHeaderVerticalInsetDp = updated.headerVerticalInsetDp,
+                                readerCaptionFooterHorizontalInsetDp = updated.footerHorizontalInsetDp,
+                                readerCaptionFooterVerticalInsetDp = updated.footerVerticalInsetDp,
+                            )
+                        },
+                        onReaderCustomFontPathChanged = {},
+                        onReaderCustomBackgroundPathChanged = {},
+                        onVolumeKeyPagingChanged = {},
+                    )
+                }
+            }
+        }
+
+        // Settings screen stays clean: no blind caption sliders inline; launches fullscreen live calibration instead.
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(ProfileStudioTestTags.CAPTION_LAYOUT_CALIBRATE_BUTTON))
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_FULLSCREEN_PREVIEW).assertCountEquals(0)
+
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.CAPTION_LAYOUT_CALIBRATE_BUTTON).performClick()
+
+        // Fullscreen simulated reader + centered calibration card appear with unobstructed header & footer.
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_FULLSCREEN_PREVIEW).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_CARD).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_FOOTER_CHIP).assertIsSelected()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_RESET_BUTTON).assertIsNotEnabled()
+
+        val previewBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.CAPTION_FULLSCREEN_PREVIEW)
+            .getUnclippedBoundsInRoot()
+        val headerBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION)
+            .getUnclippedBoundsInRoot()
+        val footerBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_FOOTER_CAPTION)
+            .getUnclippedBoundsInRoot()
+        val cardBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_CARD)
+            .getUnclippedBoundsInRoot()
+
+        assertTrue(
+            "Centered calibration card top (${cardBounds.top}) must sit below preview header (${headerBounds.bottom})",
+            cardBounds.top > headerBounds.bottom,
+        )
+        assertTrue(
+            "Centered calibration card bottom (${cardBounds.bottom}) must sit above preview footer (${footerBounds.top})",
+            cardBounds.bottom < footerBounds.top,
+        )
+
+        // 44dp physical rounded corners automatically indent the fullscreen preview footer past 30dp.
+        val autoProgressBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
+            .getUnclippedBoundsInRoot()
+        val autoClockBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL)
+            .getUnclippedBoundsInRoot()
+        assertTrue(
+            "Fullscreen preview footer progress must auto-indent past 44dp corner (> 30dp); got ${(autoProgressBounds.left - previewBounds.left).value}dp",
+            (autoProgressBounds.left - previewBounds.left).value > 30f,
+        )
+        assertTrue(
+            "Fullscreen preview footer clock must auto-indent past 44dp corner (> 30dp); got ${(previewBounds.right - autoClockBounds.right).value}dp",
+            (previewBounds.right - autoClockBounds.right).value > 30f,
+        )
+
+        // Disable auto-avoid and step FOOTER +4dp/+5dp -> ONLY footer shifts; header stays at base 16dp!
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_AUTO_AVOID_CORNERS_SWITCH).performClick()
+        repeat(4) {
+            composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_HORIZONTAL_INSET}_inc").performClick()
+        }
+        repeat(5) {
+            composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_inc").performClick()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(
+            ReaderCaptionLayoutConfig(
+                autoAvoidCorners = false,
+                footerHorizontalInsetDp = 4,
+                footerVerticalInsetDp = 5,
+            ),
+            emitted.last(),
+        )
+
+        val steppedProgressBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL)
+            .getUnclippedBoundsInRoot()
+        val steppedClockBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL)
+            .getUnclippedBoundsInRoot()
+        val headerAfterFooterStep = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL)
+            .getUnclippedBoundsInRoot()
+        assertEquals(20f, (steppedProgressBounds.left - previewBounds.left).value, 1.5f)
+        assertTrue(
+            "Vertical +5dp must lift fullscreen preview clock bottom >= 8.5dp; got ${(previewBounds.bottom - steppedClockBounds.bottom).value}dp",
+            (previewBounds.bottom - steppedClockBounds.bottom).value >= 8.5f,
+        )
+        assertEquals(16f, (headerAfterFooterStep.left - previewBounds.left).value, 1.5f)
+
+        // Switch to HEADER tab -> negative-range cues appear, '-' steps into negative, and horizontal +6dp moves ONLY header!
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_HEADER_NEGATIVE_HINT).assertCountEquals(0)
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_HEADER_CHIP).performClick()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_HEADER_NEGATIVE_HINT).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_dec").assertIsEnabled()
+        repeat(5) {
+            composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_dec").performClick()
+        }
+        repeat(6) {
+            composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_HORIZONTAL_INSET}_inc").performClick()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(
+            ReaderCaptionLayoutConfig(
+                autoAvoidCorners = false,
+                headerHorizontalInsetDp = 6,
+                headerVerticalInsetDp = -5,
+                footerHorizontalInsetDp = 4,
+                footerVerticalInsetDp = 5,
+            ),
+            emitted.last(),
+        )
+        val headerAfterHeaderStep = composeTestRule
+            .onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL)
+            .getUnclippedBoundsInRoot()
+        assertEquals(22f, (headerAfterHeaderStep.left - previewBounds.left).value, 1.5f)
+
+        // Reset restores defaults; Done closes fullscreen calibration back to Settings
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_RESET_BUTTON).assertIsEnabled().performClick()
+        assertEquals(ReaderCaptionLayoutConfig.Default, emitted.last())
+
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_DONE_BUTTON).performClick()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_FULLSCREEN_PREVIEW).assertCountEquals(0)
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.CAPTION_LAYOUT_CALIBRATE_BUTTON).assertIsDisplayed()
+    }
+
+    @Test
+    fun readerTypographySubscreen_launchesFullscreenAppearanceStudioAndPersistsDecoupledChanges() {
+        var currentPrefs by mutableStateOf(
+            Wenku8UserPreferences(
+                themeMode = Wenku8ThemeMode.CARBON_NIGHT,
+                readerPaperPreset = ReaderPaperPreset.CARBON_NIGHT,
+            ),
+        )
+        var themeChanges = 0
+
+        composeTestRule.setContent {
+            Box(modifier = Modifier.size(width = 412.dp, height = 892.dp)) {
+                Wenku8ExpressiveTheme(themeMode = currentPrefs.themeMode) {
+                    ProfileSettingsSubscreen(
+                        section = ProfileSettingsSection.READER_TYPOGRAPHY,
+                        preferences = currentPrefs,
+                        onNavigateBack = {},
+                        onThemeModeSelected = { themeChanges += 1 },
+                        onDefaultHomeSelected = {},
+                        onAppLanguageSelected = {},
+                        onEinkModeChanged = {},
+                        onReaderTypographyChanged = { _, _, _, _ -> },
+                        onReaderAppearanceChanged = { appearance ->
+                            currentPrefs = currentPrefs.copy(
+                                readerPaperPreset = appearance.paperPreset,
+                                readerCustomBackgroundPath = appearance.customBackgroundPath,
+                                readerCustomBackgroundEnabled = appearance.customBackgroundEnabled,
+                                readerCustomBackgroundIsDark = appearance.customBackgroundIsDark,
+                                readerCustomBackgroundScrimLevel = appearance.customBackgroundScrimLevel,
+                                readerDayTextColorArgb = appearance.dayTextColorArgb,
+                                readerNightTextColorArgb = appearance.nightTextColorArgb,
+                            )
+                        },
+                        onReaderCustomFontPathChanged = {},
+                        onReaderCustomBackgroundPathChanged = {},
+                        onVolumeKeyPagingChanged = {},
+                    )
+                }
+            }
+        }
+
+        // Scroll to Appearance Studio entry and open fullscreen WYSIWYG overlay
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(ProfileStudioTestTags.APPEARANCE_STUDIO_OPEN_BUTTON))
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.APPEARANCE_FULLSCREEN_PREVIEW).assertCountEquals(0)
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.APPEARANCE_STUDIO_OPEN_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_FULLSCREEN_PREVIEW).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_STUDIO_CARD).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_TAB_PAPER).assertIsSelected()
+
+        // Pick Parchment paper while global theme stays CARBON_NIGHT (#254)
+        composeTestRule
+            .onNodeWithTag("${ReaderTestTags.PAPER_PRESET_CHIP_PREFIX}${ReaderPaperPreset.PARCHMENT.name}")
+            .performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(ReaderPaperPreset.PARCHMENT, currentPrefs.readerPaperPreset)
+        assertEquals(Wenku8ThemeMode.CARBON_NIGHT, currentPrefs.themeMode)
+        assertEquals(0, themeChanges)
+
+        // Switch to Text Color tab and choose Sepia Brown day ink (#122), then Reset & Done
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_TAB_INK).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("${ReaderTestTags.APPEARANCE_INK_SWATCH_PREFIX}sepia_brown").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(0xFF3B2E1EL, currentPrefs.readerDayTextColorArgb)
+        assertEquals(0L, currentPrefs.readerNightTextColorArgb)
+
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_STUDIO_RESET_BUTTON).assertIsEnabled().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(0L, currentPrefs.readerDayTextColorArgb)
+
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_STUDIO_DONE_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.APPEARANCE_FULLSCREEN_PREVIEW).assertCountEquals(0)
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.APPEARANCE_STUDIO_OPEN_BUTTON).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w1280dp-h900dp")
+    fun readerTypographySubscreen_onExpandedTablet_expandsAllFourSliderCapsToGlobalMax() {
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme {
+                ProfileSettingsSubscreen(
+                    section = ProfileSettingsSection.READER_TYPOGRAPHY,
+                    preferences = Wenku8UserPreferences(),
+                    onNavigateBack = {},
+                    onThemeModeSelected = {},
+                    onDefaultHomeSelected = {},
+                    onAppLanguageSelected = {},
+                    onEinkModeChanged = {},
+                    onReaderTypographyChanged = { _, _, _, _ -> },
+                    onReaderCustomFontPathChanged = {},
+                    onReaderCustomBackgroundPathChanged = {},
+                    onVolumeKeyPagingChanged = {},
+                )
+            }
+        }
+
+        fun sliderRangeOf(tag: String): ClosedFloatingPointRange<Float> {
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(tag))
+            return composeTestRule
+                .onNodeWithTag(tag)
+                .fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.ProgressBarRangeInfo]
+                .range
+        }
+
+        assertEquals(8f..72f, sliderRangeOf(ProfileStudioTestTags.FONT_SIZE_SLIDER))
+        assertEquals(0f..64f, sliderRangeOf(ProfileStudioTestTags.LINE_DIST_SLIDER))
+        assertEquals(0f..96f, sliderRangeOf(ProfileStudioTestTags.PARA_DIST_SLIDER))
+        assertEquals(0f..96f, sliderRangeOf(ProfileStudioTestTags.EDGE_DIST_SLIDER))
+    }
+
+    @Test
+    fun fastCacheCleanPreservesNonBookshelfNovelsOwningReadingProgressOrBookmarks() =
+        runTest(UnconfinedTestDispatcher()) {
+            val db = buildFileBackedDb("cache_clean_progress_safety")
+            try {
+                val cacheDir = tempFolder.newFolder("safety_cache_root")
+                val filesDir = tempFolder.newFolder("safety_files_root")
+
+                db.novelDao().upsertNovel(NovelEntity(aid = 2002, title = "纯临时浏览作品", inBookshelf = false))
+                db.novelDao().upsertNovel(NovelEntity(aid = 2003, title = "非书架但有进度", inBookshelf = false))
+                db.novelDao().upsertNovel(NovelEntity(aid = 2004, title = "非书架但有书签", inBookshelf = false))
+
+                db.readingProgressDao().upsertProgress(
+                    ReadingProgressEntity(
+                        aid = 2003,
+                        vid = 30000,
+                        cid = 30001,
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一章",
+                        paragraphIndex = 6,
+                        charOffset = 2,
+                        legacyScrollPx = 0,
+                        progressPermille = 320,
+                        updatedAtMs = 5_000L,
+                    ),
+                )
+                db.bookmarkNoteDao().upsertBookmarkNote(
+                    BookmarkNoteEntity(
+                        aid = 2004,
+                        vid = 40000,
+                        cid = 40001,
+                        chapterTitle = "序章",
+                        startParagraph = 1,
+                        startChar = 0,
+                        endParagraph = 1,
+                        endChar = 8,
+                        snippetText = "重要摘录",
+                        noteMarkdown = "我的笔记",
+                        createdAtMs = 6_000L,
+                    ),
+                )
+
+                assertEquals(1, db.novelDao().countNonBookshelfNovels())
+
+                val repo = StorageAndCacheRepository(
+                    database = db,
+                    cacheRootProvider = { cacheDir },
+                    assetRootsProvider = { listOf(filesDir) },
+                    ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+                )
+                val summary = repo.runFastCacheClean()
+                assertEquals(1, summary.prunedTransientNovelRows)
+                assertNull("Pure transient browse row should be pruned", db.novelDao().getNovelByAid(2002))
+                assertNotNull("Non-bookshelf novel with reading progress MUST survive fast clean", db.novelDao().getNovelByAid(2003))
+                assertNotNull("Reading progress MUST survive fast clean", db.readingProgressDao().getProgressForNovel(2003))
+                assertNotNull("Non-bookshelf novel with bookmarks MUST survive fast clean", db.novelDao().getNovelByAid(2004))
+                assertEquals(1, db.bookmarkNoteDao().observeTotalBookmarkNoteCount().first())
+            } finally {
+                db.close()
+            }
+        }
+
+    @Test
+    fun storageSettingsDisplaysInternalLegacyRecoveryRowAndRecoversUnmigratedDataSafely() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = buildFileBackedDb("storage_internal_legacy_ui")
+        val testScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Unconfined,
+        )
+        try {
+            val internalFilesDir = tempFolder.newFolder("ui_legacy_internal_files")
+            val savesDir = File(internalFilesDir, "saves").apply { mkdirs() }
+            File(savesDir, "bookshelf_local.wk8").writeText("1306")
+            File(savesDir, "read_saves_v1.wk8").writeText("1306:41000:41005:7:2")
+
+            val prefsRepo = UserPreferencesRepository(
+                PreferenceDataStoreFactory.create(scope = testScope) {
+                    tempFolder.newFile("ui_legacy_prefs.preferences_pb")
+                },
+            )
+            val migrator = LegacyV1StorageMigrator(db, prefsRepo)
+            val coordinator = LegacyMigrationCoordinator(
+                appContext = context,
+                applicationScope = testScope,
+                migrator = migrator,
+                userPreferencesRepository = prefsRepo,
+                assetRootsProvider = { listOf(internalFilesDir) },
+            )
+
+            composeTestRule.setContent {
+                Wenku8ExpressiveTheme {
+                    ProfileSettingsSubscreen(
+                        section = ProfileSettingsSection.STORAGE_AND_BACKUP,
+                        preferences = Wenku8UserPreferences(),
+                        onNavigateBack = {},
+                        onThemeModeSelected = {},
+                        onDefaultHomeSelected = {},
+                        onAppLanguageSelected = {},
+                        onEinkModeChanged = {},
+                        onReaderTypographyChanged = { _, _, _, _ -> },
+                        onReaderCustomFontPathChanged = {},
+                        onReaderCustomBackgroundPathChanged = {},
+                        onVolumeKeyPagingChanged = {},
+                        legacyV1StorageMigrator = migrator,
+                        legacyMigrationCoordinator = coordinator,
+                    )
+                }
+            }
+
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                coordinator.internalGapReportFlow.value?.hasAnyLegacyFiles == true
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.IMPORT_LEGACY_INTERNAL_BUTTON))
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.IMPORT_LEGACY_INTERNAL_BUTTON)
+                .assertIsDisplayed()
+                .assertIsEnabled()
+                .performClick()
+
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                composeTestRule.onAllNodesWithTag(ProfileStudioTestTags.STORAGE_STATUS_BANNER)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.STORAGE_STATUS_BANNER))
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.STORAGE_STATUS_BANNER)
+                .assertIsDisplayed()
+
+            val recovered = kotlinx.coroutines.runBlocking {
+                db.readingProgressDao().getProgressForNovel(1306)
+            }
+            assertNotNull(recovered)
+            assertEquals(41005, recovered!!.cid)
+            assertEquals(7, recovered.paragraphIndex)
+            assertEquals(2, recovered.charOffset)
+        } finally {
+            testScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            db.close()
+        }
+    }
+
+    @Test
+    fun safPickerHelper_handlesSuccess_activityNotFound_andGenericFailure() {
+        var received: String? = null
+        assertEquals(
+            SafPickerLaunchResult.LAUNCHED,
+            launchSafPickerSafely("backup.zip") { received = it },
+        )
+        assertEquals("backup.zip", received)
+
+        assertEquals(
+            SafPickerLaunchResult.NO_PICKER_ACTIVITY,
+            launchSafPickerSafely(null) {
+                throw ActivityNotFoundException("No Activity found to handle Intent { act=android.intent.action.OPEN_DOCUMENT_TREE }")
+            },
+        )
+        assertEquals(
+            SafPickerLaunchResult.FAILED,
+            launchSafPickerSafely(arrayOf("*/*")) {
+                throw SecurityException("Broken OEM DocumentsUI")
+            },
+        )
+    }
+
+    @Test
+    fun storageAndBackupSettings_missingDocumentsUi_showsStatusBannerInsteadOfCrashing() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = buildFileBackedDb("storage_saf_missing_ui")
+        val testScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Unconfined,
+        )
+        val launchAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val throwingRegistryOwner = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry: ActivityResultRegistry = object : ActivityResultRegistry() {
+                override fun <I : Any?, O : Any?> onLaunch(
+                    requestCode: Int,
+                    contract: ActivityResultContract<I, O>,
+                    input: I,
+                    options: ActivityOptionsCompat?,
+                ) {
+                    launchAttempts.incrementAndGet()
+                    throw ActivityNotFoundException("No DocumentsUI installed")
+                }
+            }
+        }
+        try {
+            val prefsRepo = UserPreferencesRepository(
+                PreferenceDataStoreFactory.create(scope = testScope) {
+                    tempFolder.newFile("saf_missing_prefs.preferences_pb")
+                },
+            )
+            val cacheDir = tempFolder.newFolder("saf_missing_cache")
+            val filesDir = tempFolder.newFolder("saf_missing_files")
+            val backupRepo = BackupArchiveRepository(
+                database = db,
+                userPreferencesRepository = prefsRepo,
+                cacheRootProvider = { cacheDir },
+                assetRootsProvider = { listOf(filesDir) },
+                ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+            )
+            val migrator = LegacyV1StorageMigrator(db, prefsRepo)
+
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides throwingRegistryOwner) {
+                    Wenku8ExpressiveTheme {
+                        ProfileSettingsSubscreen(
+                            section = ProfileSettingsSection.STORAGE_AND_BACKUP,
+                            preferences = Wenku8UserPreferences(),
+                            onNavigateBack = {},
+                            onThemeModeSelected = {},
+                            onDefaultHomeSelected = {},
+                            onAppLanguageSelected = {},
+                            onEinkModeChanged = {},
+                            onReaderTypographyChanged = { _, _, _, _ -> },
+                            onReaderCustomFontPathChanged = {},
+                            onReaderCustomBackgroundPathChanged = {},
+                            onVolumeKeyPagingChanged = {},
+                            backupArchiveRepository = backupRepo,
+                            legacyV1StorageMigrator = migrator,
+                        )
+                    }
+                }
+            }
+
+            // 1. Import Backup (ACTION_OPEN_DOCUMENT)
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.IMPORT_BACKUP_BUTTON))
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.IMPORT_BACKUP_BUTTON).performClick()
+            composeTestRule.waitForIdle()
+            assertEquals(1, launchAttempts.get())
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.STORAGE_STATUS_BANNER))
+            composeTestRule.onNodeWithText(context.getString(R.string.saf_file_picker_unavailable))
+                .assertIsDisplayed()
+
+            // 2. Import Legacy Folder (ACTION_OPEN_DOCUMENT_TREE)
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.IMPORT_LEGACY_SAF_BUTTON))
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.IMPORT_LEGACY_SAF_BUTTON).performClick()
+            composeTestRule.waitForIdle()
+            assertEquals(2, launchAttempts.get())
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.STORAGE_STATUS_BANNER))
+            composeTestRule.onNodeWithText(context.getString(R.string.saf_folder_picker_unavailable))
+                .assertIsDisplayed()
+
+            // 3. Export Backup (ACTION_CREATE_DOCUMENT)
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.EXPORT_BACKUP_BUTTON))
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.EXPORT_BACKUP_BUTTON).performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithText(context.getString(R.string.profile_backup_mode_light_title))
+                .performClick()
+            composeTestRule.waitForIdle()
+            assertEquals(3, launchAttempts.get())
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.STORAGE_STATUS_BANNER))
+            composeTestRule.onNodeWithText(context.getString(R.string.saf_file_picker_unavailable))
+                .assertIsDisplayed()
+        } finally {
+            testScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            db.close()
+        }
+    }
+
+    @Test
+    fun readerTypographySettings_missingDocumentsUi_showsInlineErrorInsteadOfCrashing() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val launchAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val throwingRegistryOwner = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry: ActivityResultRegistry = object : ActivityResultRegistry() {
+                override fun <I : Any?, O : Any?> onLaunch(
+                    requestCode: Int,
+                    contract: ActivityResultContract<I, O>,
+                    input: I,
+                    options: ActivityOptionsCompat?,
+                ) {
+                    launchAttempts.incrementAndGet()
+                    throw ActivityNotFoundException("No DocumentsUI installed")
+                }
+            }
+        }
+
+        val testDb = buildFileBackedDb("missing_docs_ui_reader_typography")
+        val testStorageRepo = StorageAndCacheRepository(
+            database = testDb,
+            cacheRootProvider = { tempFolder.newFolder("missing_docs_cache") },
+            assetRootsProvider = { listOf(tempFolder.newFolder("missing_docs_files")) },
+        )
+        try {
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides throwingRegistryOwner) {
+                    Wenku8ExpressiveTheme {
+                        ProfileSettingsSubscreen(
+                            section = ProfileSettingsSection.READER_TYPOGRAPHY,
+                            preferences = Wenku8UserPreferences(),
+                            onNavigateBack = {},
+                            onThemeModeSelected = {},
+                            onDefaultHomeSelected = {},
+                            onAppLanguageSelected = {},
+                            onEinkModeChanged = {},
+                            onReaderTypographyChanged = { _, _, _, _ -> },
+                            onReaderCustomFontPathChanged = {},
+                            onReaderCustomBackgroundPathChanged = {},
+                            onVolumeKeyPagingChanged = {},
+                            storageAndCacheRepository = testStorageRepo,
+                        )
+                    }
+                }
+            }
+
+            val noPickerText = context.getString(R.string.saf_file_picker_unavailable)
+            val fontPickText = context.getString(R.string.profile_reader_font_pick)
+            val fontDefaultText = context.getString(R.string.profile_reader_font_default)
+
+            // 1. Custom font picker (ACTION_OPEN_DOCUMENT)
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.APPEARANCE_STUDIO_OPEN_BUTTON))
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasText(fontPickText))
+            composeTestRule.onNodeWithText(fontPickText).performClick()
+            composeTestRule.waitForIdle()
+            assertEquals(1, launchAttempts.get())
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasText(noPickerText))
+            composeTestRule.onNodeWithText(noPickerText).assertIsDisplayed()
+
+            // Clear inline error by selecting default font, then verify fullscreen appearance studio picker handles missing SAF cleanly.
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasText(fontDefaultText))
+            composeTestRule.onNodeWithText(fontDefaultText).performClick()
+            composeTestRule.waitForIdle()
+
+            // 2. Custom background picker inside fullscreen appearance studio (ACTION_OPEN_DOCUMENT)
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.APPEARANCE_STUDIO_OPEN_BUTTON))
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.APPEARANCE_STUDIO_OPEN_BUTTON).performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_PICK_BG_BUTTON).performClick()
+            composeTestRule.waitForIdle()
+            assertEquals(2, launchAttempts.get())
+            composeTestRule.onNodeWithText(noPickerText).assertIsDisplayed()
+        } finally {
+            testDb.close()
+        }
+    }
+
+    @Test
+    fun backupArchive_roundTripsDecoupledReaderAppearanceAndCustomInk() = runTest(UnconfinedTestDispatcher()) {
+        val sourceDb = buildFileBackedDb("appearance_backup_src")
+        val destDb = buildFileBackedDb("appearance_backup_dst")
+        try {
+            val sourceFilesDir = tempFolder.newFolder("appearance_src_files")
+            val sourceCacheDir = tempFolder.newFolder("appearance_src_cache")
+            val destFilesDir = tempFolder.newFolder("appearance_dst_files")
+            val destCacheDir = tempFolder.newFolder("appearance_dst_cache")
+
+            val sourceBgFile = File(File(sourceFilesDir, "custom").apply { mkdirs() }, "reader_background").apply {
+                writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+            }
+
+            val sourcePrefsRepo = UserPreferencesRepository(
+                PreferenceDataStoreFactory.create(scope = backgroundScope) {
+                    File(tempFolder.newFolder("appearance_src_prefs"), "src.preferences_pb")
+                },
+            )
+            val destPrefsRepo = UserPreferencesRepository(
+                PreferenceDataStoreFactory.create(scope = backgroundScope) {
+                    File(tempFolder.newFolder("appearance_dst_prefs"), "dst.preferences_pb")
+                },
+            )
+
+            sourcePrefsRepo.setThemeMode(Wenku8ThemeMode.CARBON_NIGHT)
+            sourcePrefsRepo.setReaderAppearanceConfig(
+                org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig(
+                    paperPreset = ReaderPaperPreset.PARCHMENT,
+                    customBackgroundPath = sourceBgFile.absolutePath,
+                    customBackgroundEnabled = true,
+                    customBackgroundIsDark = true,
+                    customBackgroundScrimLevel = org.mewx.wenku8.reader.model.ReaderBackgroundScrimLevel.NONE,
+                    dayTextColorArgb = 0xFF3B2E1EL,
+                    nightTextColorArgb = 0xFFFFFFFFL,
+                ),
+            )
+
+            val sourceBackupRepo = BackupArchiveRepository(
+                database = sourceDb,
+                userPreferencesRepository = sourcePrefsRepo,
+                cacheRootProvider = { sourceCacheDir },
+                assetRootsProvider = { listOf(sourceFilesDir) },
+                ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            )
+            val destBackupRepo = BackupArchiveRepository(
+                database = destDb,
+                userPreferencesRepository = destPrefsRepo,
+                cacheRootProvider = { destCacheDir },
+                assetRootsProvider = { listOf(destFilesDir) },
+                ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            )
+
+            val zipBytes = ByteArrayOutputStream().also { out ->
+                assertTrue(sourceBackupRepo.exportBackupArchive(BackupArchiveMode.LIGHT_SAVE, out).isSuccess)
+            }.toByteArray()
+
+            val importRes = destBackupRepo.importBackupArchiveSmartMerge(ByteArrayInputStream(zipBytes))
+            assertTrue("Import must succeed: ${importRes.exceptionOrNull()}", importRes.isSuccess)
+
+            val restored = destPrefsRepo.preferencesFlow.first()
+            assertEquals(Wenku8ThemeMode.CARBON_NIGHT, restored.themeMode)
+            assertEquals(ReaderPaperPreset.PARCHMENT, restored.readerPaperPreset)
+            assertTrue(restored.readerCustomBackgroundEnabled)
+            assertTrue(restored.readerCustomBackgroundIsDark)
+            assertEquals(
+                org.mewx.wenku8.reader.model.ReaderBackgroundScrimLevel.NONE,
+                restored.readerCustomBackgroundScrimLevel,
+            )
+            assertEquals(0xFF3B2E1EL, restored.readerDayTextColorArgb)
+            assertEquals(0xFFFFFFFFL, restored.readerNightTextColorArgb)
+            assertTrue(File(restored.readerCustomBackgroundPath).isFile)
+        } finally {
+            sourceDb.close()
+            destDb.close()
+        }
+    }
+
+    @Test
+    fun backupContentUriHelpers_catchFileNotFoundExceptionFromCloudSafProvider() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = buildFileBackedDb("saf_cloud_error")
+        val authority = "org.mewx.wenku8.test.broken_cloud_saf"
+        val failingProvider = object : ContentProvider() {
+            override fun onCreate(): Boolean = true
+            override fun query(
+                uri: Uri,
+                projection: Array<out String>?,
+                selection: String?,
+                selectionArgs: Array<out String>?,
+                sortOrder: String?,
+            ): Cursor? = null
+            override fun getType(uri: Uri): String? = "application/zip"
+            override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+            override fun update(
+                uri: Uri,
+                values: ContentValues?,
+                selection: String?,
+                selectionArgs: Array<out String>?,
+            ): Int = 0
+            override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                throw FileNotFoundException("tnh: Cello error 8.")
+            }
+        }
+        failingProvider.attachInfo(context, ProviderInfo().apply { this.authority = authority })
+        ShadowContentResolver.registerProviderInternal(authority, failingProvider)
+
+        try {
+            val prefsRepo = UserPreferencesRepository(
+                PreferenceDataStoreFactory.create(scope = backgroundScope) {
+                    tempFolder.newFile("cloud_saf_prefs.preferences_pb")
+                },
+            )
+            val backupRepo = BackupArchiveRepository(
+                database = db,
+                userPreferencesRepository = prefsRepo,
+                cacheRootProvider = { tempFolder.newFolder("cloud_saf_cache") },
+                assetRootsProvider = { listOf(tempFolder.newFolder("cloud_saf_files")) },
+                ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            )
+            val cloudUri = Uri.parse("content://$authority/document/backup.zip")
+
+            val importResult = importBackupArchiveFromContentUri(
+                contentResolver = context.contentResolver,
+                uri = cloudUri,
+                backupArchiveRepository = backupRepo,
+                ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            )
+            assertTrue("Cloud FileNotFoundException on import must fail cleanly", importResult.isFailure)
+            assertTrue(importResult.exceptionOrNull() is FileNotFoundException)
+
+            val exportResult = exportBackupArchiveToContentUri(
+                contentResolver = context.contentResolver,
+                uri = cloudUri,
+                mode = BackupArchiveMode.LIGHT_SAVE,
+                backupArchiveRepository = backupRepo,
+                ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            )
+            assertTrue("Cloud FileNotFoundException on export must fail cleanly", exportResult.isFailure)
+            assertTrue(exportResult.exceptionOrNull() is FileNotFoundException)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun storageSettings_applicationScopedBackupExportAndImport_surviveLeavingCompositionAndReportOutcome() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = buildFileBackedDb("app_scoped_backup_lifecycle")
+        val backupFile = tempFolder.newFile("app_scoped_backup.wk8backup.zip")
+        val authority = "org.mewx.wenku8.test.gated_backup_saf"
+        val exportUri = Uri.parse("content://$authority/export/backup.zip")
+        val importUri = Uri.parse("content://$authority/import/backup.zip")
+
+        val exportEntered = java.util.concurrent.CountDownLatch(1)
+        val exportRelease = java.util.concurrent.CountDownLatch(1)
+        val importEntered = java.util.concurrent.CountDownLatch(1)
+        val importRelease = java.util.concurrent.CountDownLatch(1)
+
+        val gatedProvider = object : ContentProvider() {
+            override fun onCreate(): Boolean = true
+            override fun query(
+                uri: Uri,
+                projection: Array<out String>?,
+                selection: String?,
+                selectionArgs: Array<out String>?,
+                sortOrder: String?,
+            ): Cursor? = null
+            override fun getType(uri: Uri): String? = "application/zip"
+            override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+            override fun update(
+                uri: Uri,
+                values: ContentValues?,
+                selection: String?,
+                selectionArgs: Array<out String>?,
+            ): Int = 0
+            override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                return if (mode.contains("w")) {
+                    exportEntered.countDown()
+                    assertTrue(
+                        "Timed out waiting for exportRelease",
+                        exportRelease.await(10, java.util.concurrent.TimeUnit.SECONDS),
+                    )
+                    ParcelFileDescriptor.open(
+                        backupFile,
+                        ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE,
+                    )
+                } else {
+                    importEntered.countDown()
+                    assertTrue(
+                        "Timed out waiting for importRelease",
+                        importRelease.await(10, java.util.concurrent.TimeUnit.SECONDS),
+                    )
+                    ParcelFileDescriptor.open(backupFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                }
+            }
+        }
+        gatedProvider.attachInfo(context, ProviderInfo().apply { this.authority = authority })
+        ShadowContentResolver.registerProviderInternal(authority, gatedProvider)
+
+        val appScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+        )
+        try {
+            kotlinx.coroutines.runBlocking {
+                db.novelDao().upsertNovel(
+                    NovelEntity(aid = 1306, title = "奇诺之旅", inBookshelf = true, metaSyncedAtMs = 1_000L),
+                )
+                db.readingProgressDao().upsertProgress(
+                    ReadingProgressEntity(aid = 1306, vid = 10, cid = 101, progressPermille = 500, updatedAtMs = 5_000L),
+                )
+            }
+            val prefsRepo = UserPreferencesRepository(
+                PreferenceDataStoreFactory.create(scope = appScope) {
+                    tempFolder.newFile("app_scoped_backup_prefs.preferences_pb")
+                },
+            )
+            val cacheDir = tempFolder.newFolder("app_scoped_backup_cache")
+            val filesDir = tempFolder.newFolder("app_scoped_backup_files")
+            val backupRepo = BackupArchiveRepository(
+                database = db,
+                userPreferencesRepository = prefsRepo,
+                cacheRootProvider = { cacheDir },
+                assetRootsProvider = { listOf(filesDir) },
+                ioDispatcher = kotlinx.coroutines.Dispatchers.IO,
+                applicationScope = appScope,
+            )
+
+            val dispatchingRegistryOwner = object : ActivityResultRegistryOwner {
+                override val activityResultRegistry: ActivityResultRegistry = object : ActivityResultRegistry() {
+                    override fun <I : Any?, O : Any?> onLaunch(
+                        requestCode: Int,
+                        contract: ActivityResultContract<I, O>,
+                        input: I,
+                        options: ActivityOptionsCompat?,
+                    ) {
+                        when (contract) {
+                            is androidx.activity.result.contract.ActivityResultContracts.CreateDocument ->
+                                dispatchResult(requestCode, exportUri)
+
+                            is androidx.activity.result.contract.ActivityResultContracts.OpenDocument ->
+                                dispatchResult(requestCode, importUri)
+                        }
+                    }
+                }
+            }
+
+            var showStorageScreen by mutableStateOf(true)
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides dispatchingRegistryOwner) {
+                    Wenku8ExpressiveTheme {
+                        if (showStorageScreen) {
+                            ProfileSettingsSubscreen(
+                                section = ProfileSettingsSection.STORAGE_AND_BACKUP,
+                                preferences = Wenku8UserPreferences(),
+                                onNavigateBack = { showStorageScreen = false },
+                                onThemeModeSelected = {},
+                                onDefaultHomeSelected = {},
+                                onAppLanguageSelected = {},
+                                onEinkModeChanged = {},
+                                onReaderTypographyChanged = { _, _, _, _ -> },
+                                onReaderCustomFontPathChanged = {},
+                                onReaderCustomBackgroundPathChanged = {},
+                                onVolumeKeyPagingChanged = {},
+                                backupArchiveRepository = backupRepo,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 1. Trigger export and verify progress banner + disabled buttons + duplicate call rejection.
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.EXPORT_BACKUP_BUTTON))
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.EXPORT_BACKUP_BUTTON).performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithText(context.getString(R.string.profile_backup_mode_light_title))
+                .performClick()
+            assertTrue(
+                "Timed out waiting for export to enter ContentProvider",
+                exportEntered.await(5, java.util.concurrent.TimeUnit.SECONDS),
+            )
+            assertEquals(BackupArchiveActiveOperation.EXPORTING, backupRepo.activeOperationFlow.value)
+            assertNull(
+                "Duplicate export while active must be ignored",
+                backupRepo.startExportToContentUri(
+                    contentResolver = context.contentResolver,
+                    uri = exportUri,
+                    mode = BackupArchiveMode.LIGHT_SAVE,
+                ),
+            )
+
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.BACKUP_PROGRESS_BANNER))
+            composeTestRule.onNodeWithText(context.getString(R.string.profile_backup_export_running))
+                .assertIsDisplayed()
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.EXPORT_BACKUP_BUTTON))
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.EXPORT_BACKUP_BUTTON).assertIsNotEnabled()
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.IMPORT_BACKUP_BUTTON).assertIsNotEnabled()
+
+            // 2. Leave composition mid-export (simulating pressing Back): export must complete intact!
+            showStorageScreen = false
+            composeTestRule.waitForIdle()
+
+            exportRelease.countDown()
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                backupRepo.activeOperationFlow.value == null &&
+                    backupRepo.operationOutcomeFlow.value != null
+            }
+            assertTrue(
+                "Expected ExportSucceeded, got ${backupRepo.operationOutcomeFlow.value}",
+                backupRepo.operationOutcomeFlow.value is BackupArchiveOperationOutcome.ExportSucceeded,
+            )
+            val zipEntries = listZipEntryNames(backupFile.readBytes())
+            assertTrue(
+                "Exported backup archive must contain manifest.json after leaving composition",
+                BackupArchiveRepository.ENTRY_MANIFEST_JSON in zipEntries,
+            )
+
+            // 3. Re-enter Storage & Backup: outcome banner must be shown and consumed, buttons re-enabled.
+            showStorageScreen = true
+            composeTestRule.waitForIdle()
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                composeTestRule
+                    .onAllNodesWithTag(ProfileStudioTestTags.STORAGE_STATUS_BANNER)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty() &&
+                    backupRepo.operationOutcomeFlow.value == null
+            }
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.STORAGE_STATUS_BANNER))
+            composeTestRule.onNodeWithText("已导出备份归档", substring = true).assertIsDisplayed()
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.IMPORT_BACKUP_BUTTON))
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.IMPORT_BACKUP_BUTTON).assertIsEnabled()
+
+            // 4. Trigger import, leave composition mid-import, and verify smart merge completes and reports on return.
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.IMPORT_BACKUP_BUTTON).performClick()
+            assertTrue(
+                "Timed out waiting for import to enter ContentProvider",
+                importEntered.await(5, java.util.concurrent.TimeUnit.SECONDS),
+            )
+            assertEquals(BackupArchiveActiveOperation.IMPORTING, backupRepo.activeOperationFlow.value)
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.BACKUP_PROGRESS_BANNER))
+            composeTestRule.onNodeWithText(context.getString(R.string.profile_backup_import_running))
+                .assertIsDisplayed()
+
+            showStorageScreen = false
+            composeTestRule.waitForIdle()
+
+            importRelease.countDown()
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                backupRepo.activeOperationFlow.value == null &&
+                    backupRepo.operationOutcomeFlow.value != null
+            }
+            assertTrue(
+                "Expected ImportSucceeded, got ${backupRepo.operationOutcomeFlow.value}",
+                backupRepo.operationOutcomeFlow.value is BackupArchiveOperationOutcome.ImportSucceeded,
+            )
+
+            showStorageScreen = true
+            composeTestRule.waitForIdle()
+            composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+                composeTestRule
+                    .onAllNodesWithTag(ProfileStudioTestTags.STORAGE_STATUS_BANNER)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty() &&
+                    backupRepo.operationOutcomeFlow.value == null
+            }
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.STORAGE_STATUS_BANNER))
+            composeTestRule.onNodeWithText("智能合并完成", substring = true).assertIsDisplayed()
+        } finally {
+            exportRelease.countDown()
+            importRelease.countDown()
+            appScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            db.close()
+        }
+    }
+
     class MultiWindowTestActivity : Activity() {
         var inMultiWindow: Boolean = false
         override fun isInMultiWindowMode(): Boolean = inMultiWindow
@@ -2086,6 +3506,29 @@ class ProfileAndBackupTest {
                 }
             }
             for ((name, bytes) in extraEntries) {
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(bytes)
+                zos.closeEntry()
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private fun replaceZipEntries(baseZip: ByteArray, replacements: Map<String, ByteArray>): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zos ->
+            ZipInputStream(ByteArrayInputStream(baseZip)).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    if (entry.name !in replacements) {
+                        zos.putNextEntry(ZipEntry(entry.name))
+                        zis.copyTo(zos)
+                        zos.closeEntry()
+                    }
+                    zis.closeEntry()
+                }
+            }
+            for ((name, bytes) in replacements) {
                 zos.putNextEntry(ZipEntry(name))
                 zos.write(bytes)
                 zos.closeEntry()

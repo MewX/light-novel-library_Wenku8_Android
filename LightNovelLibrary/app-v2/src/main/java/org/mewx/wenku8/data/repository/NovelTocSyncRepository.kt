@@ -141,7 +141,8 @@ class NovelTocSyncRepository(
                 val updatedOwner = tocDao.findVolumeOwnerForChapter(aid = aid, cid = savedProgress.cid)
                 if (updatedOwner != null &&
                     (updatedOwner.vid != savedProgress.vid ||
-                        updatedOwner.volumeTitle != savedProgress.volumeTitle)
+                        updatedOwner.volumeTitle != savedProgress.volumeTitle ||
+                        updatedOwner.chapterTitle != savedProgress.chapterTitle)
                 ) {
                     readingProgressDao.healVolumeOwner(
                         aid = aid,
