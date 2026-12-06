@@ -2462,14 +2462,15 @@ fun ArtbookLightboxOverlay(
                                     }
                                     .testTag("${ArtbookTestTags.THUMBNAIL_PREFIX}$thumbIdx"),
                             ) {
-                                androidx.compose.runtime.key(thumbnailRefreshEpoch, imageUrls[thumbIdx]) {
-                                    val thumbRetryState = rememberViewportAwareImageRetryState(
-                                        requestKey = thumbnailRefreshEpoch to imageUrls[thumbIdx],
-                                    )
+                                val thumbRetryState = rememberViewportAwareImageRetryState(
+                                    requestKey = thumbnailRefreshEpoch to imageUrls[thumbIdx],
+                                )
+                                val thumbAppliedEpoch = thumbRetryState.appliedEpoch
+                                androidx.compose.runtime.key(thumbnailRefreshEpoch, imageUrls[thumbIdx], thumbAppliedEpoch) {
                                     AsyncImage(
                                         model = WenkuImageRequests.rememberIllustrationImageRequest(
                                             imageUrl = imageUrls[thumbIdx],
-                                            retryEpoch = thumbRetryState.appliedEpoch,
+                                            retryEpoch = thumbAppliedEpoch,
                                         ),
                                         contentDescription = "插图 ${thumbIdx + 1}",
                                         contentScale = ContentScale.Crop,

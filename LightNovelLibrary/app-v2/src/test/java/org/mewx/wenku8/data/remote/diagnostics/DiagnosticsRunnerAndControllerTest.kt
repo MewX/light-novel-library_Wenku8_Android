@@ -1299,6 +1299,103 @@ class DiagnosticsRunnerAndControllerTest {
         assertEquals("162.159.135.99", switched.selectedIpLiteral)
     }
 
+    @Test
+    fun duplicateAutoOptimizeToggleWhileDiscoveryRunningPreservesComparingConnectionsState() = runBlocking {
+        val nowWall = 1_762_740_000_000L
+        val monoClock = AtomicLong(10_000L)
+        val networkFlow = MutableStateFlow(
+            NetworkSnapshot(
+                internalNetworkHandleKey = "cell-dup-toggle",
+                isConnected = true,
+                underlyingTransports = setOf(UnderlyingTransportKind.CELLULAR),
+            ),
+        )
+        val fakeObserver = object : NetworkConnectivityObserver {
+            override fun currentSnapshot(): NetworkSnapshot = networkFlow.value
+            override fun observeDefaultNetworkSnapshots(): Flow<NetworkSnapshot> = networkFlow
+        }
+        val manifestRepo = ManifestRepository(
+            localStore = routingLocalStore,
+            wallClockEpochMillis = { nowWall },
+            monotonicClockMillis = { monoClock.get() },
+        )
+        manifestRepo.ingestManifestPayload(
+            rawJson = """
+                {
+                  "schema": "wenku8-ip-candidates-v1",
+                  "revision": "rev-dup-toggle",
+                  "hostname": "wenku8-relay.mewx.org",
+                  "enabled": true,
+                  "minAppVersionCode": 0,
+                  "rolloutPermille": 1000,
+                  "issuedAt": "2025-11-10T00:00:00Z",
+                  "expiresAt": "2025-11-10T12:00:00Z",
+                  "candidates": [
+                    { "id": "cf-v4-slow-gate", "ip": "162.159.135.77" }
+                  ]
+                }
+            """.trimIndent(),
+            expectedRelayHostname = "wenku8-relay.mewx.org",
+        )
+        val probeGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val transport = object : DiagnosticsProbeTransport {
+            override suspend fun executeProbe(
+                endpoint: ValidatedRelayEndpoint,
+                armConfig: ProbeArmConfig,
+                sampleIndex: Int,
+                explicitNonce: String?,
+            ): ProbeSampleResult {
+                probeGate.await()
+                val candidateId = (armConfig.dnsPolicy as? ProbeDnsPolicy.PinnedCandidate)?.candidateId
+                return syntheticProbeSample(
+                    index = sampleIndex,
+                    armId = armConfig.armId,
+                    candidateId = candidateId,
+                    succeeded = true,
+                    elapsedMs = 70L,
+                    reused = armConfig.armId.startsWith("discover_warm:"),
+                )
+            }
+        }
+        val controller = RelayRouteController(
+            applicationScope = storeScope,
+            endpointResolutionProvider = { DiagnosticsEndpointResolution.Available(testEndpoint) },
+            probeTransport = transport,
+            manifestRepository = manifestRepo,
+            routingLocalStore = routingLocalStore,
+            networkObserver = fakeObserver,
+            autoProbeGapMillis = 0L,
+            initialAutoOptimizeEnabled = false,
+            allowAutoSelectOnEnable = true,
+            monotonicClockMillis = { monoClock.get() },
+            wallClockEpochMillis = { nowWall },
+        )
+
+        // First user toggle launches discovery and enters ComparingConnections
+        controller.onUserToggledAutoOptimize(true)
+        assertTrue(controller.uiState.value is AutoRoutingModeState.ComparingConnections)
+
+        // Second duplicate toggle + DataStore echo while discovery is still in flight MUST NOT
+        // clobber ComparingConnections back to EnabledUsingDefault!
+        controller.onUserToggledAutoOptimize(true)
+        controller.setAutoOptimizeEnabled(true)
+        assertTrue(
+            "Duplicate enable calls while discovery runs must preserve ComparingConnections",
+            controller.uiState.value is AutoRoutingModeState.ComparingConnections,
+        )
+
+        // Release discovery gate -> activates cleanly!
+        probeGate.complete(Unit)
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (System.currentTimeMillis() < deadline &&
+            controller.uiState.value !is AutoRoutingModeState.OptimizedRouteActive
+        ) {
+            Thread.sleep(10L)
+        }
+        assertTrue(controller.uiState.value is AutoRoutingModeState.OptimizedRouteActive)
+        assertTrue(controller.activeEdgeRouteGeneration.value > 0L)
+    }
+
     private fun syntheticProbeSample(
         index: Int,
         armId: String,

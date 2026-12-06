@@ -3700,36 +3700,39 @@ internal fun ReaderInlineIllustrationCard(
             ) {
                 if (hasValidUrl) {
                     val illusRetryState = rememberViewportAwareImageRetryState(requestKey = imageUrl)
-                    AsyncImage(
-                        model = WenkuImageRequests.rememberIllustrationImageRequest(
-                            imageUrl = imageUrl,
-                            retryEpoch = illusRetryState.appliedEpoch,
-                        ),
-                        contentDescription = "插图 ${imageIndexInChapter + 1}",
-                        contentScale = ContentScale.Fit,
-                        onLoading = { illusRetryState.onLoadingStarted() },
-                        onSuccess = { success ->
-                            illusRetryState.onLoadSuccess()
-                            cardBitmapRef[0] = (success.result.image as? BitmapImage)?.bitmap
-                            val ratio = resolveLoadedImageAspectRatio(
-                                imageWidth = success.result.image.width,
-                                imageHeight = success.result.image.height,
-                                painterIntrinsicSize = success.painter.intrinsicSize,
-                            )
-                            if (ratio != null) {
-                                ReaderIllustrationAspectRatioCache.put(imageUrl, ratio)
-                                localLoadedAspectRatio = ratio
-                                latestOnAspectRatioResolved?.invoke(ratio)
-                            }
-                        },
-                        onError = { illusRetryState.onLoadError() },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .trackImageViewportVisibility(illusRetryState)
-                            .graphicsLayer {
-                                alpha = if (isArtworkHiddenForLightbox) 0f else 1f
+                    val illusAppliedEpoch = illusRetryState.appliedEpoch
+                    androidx.compose.runtime.key(illusAppliedEpoch) {
+                        AsyncImage(
+                            model = WenkuImageRequests.rememberIllustrationImageRequest(
+                                imageUrl = imageUrl,
+                                retryEpoch = illusAppliedEpoch,
+                            ),
+                            contentDescription = "插图 ${imageIndexInChapter + 1}",
+                            contentScale = ContentScale.Fit,
+                            onLoading = { illusRetryState.onLoadingStarted() },
+                            onSuccess = { success ->
+                                illusRetryState.onLoadSuccess()
+                                cardBitmapRef[0] = (success.result.image as? BitmapImage)?.bitmap
+                                val ratio = resolveLoadedImageAspectRatio(
+                                    imageWidth = success.result.image.width,
+                                    imageHeight = success.result.image.height,
+                                    painterIntrinsicSize = success.painter.intrinsicSize,
+                                )
+                                if (ratio != null) {
+                                    ReaderIllustrationAspectRatioCache.put(imageUrl, ratio)
+                                    localLoadedAspectRatio = ratio
+                                    latestOnAspectRatioResolved?.invoke(ratio)
+                                }
                             },
-                    )
+                            onError = { illusRetryState.onLoadError() },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .trackImageViewportVisibility(illusRetryState)
+                                .graphicsLayer {
+                                    alpha = if (isArtworkHiddenForLightbox) 0f else 1f
+                                },
+                        )
+                    }
                 }
             }
             if (hasValidUrl) {

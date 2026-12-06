@@ -7,6 +7,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -14,7 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -134,7 +135,7 @@ fun rememberViewportAwareImageRetryState(
 
 internal fun isLayoutCoordinatesVisibleInViewport(coords: LayoutCoordinates): Boolean {
     if (!coords.isAttached) return false
-    val clippedBounds = coords.boundsInWindow(clipBounds = true)
+    val clippedBounds = coords.boundsInRoot()
     if (clippedBounds.width < 1f || clippedBounds.height < 1f) return false
     val rootSize = coords.findRootCoordinates().size
     if (rootSize.width <= 0 || rootSize.height <= 0) return false
@@ -153,6 +154,12 @@ fun Modifier.trackImageViewportVisibility(
 /**
  * Drop-in cover [AsyncImage] wrapper enforcing strictly viewport-only, failed-only auto-reload
  * whenever [LocalImageRouteRetryEpoch] advances after network optimization activates.
+ *
+ * Uses `key(retryState.appliedEpoch)` around [AsyncImage] because Coil 3's default model equality
+ * delegate ignores `ImageRequest.extras`:
+ * - Already-loaded images keep `appliedEpoch` constant (`key` unchanged -> zero recomposition/flash).
+ * - Only visible failed slots advance `appliedEpoch`, triggering a clean fresh Coil fetch on the
+ *   newly activated route while keeping canonical `memoryCacheKey` / `diskCacheKey` intact.
  */
 @Composable
 fun WenkuCoverAsyncImage(
@@ -165,24 +172,27 @@ fun WenkuCoverAsyncImage(
     onSuccess: ((AsyncImagePainter.State.Success) -> Unit)? = null,
 ) {
     val retryState = rememberViewportAwareImageRetryState(requestKey = aid to coverUrl)
+    val appliedEpoch = retryState.appliedEpoch
     val model = WenkuImageRequests.rememberCoverImageRequest(
         aid = aid,
         coverUrl = coverUrl,
         enableCrossfade = enableCrossfade,
-        retryEpoch = retryState.appliedEpoch,
+        retryEpoch = appliedEpoch,
     )
-    AsyncImage(
-        model = model,
-        contentDescription = contentDescription,
-        contentScale = contentScale,
-        onLoading = { retryState.onLoadingStarted() },
-        onSuccess = { state ->
-            retryState.onLoadSuccess()
-            onSuccess?.invoke(state)
-        },
-        onError = { retryState.onLoadError() },
-        modifier = modifier.trackImageViewportVisibility(retryState),
-    )
+    key(appliedEpoch) {
+        AsyncImage(
+            model = model,
+            contentDescription = contentDescription,
+            contentScale = contentScale,
+            onLoading = { retryState.onLoadingStarted() },
+            onSuccess = { state ->
+                retryState.onLoadSuccess()
+                onSuccess?.invoke(state)
+            },
+            onError = { retryState.onLoadError() },
+            modifier = modifier.trackImageViewportVisibility(retryState),
+        )
+    }
 }
 
 /**
