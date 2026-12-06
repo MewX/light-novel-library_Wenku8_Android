@@ -106,6 +106,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -157,11 +158,16 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.mewx.wenku8.R
 import org.mewx.wenku8.Wenku8V2Application
+import org.mewx.wenku8.data.media.ImageLoadFailureKind
+import org.mewx.wenku8.data.media.ImageLoadHealthMonitor
+import org.mewx.wenku8.data.media.LocalImageRouteRetryEpoch
 import org.mewx.wenku8.data.media.OfflineFirstWenkuImageFetcher
 import org.mewx.wenku8.data.media.WenkuHttpsRedirectUpgradeInterceptor
 import org.mewx.wenku8.data.media.WenkuImageRequests
 import org.mewx.wenku8.data.media.WenkuImageUrlPolicy
 import org.mewx.wenku8.data.media.WenkuImageValidator
+import org.mewx.wenku8.data.media.rememberViewportAwareImageRetryState
+import org.mewx.wenku8.data.media.trackImageViewportVisibility
 import org.mewx.wenku8.data.remote.diagnostics.IpAddressFamily
 import org.mewx.wenku8.data.remote.parser.WenkuXmlParsers
 import org.mewx.wenku8.data.remote.transport.CloudflareAcceleratedCallFactory
@@ -235,6 +241,7 @@ data class ArtbookLoadFailure(
     val stageDetail: String,
     val routeLabel: String,
     val host: String?,
+    val httpStatusCode: Int? = null,
 ) {
     fun formatDiagnosticSummary(): String = buildString {
         append("阶段: ").append(stageDetail)
@@ -583,6 +590,7 @@ object ArtbookImageFileResolver {
         callFactoryOverride: Call.Factory? = null,
         offlineCheckOverride: (() -> Boolean)? = null,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        imageLoadHealthMonitor: ImageLoadHealthMonitor? = null,
     ): ArtbookImageResolutionResult = withContext(ioDispatcher) {
         val trimmed = imageUrl.trim()
         if (trimmed.isEmpty()) {
@@ -748,52 +756,88 @@ object ArtbookImageFileResolver {
             else -> "系统默认 DNS"
         }
 
-        val primaryAttempt = downloadAndValidateToFile(
-            callFactory = primaryFactory,
-            url = requestUrl,
-            cacheDir = cacheDir,
-            safeName = safeName,
-            targetFile = cachedFile,
-            routeLabel = primaryRouteLabel,
-            fallbackRawHost = rawHost,
-            fallbackSchemeAndHost = schemeAndHost,
-        )
-        if (primaryAttempt.result is ArtbookImageResolutionResult.Success) {
-            if (forceNetworkRefresh || healedCorruptLocalCache) {
-                WenkuImageValidator.evictCoilCachesForUrl(context.applicationContext, trimmed)
-            }
-            return@withContext primaryAttempt.result
+        val healthMonitor = imageLoadHealthMonitor ?: if (callFactoryOverride == null) {
+            (context.applicationContext as? Wenku8V2Application)
+                ?.appContainer
+                ?.imageLoadHealthMonitor
+        } else {
+            null
         }
-
-        // If a pinned Cloudflare edge received HTTP headers and then failed during body streaming,
-        // truncation, non-image payload, or decode, report the body failure (immediately cooling
-        // down flaky cellular IPv6 edges) and transparently retry ONCE over System DNS Happy Eyeballs!
-        // Pre-header failures already fell back inside `CloudflareAcceleratedCallFactory`.
-        if (cfFactory != null && pinnedFamily != null && primaryAttempt.sawResponseHeaders) {
-            val failedRawHost = primaryAttempt.observedRawHost ?: rawHost
-            if (!failedRawHost.isNullOrBlank()) {
-                cfFactory.reportPinnedBodyReadFailure(failedRawHost, pinnedFamily)
-            }
-            val fallbackRouteLabel = "优选 ${pinnedFamily.wireLabel.uppercase(Locale.ROOT)} (已回退系统 DNS)"
-            val fallbackAttempt = downloadAndValidateToFile(
-                callFactory = Call.Factory { cfFactory.newDirectSystemDnsCall(it) },
+        healthMonitor?.onLoadStarted(requestUrl)
+        val finalResult = try {
+            val primaryAttempt = downloadAndValidateToFile(
+                callFactory = primaryFactory,
                 url = requestUrl,
                 cacheDir = cacheDir,
                 safeName = safeName,
                 targetFile = cachedFile,
-                routeLabel = fallbackRouteLabel,
-                fallbackRawHost = failedRawHost,
+                routeLabel = primaryRouteLabel,
+                fallbackRawHost = rawHost,
                 fallbackSchemeAndHost = schemeAndHost,
             )
-            if (fallbackAttempt.result is ArtbookImageResolutionResult.Success) {
+            if (primaryAttempt.result is ArtbookImageResolutionResult.Success) {
                 if (forceNetworkRefresh || healedCorruptLocalCache) {
                     WenkuImageValidator.evictCoilCachesForUrl(context.applicationContext, trimmed)
                 }
+                primaryAttempt.result
+            } else if (cfFactory != null && pinnedFamily != null && primaryAttempt.sawResponseHeaders) {
+                // If a pinned Cloudflare edge received HTTP headers and then failed during body streaming,
+                // truncation, non-image payload, or decode, report the body failure (immediately cooling
+                // down flaky cellular IPv6 edges) and transparently retry ONCE over System DNS Happy Eyeballs!
+                // Pre-header failures already fell back inside `CloudflareAcceleratedCallFactory`.
+                val failedRawHost = primaryAttempt.observedRawHost ?: rawHost
+                if (!failedRawHost.isNullOrBlank()) {
+                    cfFactory.reportPinnedBodyReadFailure(failedRawHost, pinnedFamily)
+                }
+                val fallbackRouteLabel = "优选 ${pinnedFamily.wireLabel.uppercase(Locale.ROOT)} (已回退系统 DNS)"
+                val fallbackAttempt = downloadAndValidateToFile(
+                    callFactory = Call.Factory { cfFactory.newDirectSystemDnsCall(it) },
+                    url = requestUrl,
+                    cacheDir = cacheDir,
+                    safeName = safeName,
+                    targetFile = cachedFile,
+                    routeLabel = fallbackRouteLabel,
+                    fallbackRawHost = failedRawHost,
+                    fallbackSchemeAndHost = schemeAndHost,
+                )
+                if (fallbackAttempt.result is ArtbookImageResolutionResult.Success) {
+                    if (forceNetworkRefresh || healedCorruptLocalCache) {
+                        WenkuImageValidator.evictCoilCachesForUrl(context.applicationContext, trimmed)
+                    }
+                }
+                fallbackAttempt.result
+            } else {
+                primaryAttempt.result
             }
-            return@withContext fallbackAttempt.result
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            healthMonitor?.onLoadCancelled(requestUrl)
+            throw cancelled
         }
 
-        primaryAttempt.result
+        if (healthMonitor != null) {
+            when (finalResult) {
+                is ArtbookImageResolutionResult.Success -> {
+                    healthMonitor.onLoadSucceeded(requestUrl, fromNetwork = true)
+                }
+                is ArtbookImageResolutionResult.Failure -> {
+                    val failureKind = when (finalResult.failure.kind) {
+                        ArtbookLoadFailureKind.OFFLINE_NOT_CACHED -> ImageLoadFailureKind.IGNORED
+                        ArtbookLoadFailureKind.TIMEOUT -> ImageLoadFailureKind.TIMEOUT_FAILURE
+                        ArtbookLoadFailureKind.HTTP_ERROR -> {
+                            finalResult.failure.httpStatusCode
+                                ?.let { ImageLoadHealthMonitor.classifyHttpStatus(it) }
+                                ?: ImageLoadFailureKind.FAST_TRANSPORT_FAILURE
+                        }
+                        ArtbookLoadFailureKind.NETWORK_ERROR,
+                        ArtbookLoadFailureKind.DECODE_FAILED,
+                        -> ImageLoadFailureKind.FAST_TRANSPORT_FAILURE
+                    }
+                    healthMonitor.onLoadFailed(requestUrl, failureKind)
+                }
+            }
+        }
+
+        finalResult
     }
 
     private data class DownloadAttemptReport(
@@ -849,6 +893,7 @@ object ArtbookImageFileResolver {
                                 stageDetail = "HTTP ${response.code}",
                                 routeLabel = routeLabel,
                                 host = diagnosticHost,
+                                httpStatusCode = response.code,
                             ),
                         ),
                         sawResponseHeaders = true,
@@ -1225,14 +1270,14 @@ fun ArtbookLightboxOverlay(
         }
     }
 
-    val effectiveDiagnosticResolver: suspend (String, Boolean) -> ArtbookImageResolutionResult = remember(
+    val effectiveDiagnosticResolver: suspend (String, Boolean, Boolean) -> ArtbookImageResolutionResult = remember(
         context,
         effectiveAssetRoots,
         imageFileResolver,
         ioDispatcher,
     ) {
         if (imageFileResolver != null) {
-            { url, _ ->
+            { url, _, _ ->
                 val resolved = imageFileResolver(url)
                 if (resolved != null) {
                     ArtbookImageResolutionResult.Success(resolved)
@@ -1248,13 +1293,13 @@ fun ArtbookLightboxOverlay(
                 }
             }
         } else {
-            { url, isUserRetry ->
+            { url, forceNetworkRefresh, preferSystemDns ->
                 ArtbookImageFileResolver.resolveWithDiagnostics(
                     context = context,
                     imageUrl = url,
                     assetRoots = effectiveAssetRoots,
-                    forceNetworkRefresh = isUserRetry,
-                    preferSystemDns = isUserRetry,
+                    forceNetworkRefresh = forceNetworkRefresh,
+                    preferSystemDns = preferSystemDns,
                     ioDispatcher = ioDispatcher,
                 )
             }
@@ -2418,11 +2463,22 @@ fun ArtbookLightboxOverlay(
                                     .testTag("${ArtbookTestTags.THUMBNAIL_PREFIX}$thumbIdx"),
                             ) {
                                 androidx.compose.runtime.key(thumbnailRefreshEpoch, imageUrls[thumbIdx]) {
+                                    val thumbRetryState = rememberViewportAwareImageRetryState(
+                                        requestKey = thumbnailRefreshEpoch to imageUrls[thumbIdx],
+                                    )
                                     AsyncImage(
-                                        model = WenkuImageRequests.rememberIllustrationImageRequest(imageUrls[thumbIdx]),
+                                        model = WenkuImageRequests.rememberIllustrationImageRequest(
+                                            imageUrl = imageUrls[thumbIdx],
+                                            retryEpoch = thumbRetryState.appliedEpoch,
+                                        ),
                                         contentDescription = "插图 ${thumbIdx + 1}",
                                         contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
+                                        onLoading = { thumbRetryState.onLoadingStarted() },
+                                        onSuccess = { thumbRetryState.onLoadSuccess() },
+                                        onError = { thumbRetryState.onLoadError() },
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .trackImageViewportVisibility(thumbRetryState),
                                     )
                                 }
                                 Surface(
@@ -2459,13 +2515,33 @@ private fun artbookChipColors() = FilterChipDefaults.filterChipColors(
     selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
 )
 
+/**
+ * Determines whether an Artbook lightbox retry should bypass the currently pinned Cloudflare IP
+ * and use System DNS instead:
+ * - Auto-retry triggered by a newly activated preferred route MUST keep `preferSystemDns = false`
+ *   so the new edge IP is actually used.
+ * - Manual retry after a newer route epoch activated (`lastFailedRouteEpoch != currentRouteEpoch`)
+ *   MUST also use the newly activated preferred IP (`preferSystemDns = false`).
+ * - Manual retry on the exact same route epoch where the image just failed bypasses that edge
+ *   (`preferSystemDns = true`) so users can recover from a bad pinned edge.
+ */
+internal fun shouldPreferSystemDnsOnArtbookRetry(
+    isUserRetry: Boolean,
+    isAutoRouteRetry: Boolean,
+    lastFailedRouteEpoch: Long?,
+    currentRouteEpoch: Long,
+): Boolean {
+    if (!isUserRetry || isAutoRouteRetry) return false
+    return lastFailedRouteEpoch != null && lastFailedRouteEpoch == currentRouteEpoch
+}
+
 @Composable
 private fun ArtbookEntryViewport(
     entry: ArtbookEntry,
     entryIndex: Int,
     isCurrentPage: Boolean,
     rotationDegrees: Float,
-    diagnosticResolver: suspend (url: String, isUserRetry: Boolean) -> ArtbookImageResolutionResult,
+    diagnosticResolver: suspend (url: String, forceNetworkRefresh: Boolean, preferSystemDns: Boolean) -> ArtbookImageResolutionResult,
     ioDispatcher: CoroutineDispatcher,
     placeholderBitmap: Bitmap? = null,
     onZoomChanged: (Float) -> Unit,
@@ -2475,12 +2551,16 @@ private fun ArtbookEntryViewport(
     onDiagnosticCopied: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val liveRouteEpoch = LocalImageRouteRetryEpoch.current
     var leftSource by remember(entry) { mutableStateOf<DecodedArtbookSource?>(null) }
     var rightSource by remember(entry) { mutableStateOf<DecodedArtbookSource?>(null) }
     var isLoading by remember(entry) { mutableStateOf(true) }
     var loadFailed by remember(entry) { mutableStateOf(false) }
     var loadFailure by remember(entry) { mutableStateOf<ArtbookLoadFailure?>(null) }
     var retryNonce by remember(entry) { mutableIntStateOf(0) }
+    var appliedRouteEpoch by remember(entry) { mutableLongStateOf(liveRouteEpoch) }
+    var lastFailedRouteEpoch by remember(entry) { mutableStateOf<Long?>(null) }
+    var nextRetryPreferSystemDns by remember(entry) { mutableStateOf(false) }
     var showFailureDetails by remember(entry, retryNonce) { mutableStateOf(false) }
 
     DisposableEffect(entry) {
@@ -2490,8 +2570,21 @@ private fun ArtbookEntryViewport(
         }
     }
 
+    // Strictly reload ONLY when this pager entry is the visible current page AND has failed on
+    // an older route epoch. Off-screen adjacent `HorizontalPager` pages (`isCurrentPage == false`)
+    // stay idle until the user actually swipes them into view.
+    LaunchedEffect(isCurrentPage, loadFailed, liveRouteEpoch) {
+        if (isCurrentPage && loadFailed && liveRouteEpoch > appliedRouteEpoch) {
+            appliedRouteEpoch = liveRouteEpoch
+            nextRetryPreferSystemDns = false
+            retryNonce += 1
+        }
+    }
+
     LaunchedEffect(entry, retryNonce) {
-        val isUserRetry = retryNonce > 0
+        val isRetryAttempt = retryNonce > 0
+        val preferSystemDnsForAttempt = if (isRetryAttempt) nextRetryPreferSystemDns else false
+        val startedAtRouteEpoch = liveRouteEpoch
         isLoading = true
         loadFailed = false
         loadFailure = null
@@ -2503,7 +2596,7 @@ private fun ArtbookEntryViewport(
         when (entry) {
             is ArtbookEntry.Single -> {
                 val (decoded, failure) = withContext(ioDispatcher) {
-                    when (val res = diagnosticResolver(entry.imageUrl, isUserRetry)) {
+                    when (val res = diagnosticResolver(entry.imageUrl, isRetryAttempt, preferSystemDnsForAttempt)) {
                         is ArtbookImageResolutionResult.Success -> {
                             val bmp = DecodedArtbookSource.open(res.file)
                             if (bmp != null) {
@@ -2530,14 +2623,19 @@ private fun ArtbookEntryViewport(
                 rightSource = null
                 loadFailed = decoded == null
                 loadFailure = failure
-                if (isUserRetry && decoded != null) {
+                if (loadFailed) {
+                    lastFailedRouteEpoch = startedAtRouteEpoch
+                } else {
+                    lastFailedRouteEpoch = null
+                }
+                if (isRetryAttempt && decoded != null) {
                     onRetryRecovered()
                 }
             }
             is ArtbookEntry.DoubleSpread -> {
                 val (decodedL, decodedR, failure) = withContext(ioDispatcher) {
-                    val resL = diagnosticResolver(entry.leftImageUrl, isUserRetry)
-                    val resR = diagnosticResolver(entry.rightImageUrl, isUserRetry)
+                    val resL = diagnosticResolver(entry.leftImageUrl, isRetryAttempt, preferSystemDnsForAttempt)
+                    val resR = diagnosticResolver(entry.rightImageUrl, isRetryAttempt, preferSystemDnsForAttempt)
                     val bmpL = (resL as? ArtbookImageResolutionResult.Success)?.file?.let { DecodedArtbookSource.open(it) }
                     val bmpR = (resR as? ArtbookImageResolutionResult.Success)?.file?.let { DecodedArtbookSource.open(it) }
                     val firstFail = (resL as? ArtbookImageResolutionResult.Failure)?.failure
@@ -2570,7 +2668,12 @@ private fun ArtbookEntryViewport(
                 rightSource = decodedR
                 loadFailed = decodedL == null && decodedR == null
                 loadFailure = if (loadFailed) failure else null
-                if (isUserRetry && !loadFailed) {
+                if (loadFailed) {
+                    lastFailedRouteEpoch = startedAtRouteEpoch
+                } else {
+                    lastFailedRouteEpoch = null
+                }
+                if (isRetryAttempt && !loadFailed) {
                     onRetryRecovered()
                 }
             }
@@ -2697,7 +2800,16 @@ private fun ArtbookEntryViewport(
                     modifier = Modifier.testTag(ArtbookTestTags.ERROR_MESSAGE),
                 )
                 FilledTonalButton(
-                    onClick = { retryNonce += 1 },
+                    onClick = {
+                        nextRetryPreferSystemDns = shouldPreferSystemDnsOnArtbookRetry(
+                            isUserRetry = true,
+                            isAutoRouteRetry = false,
+                            lastFailedRouteEpoch = lastFailedRouteEpoch,
+                            currentRouteEpoch = liveRouteEpoch,
+                        )
+                        appliedRouteEpoch = liveRouteEpoch
+                        retryNonce += 1
+                    },
                     colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = Color(0x33FFFFFF),
                         contentColor = Color.White,

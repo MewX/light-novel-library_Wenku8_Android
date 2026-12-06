@@ -31,8 +31,10 @@ import org.mewx.wenku8.data.donor.DonorEntitlementStore
 import org.mewx.wenku8.data.donor.DonorTokenVerifier
 import org.mewx.wenku8.data.local.db.Wenku8Database
 import org.mewx.wenku8.data.local.preferences.UserPreferencesRepository
+import org.mewx.wenku8.data.media.ImageLoadHealthMonitor
 import org.mewx.wenku8.data.media.OfflineFirstWenkuImageFetcher
 import org.mewx.wenku8.data.media.WenkuCanonicalUriKeyer
+import org.mewx.wenku8.data.media.WenkuCoilHealthEventListener
 import org.mewx.wenku8.data.media.WenkuImageRequests
 import org.mewx.wenku8.data.media.WenkuImmutableImageCacheInterceptor
 import org.mewx.wenku8.data.migration.LegacyMigrationCoordinator
@@ -192,7 +194,49 @@ class AppContainer(context: Context) {
                     .distinctUntilChanged()
                     .collect { enabled ->
                         controller.setAutoOptimizeEnabled(enabled)
+                        initializedImageLoadHealthMonitor?.onRouteChangedOrAutoOptimizeToggled(enabled)
                     }
+            }
+        }
+    }
+
+    @Volatile
+    private var initializedImageLoadHealthMonitor: ImageLoadHealthMonitor? = null
+
+    val imageLoadHealthMonitor: ImageLoadHealthMonitor by lazy {
+        ImageLoadHealthMonitor(
+            isOnlineProvider = { diagnosticsNetworkMonitor.currentSnapshot().isConnected },
+            isAutoOptimizeEnabledProvider = {
+                val state = relayRouteController.uiState.value
+                state !is org.mewx.wenku8.data.remote.diagnostics.AutoRoutingModeState.DisabledByUser &&
+                    state !is org.mewx.wenku8.data.remote.diagnostics.AutoRoutingModeState.UnavailableStub
+            },
+            isOptimizationAvailableProvider = {
+                DiagnosticsEndpointConfig.resolveFromCompiledApi() is DiagnosticsEndpointResolution.Available
+            },
+            isDiagnosticsRunningProvider = {
+                relayRouteController.uiState.value is org.mewx.wenku8.data.remote.diagnostics.AutoRoutingModeState.ComparingConnections
+            },
+        ).also { monitor ->
+            initializedImageLoadHealthMonitor = monitor
+            applicationScope.launch {
+                var previousSnapshot: org.mewx.wenku8.data.remote.diagnostics.NetworkSnapshot? = null
+                diagnosticsNetworkMonitor.observeDefaultNetworkSnapshots().collect { snapshot ->
+                    val prev = previousSnapshot
+                    previousSnapshot = snapshot
+                    if (prev != null && snapshot.hasTransitionedFrom(prev)) {
+                        monitor.onNetworkTransition()
+                    }
+                }
+            }
+            applicationScope.launch {
+                var lastGeneration = 0L
+                relayRouteController.activeEdgeRouteGeneration.collect { generation ->
+                    if (generation > lastGeneration) {
+                        lastGeneration = generation
+                        monitor.onRouteChangedOrAutoOptimizeToggled(enabled = true)
+                    }
+                }
             }
         }
     }
@@ -398,6 +442,7 @@ class AppContainer(context: Context) {
             assetRootsProvider = ::resolveLocalAssetRoots,
             applicationScope = applicationScope,
             appContext = appContext,
+            imageLoadHealthMonitor = imageLoadHealthMonitor,
         )
     }
 
@@ -433,7 +478,8 @@ class AppContainer(context: Context) {
     }
 
     fun buildOfflineFirstImageLoader(): ImageLoader {
-        return ImageLoader.Builder(appContext)
+        var builtLoader: ImageLoader? = null
+        val loader = ImageLoader.Builder(appContext)
             .memoryCache {
                 MemoryCache.Builder()
                     .maxSizePercent(appContext, 0.25)
@@ -450,6 +496,13 @@ class AppContainer(context: Context) {
                     .maxSizeBytes(WenkuImageRequests.COIL_DISK_CACHE_MAX_BYTES)
                     .build()
             }
+            .eventListenerFactory(
+                WenkuCoilHealthEventListener.Factory(
+                    healthMonitor = imageLoadHealthMonitor,
+                    diskCacheProvider = { builtLoader?.diskCache },
+                    memoryCacheProvider = { builtLoader?.memoryCache },
+                ),
+            )
             .components {
                 add(WenkuCanonicalUriKeyer)
                 add(
@@ -465,6 +518,8 @@ class AppContainer(context: Context) {
                 )
             }
             .build()
+        builtLoader = loader
+        return loader
     }
 
     /**

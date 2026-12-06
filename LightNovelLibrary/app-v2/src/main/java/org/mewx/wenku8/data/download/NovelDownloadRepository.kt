@@ -29,6 +29,9 @@ import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.data.local.db.Wenku8Database
 import org.mewx.wenku8.data.local.db.entity.ChapterContentEntity
 import org.mewx.wenku8.data.local.db.entity.ChapterEntity
+import org.mewx.wenku8.data.media.ImageAssetCategory
+import org.mewx.wenku8.data.media.ImageLoadFailureKind
+import org.mewx.wenku8.data.media.ImageLoadHealthMonitor
 import org.mewx.wenku8.data.media.OfflineFirstWenkuImageFetcher
 import org.mewx.wenku8.data.media.WenkuImageRequests
 import org.mewx.wenku8.data.media.WenkuImageValidator
@@ -122,6 +125,7 @@ class NovelDownloadRepository(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val wallClockMs: () -> Long = { System.currentTimeMillis() },
     private val coilDiskCacheProvider: (() -> coil3.disk.DiskCache?)? = null,
+    private val imageLoadHealthMonitor: ImageLoadHealthMonitor? = null,
 ) {
     private val novelDao = database.novelDao()
     private val tocDao = database.tocDao()
@@ -555,17 +559,41 @@ class NovelDownloadRepository(
         val coverUrl = catalogGateway.resolveCoverUrl(aid)
         if (coverUrl.isBlank()) return
 
+        val canonicalCoverKey = WenkuImageRequests.canonicalCoverCacheKey(aid)
         if (tryCopyFromExistingLocalCaches(
                 imageUrl = coverUrl,
-                canonicalDiskKey = WenkuImageRequests.canonicalCoverCacheKey(aid),
+                canonicalDiskKey = canonicalCoverKey,
                 targetFile = targetFile,
             )
         ) {
+            imageLoadHealthMonitor?.onLoadSucceeded(
+                category = ImageAssetCategory.COVER,
+                canonicalKey = canonicalCoverKey,
+                fromNetwork = false,
+            )
             return
         }
 
-        val bytes = catalogGateway.downloadBinaryBytes(coverUrl) ?: return
-        if (!WenkuImageValidator.hasValidImageStructure(bytes)) return
+        imageLoadHealthMonitor?.onLoadStarted(ImageAssetCategory.COVER, canonicalCoverKey)
+        val bytes = try {
+            catalogGateway.downloadBinaryBytes(coverUrl)
+        } catch (cancelled: CancellationException) {
+            imageLoadHealthMonitor?.onLoadCancelled(ImageAssetCategory.COVER, canonicalCoverKey)
+            throw cancelled
+        }
+        if (bytes == null || !WenkuImageValidator.hasValidImageStructure(bytes)) {
+            imageLoadHealthMonitor?.onLoadFailed(
+                category = ImageAssetCategory.COVER,
+                canonicalKey = canonicalCoverKey,
+                failureKind = ImageLoadFailureKind.FAST_TRANSPORT_FAILURE,
+            )
+            return
+        }
+        imageLoadHealthMonitor?.onLoadSucceeded(
+            category = ImageAssetCategory.COVER,
+            canonicalKey = canonicalCoverKey,
+            fromNetwork = true,
+        )
         writeBytesAtomically(targetFile, bytes)
     }
 
@@ -586,13 +614,21 @@ class NovelDownloadRepository(
             runCatching { targetFile.delete() }
         }
 
+        val canonicalIllusKey = WenkuImageRequests.canonicalIllustrationCacheKey(imageUrl)
         if (!overwriteExisting &&
             tryCopyFromExistingLocalCaches(
                 imageUrl = imageUrl,
-                canonicalDiskKey = WenkuImageRequests.canonicalIllustrationCacheKey(imageUrl),
+                canonicalDiskKey = canonicalIllusKey,
                 targetFile = targetFile,
             )
         ) {
+            if (canonicalIllusKey != null) {
+                imageLoadHealthMonitor?.onLoadSucceeded(
+                    category = ImageAssetCategory.ILLUSTRATION,
+                    canonicalKey = canonicalIllusKey,
+                    fromNetwork = false,
+                )
+            }
             return true
         }
 
@@ -607,12 +643,36 @@ class NovelDownloadRepository(
             )
         }
 
-        val bytes = catalogGateway.downloadBinaryBytes(imageUrl)
+        if (canonicalIllusKey != null) {
+            imageLoadHealthMonitor?.onLoadStarted(ImageAssetCategory.ILLUSTRATION, canonicalIllusKey)
+        }
+        val bytes = try {
+            catalogGateway.downloadBinaryBytes(imageUrl)
+        } catch (cancelled: CancellationException) {
+            if (canonicalIllusKey != null) {
+                imageLoadHealthMonitor?.onLoadCancelled(ImageAssetCategory.ILLUSTRATION, canonicalIllusKey)
+            }
+            throw cancelled
+        }
         if (bytes == null || !WenkuImageValidator.hasValidImageStructure(bytes)) {
+            if (canonicalIllusKey != null) {
+                imageLoadHealthMonitor?.onLoadFailed(
+                    category = ImageAssetCategory.ILLUSTRATION,
+                    canonicalKey = canonicalIllusKey,
+                    failureKind = ImageLoadFailureKind.FAST_TRANSPORT_FAILURE,
+                )
+            }
             if (targetFile.isFile && !WenkuImageValidator.hasValidImageStructure(targetFile)) {
                 runCatching { targetFile.delete() }
             }
             return false
+        }
+        if (canonicalIllusKey != null) {
+            imageLoadHealthMonitor?.onLoadSucceeded(
+                category = ImageAssetCategory.ILLUSTRATION,
+                canonicalKey = canonicalIllusKey,
+                fromNetwork = true,
+            )
         }
         return writeBytesAtomically(targetFile, bytes)
     }
