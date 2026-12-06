@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -526,6 +527,128 @@ class UnifiedReaderScreenTest {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL).assertTextEquals("23:08")
+    }
+
+    @Test
+    fun rememberSystemClockText_unregistersTimeTickReceiverOnStop_andRefreshesOnStart() {
+        val cal = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 8)
+            set(java.util.Calendar.MINUTE, 5)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val fakeMillis = java.util.concurrent.atomic.AtomicLong(cal.timeInMillis)
+        val clockReads = java.util.concurrent.atomic.AtomicInteger(0)
+        val lifecycleOwner = ControlledLifecycleOwner(Lifecycle.State.RESUMED)
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val shadowApp = org.robolectric.Shadows.shadowOf(app)
+        fun activeTimeTickReceivers(): Int =
+            shadowApp.registeredReceivers.count { it.intentFilter.hasAction(Intent.ACTION_TIME_TICK) }
+        val baselineTimeTickReceivers = activeTimeTickReceivers()
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(
+                LocalLifecycleOwner provides lifecycleOwner,
+                LocalReaderClockMillisProvider provides {
+                    clockReads.incrementAndGet()
+                    fakeMillis.get()
+                },
+            ) {
+                val label = rememberSystemClockText()
+                androidx.compose.material3.Text(
+                    text = label,
+                    modifier = Modifier.testTag(ReaderTestTags.READER_CLOCK_LABEL),
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL).assertTextEquals("08:05")
+        assertEquals(
+            "ACTION_TIME_TICK receiver must be registered while STARTED/RESUMED",
+            baselineTimeTickReceivers + 1,
+            activeTimeTickReceivers(),
+        )
+
+        // Multi-window / split-screen: ON_PAUSE stays STARTED so live ticks still update.
+        composeTestRule.runOnIdle {
+            lifecycleOwner.handleEvent(Lifecycle.Event.ON_PAUSE)
+        }
+        composeTestRule.waitForIdle()
+        cal.set(java.util.Calendar.HOUR_OF_DAY, 8)
+        cal.set(java.util.Calendar.MINUTE, 6)
+        fakeMillis.set(cal.timeInMillis)
+        app.sendBroadcast(Intent(Intent.ACTION_TIME_TICK))
+        composeTestRule.waitForIdle()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL).assertTextEquals("08:06")
+
+        // Backgrounding (ON_STOP) must physically unregister the receiver so Android 14 / OEM
+        // background broadcast queues never deliver ACTION_TIME_TICK while stopped (#253).
+        composeTestRule.runOnIdle {
+            lifecycleOwner.handleEvent(Lifecycle.Event.ON_STOP)
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(
+            "ACTION_TIME_TICK receiver must be unregistered on ON_STOP",
+            baselineTimeTickReceivers,
+            activeTimeTickReceivers(),
+        )
+
+        val readsWhileStopped = clockReads.get()
+        cal.set(java.util.Calendar.HOUR_OF_DAY, 11)
+        cal.set(java.util.Calendar.MINUTE, 30)
+        fakeMillis.set(cal.timeInMillis)
+        app.sendBroadcast(Intent(Intent.ACTION_TIME_TICK))
+        app.sendBroadcast(Intent(Intent.ACTION_TIME_CHANGED))
+        composeTestRule.waitForIdle()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        composeTestRule.waitForIdle()
+        assertEquals(
+            "Stopped reader must not wake up or read the clock on background broadcasts",
+            readsWhileStopped,
+            clockReads.get(),
+        )
+        composeTestRule.onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL).assertTextEquals("08:06")
+
+        // Returning to foreground (ON_START) must immediately refresh stale time and re-register.
+        composeTestRule.runOnIdle {
+            lifecycleOwner.handleEvent(Lifecycle.Event.ON_START)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL).assertTextEquals("11:30")
+        assertEquals(
+            "ACTION_TIME_TICK receiver must re-register on ON_START",
+            baselineTimeTickReceivers + 1,
+            activeTimeTickReceivers(),
+        )
+
+        // Subsequent foreground ACTION_TIME_TICK broadcasts work again.
+        cal.set(java.util.Calendar.HOUR_OF_DAY, 11)
+        cal.set(java.util.Calendar.MINUTE, 31)
+        fakeMillis.set(cal.timeInMillis)
+        app.sendBroadcast(Intent(Intent.ACTION_TIME_TICK))
+        composeTestRule.waitForIdle()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL).assertTextEquals("11:31")
+    }
+
+    @Test
+    fun formatReaderClockMillis_formatsZeroPadded24HourTimeAndRespectsDefaultTimeZone() {
+        val originalZone = java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("UTC"))
+            assertEquals("00:00", formatReaderClockMillis(0L))
+            assertEquals("09:05", formatReaderClockMillis((9 * 60 + 5) * 60_000L))
+            assertEquals("23:59", formatReaderClockMillis((23 * 60 + 59) * 60_000L))
+
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("GMT+08:00"))
+            assertEquals("08:00", formatReaderClockMillis(0L))
+        } finally {
+            java.util.TimeZone.setDefault(originalZone)
+        }
     }
 
     @Test

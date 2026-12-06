@@ -137,9 +137,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.LifecycleStartEffect
 import coil3.BitmapImage
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -159,9 +157,7 @@ import org.mewx.wenku8.reader.model.ReaderPaperPreset
 import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.util.Calendar
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -338,24 +334,35 @@ val LocalReaderClockMillisProvider = staticCompositionLocalOf<() -> Long> {
     { System.currentTimeMillis() }
 }
 
-internal fun formatReaderClockMillis(epochMillis: Long): String =
-    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(epochMillis))
+internal fun formatReaderClockMillis(epochMillis: Long): String {
+    val calendar = Calendar.getInstance().apply { timeInMillis = epochMillis }
+    val hour = calendar.get(Calendar.HOUR_OF_DAY)
+    val minute = calendar.get(Calendar.MINUTE)
+    return buildString(5) {
+        if (hour < 10) append('0')
+        append(hour)
+        append(':')
+        if (minute < 10) append('0')
+        append(minute)
+    }
+}
 
 /**
  * Live-updating system clock text (`HH:mm`) that automatically refreshes on
  * [Intent.ACTION_TIME_TICK], [Intent.ACTION_TIME_CHANGED], [Intent.ACTION_TIMEZONE_CHANGED],
- * and [Lifecycle.Event.ON_RESUME] even while the user remains on the same page.
+ * and whenever the host lifecycle enters `STARTED` (including returning from background),
+ * while unregistering its receiver on `ON_STOP` so background processes never receive
+ * every-minute `ACTION_TIME_TICK` broadcasts.
  */
 @Composable
 fun rememberSystemClockText(): String {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val clockProvider = LocalReaderClockMillisProvider.current
     var clockText by remember(clockProvider) {
         mutableStateOf(formatReaderClockMillis(clockProvider()))
     }
 
-    DisposableEffect(context, lifecycleOwner, clockProvider) {
+    LifecycleStartEffect(context, clockProvider) {
         val refreshClock = {
             clockText = formatReaderClockMillis(clockProvider())
         }
@@ -378,15 +385,7 @@ fun rememberSystemClockText(): String {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
 
-        val lifecycleObserver = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                refreshClock()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
-
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+        onStopOrDispose {
             runCatching { context.unregisterReceiver(receiver) }
         }
     }
