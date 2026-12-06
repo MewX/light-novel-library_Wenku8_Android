@@ -20,17 +20,25 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.VerticalAlignBottom
+import androidx.compose.material.icons.rounded.VerticalAlignTop
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,7 +52,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -193,123 +204,152 @@ internal fun ReaderCaptionCalibrationCard(
                 },
             )
 
-            // 2-way target selector (`底部页脚` default | `顶部页眉`) so punch-hole phones can adjust
-            // bottom corners independently without pushing down/indenting the top chapter title.
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                FilterChip(
-                    selected = activeTarget == ReaderCaptionCalibrationTarget.FOOTER,
-                    onClick = { onSelectTarget(ReaderCaptionCalibrationTarget.FOOTER) },
-                    label = {
-                        Text(
-                            text = stringResource(R.string.reader_caption_target_footer),
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag(ReaderTestTags.CAPTION_TARGET_FOOTER_CHIP),
-                )
-                FilterChip(
-                    selected = activeTarget == ReaderCaptionCalibrationTarget.HEADER,
-                    onClick = { onSelectTarget(ReaderCaptionCalibrationTarget.HEADER) },
-                    label = {
-                        Text(
-                            text = stringResource(R.string.reader_caption_target_header),
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag(ReaderTestTags.CAPTION_TARGET_HEADER_CHIP),
-                )
+            // Tabbed adjustment panel (`SecondaryTabRow` + recessed tonal container) so switching
+            // between `底部页脚` and `顶部页眉` unmistakably scopes the two sliders underneath.
+            val sliderPanelShape = MaterialTheme.shapes.large
+            val sliderPanelColor = if (isEinkMode) {
+                MaterialTheme.colorScheme.surface
+            } else {
+                MaterialTheme.colorScheme.surfaceContainer
             }
-
-            TypographySliderRow(
-                label = stringResource(R.string.reader_caption_horizontal_inset_format, activeHorizontalDp),
-                value = activeHorizontalDp,
-                baseRange = Wenku8UserPreferences.MIN_READER_CAPTION_HORIZONTAL_INSET_DP..Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
-                absoluteMax = Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
-                sliderTag = ReaderTestTags.SLIDER_CAPTION_HORIZONTAL_INSET,
-                isCapsuleMode = false,
-                onValueChange = { newValue ->
-                    val updated = when (activeTarget) {
-                        ReaderCaptionCalibrationTarget.FOOTER -> config.copy(footerHorizontalInsetDp = newValue)
-                        ReaderCaptionCalibrationTarget.HEADER -> config.copy(headerHorizontalInsetDp = newValue)
-                    }
-                    onConfigChanged(updated)
-                },
-                onValueChangeFinished = onCommitChanges,
-            )
-
-            Column(
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier.fillMaxWidth(),
+            val selectedTabIndex = when (activeTarget) {
+                ReaderCaptionCalibrationTarget.FOOTER -> 0
+                ReaderCaptionCalibrationTarget.HEADER -> 1
+            }
+            Surface(
+                shape = sliderPanelShape,
+                color = sliderPanelColor,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .einkHairlineBorder(sliderPanelShape),
             ) {
-                TypographySliderRow(
-                    label = verticalSliderLabel,
-                    value = activeVerticalDp,
-                    baseRange = verticalSliderRange,
-                    absoluteMax = Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
-                    sliderTag = ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET,
-                    isCapsuleMode = false,
-                    onValueChange = { newValue ->
-                        val updated = when (activeTarget) {
-                            ReaderCaptionCalibrationTarget.FOOTER -> config.copy(footerVerticalInsetDp = newValue)
-                            ReaderCaptionCalibrationTarget.HEADER -> config.copy(headerVerticalInsetDp = newValue)
-                        }
-                        onConfigChanged(updated)
-                    },
-                    onValueChangeFinished = onCommitChanges,
-                )
-
-                if (activeTarget == ReaderCaptionCalibrationTarget.HEADER) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    SecondaryTabRow(
+                        selectedTabIndex = selectedTabIndex,
+                        containerColor = Color.Transparent,
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        divider = {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(
+                                    alpha = if (isEinkMode) 1f else 0.7f,
+                                ),
+                            )
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag(ReaderTestTags.CAPTION_HEADER_NEGATIVE_HINT),
+                            .testTag(ReaderTestTags.CAPTION_TARGET_TAB_ROW),
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ReaderCaptionTargetTab(
+                            selected = activeTarget == ReaderCaptionCalibrationTarget.FOOTER,
+                            icon = Icons.Rounded.VerticalAlignBottom,
+                            label = stringResource(R.string.reader_caption_target_footer),
+                            hasModifiedOffsets = config.hasFooterOffsets,
+                            dotTestTag = ReaderTestTags.CAPTION_TARGET_FOOTER_MODIFIED_DOT,
+                            onClick = { onSelectTarget(ReaderCaptionCalibrationTarget.FOOTER) },
+                            modifier = Modifier.testTag(ReaderTestTags.CAPTION_TARGET_FOOTER_CHIP),
+                        )
+                        ReaderCaptionTargetTab(
+                            selected = activeTarget == ReaderCaptionCalibrationTarget.HEADER,
+                            icon = Icons.Rounded.VerticalAlignTop,
+                            label = stringResource(R.string.reader_caption_target_header),
+                            hasModifiedOffsets = config.hasHeaderOffsets,
+                            dotTestTag = ReaderTestTags.CAPTION_TARGET_HEADER_MODIFIED_DOT,
+                            onClick = { onSelectTarget(ReaderCaptionCalibrationTarget.HEADER) },
+                            modifier = Modifier.testTag(ReaderTestTags.CAPTION_TARGET_HEADER_CHIP),
+                        )
+                    }
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        TypographySliderRow(
+                            label = stringResource(R.string.reader_caption_horizontal_inset_format, activeHorizontalDp),
+                            value = activeHorizontalDp,
+                            baseRange = Wenku8UserPreferences.MIN_READER_CAPTION_HORIZONTAL_INSET_DP..Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
+                            absoluteMax = Wenku8UserPreferences.MAX_READER_CAPTION_HORIZONTAL_INSET_DP,
+                            sliderTag = ReaderTestTags.SLIDER_CAPTION_HORIZONTAL_INSET,
+                            isCapsuleMode = false,
+                            onValueChange = { newValue ->
+                                val updated = when (activeTarget) {
+                                    ReaderCaptionCalibrationTarget.FOOTER -> config.copy(footerHorizontalInsetDp = newValue)
+                                    ReaderCaptionCalibrationTarget.HEADER -> config.copy(headerHorizontalInsetDp = newValue)
+                                }
+                                onConfigChanged(updated)
+                            },
+                            onValueChangeFinished = onCommitChanges,
+                        )
+
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(
-                                text = stringResource(
-                                    R.string.reader_caption_header_negative_bound_format,
-                                    headerVerticalMinDp,
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.primary,
+                            TypographySliderRow(
+                                label = verticalSliderLabel,
+                                value = activeVerticalDp,
+                                baseRange = verticalSliderRange,
+                                absoluteMax = Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP,
+                                sliderTag = ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET,
+                                isCapsuleMode = false,
+                                onValueChange = { newValue ->
+                                    val updated = when (activeTarget) {
+                                        ReaderCaptionCalibrationTarget.FOOTER -> config.copy(footerVerticalInsetDp = newValue)
+                                        ReaderCaptionCalibrationTarget.HEADER -> config.copy(headerVerticalInsetDp = newValue)
+                                    }
+                                    onConfigChanged(updated)
+                                },
+                                onValueChangeFinished = onCommitChanges,
                             )
-                            Text(
-                                text = "0 dp",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = "+${Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP} dp",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+
+                            if (activeTarget == ReaderCaptionCalibrationTarget.HEADER) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag(ReaderTestTags.CAPTION_HEADER_NEGATIVE_HINT),
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = stringResource(
+                                                R.string.reader_caption_header_negative_bound_format,
+                                                headerVerticalMinDp,
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Text(
+                                            text = "0 dp",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            text = "+${Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP} dp",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Text(
+                                        text = if (safeCutoutLiftCapDp > 0) {
+                                            stringResource(
+                                                R.string.reader_caption_header_negative_hint_active,
+                                                safeCutoutLiftCapDp,
+                                            )
+                                        } else {
+                                            stringResource(R.string.reader_caption_header_negative_hint_inactive)
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                         }
-                        Text(
-                            text = if (safeCutoutLiftCapDp > 0) {
-                                stringResource(
-                                    R.string.reader_caption_header_negative_hint_active,
-                                    safeCutoutLiftCapDp,
-                                )
-                            } else {
-                                stringResource(R.string.reader_caption_header_negative_hint_inactive)
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
                 }
             }
@@ -343,6 +383,54 @@ internal fun ReaderCaptionCalibrationCard(
             }
         }
     }
+}
+
+@Composable
+private fun ReaderCaptionTargetTab(
+    selected: Boolean,
+    icon: ImageVector,
+    label: String,
+    hasModifiedOffsets: Boolean,
+    dotTestTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Tab(
+        selected = selected,
+        onClick = onClick,
+        selectedContentColor = MaterialTheme.colorScheme.primary,
+        unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier,
+        text = {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (hasModifiedOffsets) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                            .testTag(dotTestTag),
+                    )
+                }
+            }
+        },
+    )
 }
 
 /**

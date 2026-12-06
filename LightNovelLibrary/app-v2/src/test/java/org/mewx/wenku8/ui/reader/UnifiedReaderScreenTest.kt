@@ -4626,8 +4626,11 @@ class UnifiedReaderScreenTest {
             }
         }
 
-        // Footer tab: vertical slider stays strictly 0..24dp, '-' disabled at 0, and negative hint is hidden.
+        // Footer tab: SecondaryTabRow is displayed, vertical slider stays 0..24dp, '-' disabled at 0, no modified dots yet.
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_TAB_ROW).assertIsDisplayed()
         composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_FOOTER_CHIP).assertIsSelected()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_TARGET_FOOTER_MODIFIED_DOT, useUnmergedTree = true).assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_TARGET_HEADER_MODIFIED_DOT, useUnmergedTree = true).assertCountEquals(0)
         composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_HEADER_NEGATIVE_HINT).assertCountEquals(0)
         composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_dec").assertIsNotEnabled()
         val footerVerticalRange = composeTestRule
@@ -4652,19 +4655,29 @@ class UnifiedReaderScreenTest {
             .range
         assertEquals(-36f..24f, headerVerticalRange)
 
-        // Stepping '-' from 0 dp enters negative range cleanly with signed label (never '+-') and enables Reset!
+        // Stepping '-' from 0 dp enters negative range cleanly with signed label (never '+-'), shows header dot, and enables Reset!
         repeat(12) {
             composeTestRule.onNodeWithTag("${ReaderTestTags.SLIDER_CAPTION_VERTICAL_INSET}_dec").performClick()
         }
         composeTestRule.waitForIdle()
         assertEquals(-12, config.headerVerticalInsetDp)
         composeTestRule.onNodeWithText("距顶边留白 (-12 dp)").assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_HEADER_MODIFIED_DOT, useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_TARGET_FOOTER_MODIFIED_DOT, useUnmergedTree = true).assertCountEquals(0)
         composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_RESET_BUTTON).assertIsEnabled()
 
-        // Reset returns cleanly to 0 dp
+        // Switching back to Footer tab preserves the Header modified-dot badge so users remember the other edge was customized.
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_FOOTER_CHIP).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_HEADER_MODIFIED_DOT, useUnmergedTree = true).assertIsDisplayed()
+
+        // Reset returns cleanly to defaults and clears the modified-dot badge.
         composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_RESET_BUTTON).performClick()
         composeTestRule.waitForIdle()
         assertEquals(ReaderCaptionLayoutConfig.Default, config)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_TARGET_HEADER_MODIFIED_DOT, useUnmergedTree = true).assertCountEquals(0)
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_TARGET_HEADER_CHIP).performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("距顶边留白 (0 dp)").assertIsDisplayed()
     }
 
