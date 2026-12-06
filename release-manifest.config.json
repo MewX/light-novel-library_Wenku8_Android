@@ -5,17 +5,24 @@
     "https://wenku8.mewx.org"
   ],
   "current": {
-    "versionCode": 112,
-    "versionName": "2.2.2",
-    "fileName": "app-default-release.v2.2.2.112.apk",
-    "sourceGithubUrl": "https://github.com/MewX/light-novel-library_Wenku8_Android/releases/download/v2.2.2/app-default-release.v2.2.2.112.apk",
-    "sha256": "8659e68712fbc3bdfac326781e0847901cb5dca1b66219b0aa6feb4f7b3725f2",
-    "sizeBytes": 12567147,
-    "releaseNotesSc": "更新内容：\n- 修复小米 HyperOS（Android 14/15）等设备的随机闪退问题\n- 修复 Android 7–9 保存插图异常（改用零权限系统文件保存器），并加固 Android 10+ 存图稳定性\n- 优化书籍详情与阅读器目录：高亮正在阅读的分卷与章节、弱化缓存标签、新增一键「定位进度」\n- 适配平板与大屏排版上限（字号最高 72sp），新增排版微调按钮与窄屏安全边距保护\n- 提升阅读统计准确性：防止快速翻页或息屏挂机刷高数据、自动清洗历史异常值、热力图改按时长统计，并新增「清空阅读统计」\n- 修复邮件反馈换行显示异常，优化守护者验证指引与部分界面文案",
+    "versionCode": 113,
+    "versionName": "2.3.0",
+    "fileName": "app-default-release.v2.3.0.113.apk",
+    "sourceGithubUrl": "https://github.com/MewX/light-novel-library_Wenku8_Android/releases/download/v2.3.0/app-default-release.v2.3.0.113.apk",
+    "sha256": "8c5682cdbca2aa590aa529c1f97fbd0403a813e82fd34f37c6ff708b3b1d3737",
+    "sizeBytes": 12721219,
+    "releaseNotesSc": "## v2.2.0 -> v2.3.0 更新日志（直装版 / GitHub Release）\n\n### 新功能与体验升级\n- **阅读器外观工作室与全局主题解耦**（#254, #122）：阅读器纸张样式不再强制跟随全局深色/浅色模式，新增深色自定义背景、自定义文字墨色与全屏实时预览调色。\n- **圆角屏页眉/页脚智能避让与全屏实时校准**（#257）：新增圆角避让引擎，支持页眉与页脚独立调节；页眉支持负偏移上移至挖孔/状态栏区域，设置页内支持全屏所见即所得实时校准。\n- **全局封面/插图加载受限无打扰优化**：当多张封面或插图受线路影响加载失败时，底部弹出可关闭提示，支持**原地一键开启网络优化**（无需跳转设置页）；选路成功后仅重新加载当前屏幕内失败的图片，不影响已加载或已划过的内容（离线及需登录认证的公共 Wi-Fi 不会误弹）。\n- **直装版应用内更新**（#247）：非 Play Store 渠道新增应用内检查、经 Cloudflare 边缘加速下载、签名校验与一键安装更新体验。\n\n### 赞助者 / 捐助者权益（支持服务器运行）\n- **专属荣誉通行证与等级勋章**：在「我的 → 应用与支持 → 验证赞助者邮箱」中输入您通过 Buy Me a Coffee 赞助时使用的邮箱并完成 6 位一次性验证码校验，即可解锁可折叠专属通行证与多档位勋章（星星 / 月亮 / 太阳 / 皇冠 / 特别鸣谢）。\n- **一键隐藏全部广告横幅**：完成验证后可在荣誉卡中自由开关「隐藏广告横幅」，享受纯净阅读（亦可随时保持展示以继续支持服务器，赞助者身份同样有效）。\n- **离线凭证与多设备支持**：凭证采用本机 AES-GCM 设备绑定并支持离线长期有效，单账号最多支持同时激活 **7 台设备**，后续还将陆续解锁更多赞助者专属体验。\n\n### 网络、缓存与稳定性修复\n- **自动网络优化深度修复**：解决「仅开启自动优化连接无效、必须手动跑网络检测才生效」的问题，优化 IPv4/IPv6 候选筛选与暖连接校验，快速检测发现当前节点成功率低于 50% 时自动换选，并收紧直连黑洞超时。\n- **图片缓存防投毒与自愈**：拦截运营商劫持页（`HTTP 200 text/html`）或空响应进入 Coil 磁盘缓存，损坏缓存自动清理重建；小说详情页离线缓存失败新增可关闭底部提示与网络检测快捷入口。\n- **v1 → v2 迁移安全加固**（#256）：支持智能识别并自动修复未完成的旧版数据迁移。\n- **其他问题修复**：修复书评/回复异常 XML 与特殊字符解析失败（#250, #255）、加固 SAF 文件/目录选择与云端备份流（#251）、避免备份任务因切换页面中断（#252）、修复阅读器时钟广播后台泄漏（#253）。",
     "releaseNotesTc": "",
     "releasePageUrl": "https://wenku8.app/"
   },
   "retainedReleases": [
+    {
+      "versionCode": 112,
+      "fileName": "app-default-release.v2.2.2.112.apk",
+      "sourceGithubUrl": "https://github.com/MewX/light-novel-library_Wenku8_Android/releases/download/v2.2.2/app-default-release.v2.2.2.112.apk",
+      "sha256": "8659e68712fbc3bdfac326781e0847901cb5dca1b66219b0aa6feb4f7b3725f2",
+      "sizeBytes": 12567147
+    },
     {
       "versionCode": 111,
       "fileName": "app-default-release.v2.2.1.111.apk",
