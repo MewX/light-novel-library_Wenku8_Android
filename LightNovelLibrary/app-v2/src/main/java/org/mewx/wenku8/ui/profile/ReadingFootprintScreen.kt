@@ -89,7 +89,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -99,6 +98,7 @@ import org.mewx.wenku8.data.local.db.Wenku8Database
 import org.mewx.wenku8.data.local.db.dao.BookmarkNoteWithNovel
 import org.mewx.wenku8.data.local.db.dao.ReadingHistoryWithNovel
 import org.mewx.wenku8.data.local.db.entity.ReadingSessionEntity
+import org.mewx.wenku8.data.media.WenkuCoverAsyncImage
 import org.mewx.wenku8.data.media.WenkuImageRequests
 import org.mewx.wenku8.ui.components.horizontalScrollFadeEdge
 import org.mewx.wenku8.domain.model.DiscoveryNovelCardItem
@@ -1369,14 +1369,12 @@ private fun ReadingHistoryTabContent(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    AsyncImage(
-                                        model = WenkuImageRequests.rememberCoverImageRequest(
-                                            aid = item.aid,
-                                            coverUrl = coverUrl,
-                                            enableCrossfade = false,
-                                        ),
+                                    WenkuCoverAsyncImage(
+                                        aid = item.aid,
+                                        coverUrl = coverUrl,
                                         contentDescription = item.novelTitle,
                                         contentScale = ContentScale.Crop,
+                                        enableCrossfade = false,
                                         modifier = Modifier
                                             .size(width = 56.dp, height = 78.dp)
                                             .wenku8SharedNovelCover(
@@ -1477,14 +1475,12 @@ private fun ReadingHistoryTabContent(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
-                                AsyncImage(
-                                    model = WenkuImageRequests.rememberCoverImageRequest(
-                                        aid = item.aid,
-                                        coverUrl = coverUrl,
-                                        enableCrossfade = false,
-                                    ),
+                                WenkuCoverAsyncImage(
+                                    aid = item.aid,
+                                    coverUrl = coverUrl,
                                     contentDescription = item.novelTitle,
                                     contentScale = ContentScale.Crop,
+                                    enableCrossfade = false,
                                     modifier = Modifier
                                         .size(width = 60.dp, height = 84.dp)
                                         .wenku8SharedNovelCover(

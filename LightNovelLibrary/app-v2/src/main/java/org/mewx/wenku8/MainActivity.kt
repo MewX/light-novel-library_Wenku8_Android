@@ -240,6 +240,7 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
                                     pendingExternalNovelAid = 0
                                 },
                                 relayRouteController = appContainer.relayRouteController,
+                                imageLoadHealthMonitor = appContainer.imageLoadHealthMonitor,
                                 discoveryRepository = discoveryRepository,
                                 userSessionRepository = appContainer.userSessionRepository,
                                 donorEntitlementRepository = donorEntitlementRepository,

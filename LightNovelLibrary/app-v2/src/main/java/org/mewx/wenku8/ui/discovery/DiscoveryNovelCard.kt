@@ -66,11 +66,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.R
+import org.mewx.wenku8.data.media.WenkuCoverAsyncImage
 import org.mewx.wenku8.data.media.WenkuImageRequests
 import org.mewx.wenku8.data.repository.DiscoveryRepository
 import org.mewx.wenku8.domain.model.DiscoveryFeedErrorKind
@@ -288,14 +288,12 @@ fun DiscoveryNovelCard(
                         modifier = Modifier.size(26.dp),
                     )
                     if (item.coverUrl.isNotBlank()) {
-                        AsyncImage(
-                            model = WenkuImageRequests.rememberCoverImageRequest(
-                                aid = item.aid,
-                                coverUrl = item.coverUrl,
-                                enableCrossfade = false,
-                            ),
+                        WenkuCoverAsyncImage(
+                            aid = item.aid,
+                            coverUrl = item.coverUrl,
                             contentDescription = item.title,
                             contentScale = ContentScale.Crop,
+                            enableCrossfade = false,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }

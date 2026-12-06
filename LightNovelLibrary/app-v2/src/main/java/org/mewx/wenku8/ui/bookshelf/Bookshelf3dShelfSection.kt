@@ -114,9 +114,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
 import org.mewx.wenku8.R
+import org.mewx.wenku8.data.media.WenkuCoverAsyncImage
 import org.mewx.wenku8.data.media.WenkuImageRequests
 import org.mewx.wenku8.data.repository.BookshelfItemModel
 import org.mewx.wenku8.ui.components.TooltipIconButton
@@ -671,14 +671,12 @@ private fun Bookshelf3dStage(
                             modifier = Modifier.size(24.dp),
                         )
                         if (!isScrubbing && focusedItem.coverUrl.isNotBlank()) {
-                            AsyncImage(
-                                model = WenkuImageRequests.rememberCoverImageRequest(
-                                    aid = focusedItem.aid,
-                                    coverUrl = focusedItem.coverUrl,
-                                    enableCrossfade = false,
-                                ),
+                            WenkuCoverAsyncImage(
+                                aid = focusedItem.aid,
+                                coverUrl = focusedItem.coverUrl,
                                 contentDescription = focusedItem.novel.title,
                                 contentScale = ContentScale.Crop,
+                                enableCrossfade = false,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -1101,14 +1099,12 @@ private fun Bookshelf3dCoverFace(
                         modifier = Modifier.size(24.dp),
                     )
                     if (shouldLoadCover && item.coverUrl.isNotBlank()) {
-                        AsyncImage(
-                            model = WenkuImageRequests.rememberCoverImageRequest(
-                                aid = item.aid,
-                                coverUrl = item.coverUrl,
-                                enableCrossfade = false,
-                            ),
+                        WenkuCoverAsyncImage(
+                            aid = item.aid,
+                            coverUrl = item.coverUrl,
                             contentDescription = item.novel.title,
                             contentScale = ContentScale.Crop,
+                            enableCrossfade = false,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }

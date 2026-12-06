@@ -190,6 +190,8 @@ import org.mewx.wenku8.widget.ContinueReadingWidgetUpdater
 import org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig
 import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
+import org.mewx.wenku8.data.media.LocalImageRouteRetryEpoch
+import org.mewx.wenku8.data.media.rememberEffectiveRouteRetryEpoch
 import org.mewx.wenku8.data.local.preferences.computeToggledReaderDayNightPreferences
 import org.mewx.wenku8.data.local.preferences.resolveEffectiveTypographySliderRange
 import org.mewx.wenku8.data.local.preferences.resolveReaderTypographyBounds
@@ -2683,7 +2685,11 @@ fun UnifiedReaderScreen(
             }
         }
 
-        ReaderViewportHost(
+        val readerViewportRouteEpoch = rememberEffectiveRouteRetryEpoch(
+            isOccluded = activeArtbookState != null,
+        )
+        CompositionLocalProvider(LocalImageRouteRetryEpoch provides readerViewportRouteEpoch) {
+            ReaderViewportHost(
             pageTurnMode = preferences.readerPageTurnMode,
             snapshot = snapshot,
             pagerState = pagerState,
@@ -2809,6 +2815,7 @@ fun UnifiedReaderScreen(
                 }
             },
         )
+        }
 
         // Floating brightness indicator pill (`24..72dp` left-edge drag feedback).
         AnimatedVisibility(

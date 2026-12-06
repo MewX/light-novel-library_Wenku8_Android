@@ -613,6 +613,16 @@
     <string name="download_cancelled_snackbar">已取消离线缓存任务</string>
     <string name="download_failed_snackbar">离线缓存失败，请检查网络或尝试优化连接</string>
 
+    <!-- Global Cover & Illustration Load Health Prompt -->
+    <string name="image_health_cover_failed_prompt">封面无法加载，可能是当前线路受限</string>
+    <string name="image_health_illustration_failed_prompt">插图无法加载，可能是当前线路受限</string>
+    <string name="image_health_cover_failed_already_enabled_prompt">封面仍无法加载，可检查或切换优化节点</string>
+    <string name="image_health_illustration_failed_already_enabled_prompt">插图仍无法加载，可检查或切换优化节点</string>
+    <string name="image_health_action_enable_optimize">开启优化</string>
+    <string name="image_health_optimizing_progress">正在自动优选网络节点…</string>
+    <string name="image_health_optimized_reloading">已开启网络优化，正在重新加载当前页面图片</string>
+    <string name="image_health_optimize_no_node_found">暂未找到可用优化节点，可手动网络检测</string>
+
     <!-- Reading Footprint, Heatmap, Bookmarks Hub & Home Widget (P5.4) -->
     <string name="profile_footprint_open_stats">热力图与历史</string>
     <string name="profile_footprint_open_bookmarks_format">书签笔记 (%1$d)</string>

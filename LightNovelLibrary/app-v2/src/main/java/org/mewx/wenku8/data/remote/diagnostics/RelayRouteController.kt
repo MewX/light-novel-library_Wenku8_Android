@@ -286,6 +286,10 @@ class RelayRouteController(
                     ingressColo = validRecord.ingressColo,
                 )
                 activatedFromRecordOrExisting = true
+            } else if (activeBackgroundJob?.isActive == true) {
+                // Keep `ComparingConnections` intact if a duplicate toggle or DataStore echo arrives
+                // while opt-in candidate discovery is already actively running!
+                _uiState.value = AutoRoutingModeState.ComparingConnections
             } else {
                 refreshUiStateLocked()
             }

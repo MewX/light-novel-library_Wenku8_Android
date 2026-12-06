@@ -139,7 +139,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.BitmapImage
-import coil3.compose.AsyncImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.mewx.wenku8.api.Wenku8API
@@ -150,6 +149,7 @@ import org.mewx.wenku8.data.download.NovelDownloadRepository
 import org.mewx.wenku8.data.download.NovelDownloadRequest
 import org.mewx.wenku8.data.download.NovelDownloadRunState
 import org.mewx.wenku8.data.local.db.entity.NovelEntity
+import org.mewx.wenku8.data.media.WenkuCoverAsyncImage
 import org.mewx.wenku8.data.media.WenkuImageRequests
 import org.mewx.wenku8.data.repository.BookshelfRepository
 import org.mewx.wenku8.data.repository.ChapterRowModel
@@ -1417,15 +1417,12 @@ private fun NovelHeroHeaderCard(
                                     ),
                             ) {
                                 if (coverUrl.isNotBlank()) {
-                                    val coverRequest = WenkuImageRequests.rememberCoverImageRequest(
+                                    WenkuCoverAsyncImage(
                                         aid = aid,
                                         coverUrl = coverUrl,
-                                        enableCrossfade = false,
-                                    )
-                                    AsyncImage(
-                                        model = coverRequest,
                                         contentDescription = title,
                                         contentScale = ContentScale.Crop,
+                                        enableCrossfade = false,
                                         onSuccess = { success ->
                                             coverBitmapRef[0] = (success.result.image as? BitmapImage)?.bitmap
                                         },

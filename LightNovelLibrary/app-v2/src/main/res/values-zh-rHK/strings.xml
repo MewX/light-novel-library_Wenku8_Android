@@ -613,6 +613,16 @@
     <string name="download_cancelled_snackbar">已取消離線快取任務</string>
     <string name="download_failed_snackbar">離線快取失敗，請檢查網絡或嘗試優化連線</string>
 
+    <!-- Global Cover & Illustration Load Health Prompt -->
+    <string name="image_health_cover_failed_prompt">封面無法載入，可能是目前線路受限</string>
+    <string name="image_health_illustration_failed_prompt">插圖無法載入，可能是目前線路受限</string>
+    <string name="image_health_cover_failed_already_enabled_prompt">封面仍無法載入，可檢查或切換優化節點</string>
+    <string name="image_health_illustration_failed_already_enabled_prompt">插圖仍無法載入，可檢查或切換優化節點</string>
+    <string name="image_health_action_enable_optimize">開啟優化</string>
+    <string name="image_health_optimizing_progress">正在自動優選網絡節點…</string>
+    <string name="image_health_optimized_reloading">已開啟網絡優化，正在重新載入目前頁面圖片</string>
+    <string name="image_health_optimize_no_node_found">暫未找到可用優化節點，可手動網絡檢測</string>
+
     <!-- Reading Footprint, Heatmap, Bookmarks Hub & Home Widget (P5.4) -->
     <string name="profile_footprint_open_stats">熱力圖與歷史</string>
     <string name="profile_footprint_open_bookmarks_format">書籤筆記 (%1$d)</string>

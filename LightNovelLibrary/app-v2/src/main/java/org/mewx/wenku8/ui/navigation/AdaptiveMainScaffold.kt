@@ -83,6 +83,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -102,7 +103,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.R
 import org.mewx.wenku8.data.donor.DonorEntitlementRepository
@@ -112,6 +115,11 @@ import org.mewx.wenku8.data.local.db.Wenku8Database
 import org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig
 import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
+import org.mewx.wenku8.data.media.ImageAssetCategory
+import org.mewx.wenku8.data.media.ImageLoadHealthMonitor
+import org.mewx.wenku8.data.media.ImageNetworkOptimizationPrompt
+import org.mewx.wenku8.data.media.LocalImageRouteRetryEpoch
+import org.mewx.wenku8.data.media.rememberEffectiveRouteRetryEpoch
 import org.mewx.wenku8.data.migration.LegacyMigrationCoordinator
 import org.mewx.wenku8.data.migration.LegacyV1StorageMigrator
 import org.mewx.wenku8.data.remote.api.WenkuCatalogGateway
@@ -192,6 +200,7 @@ object MainScaffoldTestTags {
     const val NAV_ITEM_PREFIX = "nav_item_"
     const val PROFILE_UPDATE_BADGE = "main_profile_update_badge"
     const val UPDATE_READY_SNACKBAR = "main_update_ready_snackbar"
+    const val IMAGE_HEALTH_OPTIMIZE_SNACKBAR = "main_image_health_optimize_snackbar"
     const val LEGACY_MIGRATION_PROGRESS_BANNER = "main_legacy_migration_progress_banner"
 }
 
@@ -399,6 +408,8 @@ fun AdaptiveMainScaffold(
     catalogGateway: WenkuCatalogGateway? = null,
     novelTocSyncRepository: NovelTocSyncRepository? = null,
     relayRouteController: RelayRouteController? = null,
+    imageLoadHealthMonitor: ImageLoadHealthMonitor? = null,
+    imageRouteRetryEpochOverride: Long = 0L,
     discoveryRepository: DiscoveryRepository? = null,
     userSessionRepository: UserSessionRepository? = null,
     donorEntitlementRepository: DonorEntitlementRepository? = null,
@@ -1252,6 +1263,30 @@ fun AdaptiveMainScaffold(
         }
 
         val updateSnackbarHostState = remember { SnackbarHostState() }
+        val imageHealthSnackbarHostState = remember { SnackbarHostState() }
+        val liveRouteRetryEpoch: Long = if (relayRouteController != null) {
+            val gen by relayRouteController.activeEdgeRouteGeneration.collectAsStateWithLifecycle()
+            gen
+        } else {
+            imageRouteRetryEpochOverride
+        }
+        val liveAutoRoutingUiState: AutoRoutingModeState? = if (relayRouteController != null) {
+            val state by relayRouteController.uiState.collectAsStateWithLifecycle()
+            state
+        } else {
+            null
+        }
+        val activeImageHealthPrompt: ImageNetworkOptimizationPrompt? = if (imageLoadHealthMonitor != null) {
+            val prompt by imageLoadHealthMonitor.activePrompt.collectAsStateWithLifecycle()
+            prompt
+        } else {
+            null
+        }
+        var isRunningInPlaceOptimization by remember { mutableStateOf(false) }
+        var inPlaceOptBaselineEpoch by remember { mutableLongStateOf(0L) }
+        val latestLiveRouteRetryEpoch by rememberUpdatedState(liveRouteRetryEpoch)
+        val latestAutoRoutingUiState by rememberUpdatedState(liveAutoRoutingUiState)
+        val latestActiveScene by rememberUpdatedState(activeScene)
         val isPlayStoreUpdateChannel = appUpdateCoordinator?.isPlayStoreChannel
             ?: (org.mewx.wenku8.BuildConfig.DISTRIBUTION_CHANNEL == "playstore")
         val readyToInstallMessage = stringResource(
@@ -1335,6 +1370,134 @@ fun AdaptiveMainScaffold(
             }
         }
 
+        val shouldDisplayImageHealthPrompt = activeImageHealthPrompt != null &&
+            activeScene != ScaffoldSceneState.NetworkDiagnostics &&
+            !canShowReadyUpdateSnackbar &&
+            !isRunningInPlaceOptimization
+
+        LaunchedEffect(
+            shouldDisplayImageHealthPrompt,
+            activeImageHealthPrompt?.promptId,
+            effectivePreferences.autoOptimizeConnectionEnabled,
+        ) {
+            if (!shouldDisplayImageHealthPrompt) {
+                if (!isRunningInPlaceOptimization) {
+                    imageHealthSnackbarHostState.currentSnackbarData?.dismiss()
+                }
+                return@LaunchedEffect
+            }
+            val prompt = activeImageHealthPrompt
+            val autoOptimizeAlreadyOn = effectivePreferences.autoOptimizeConnectionEnabled ||
+                prompt.autoOptimizeAlreadyEnabled
+            val messageRes = when (prompt.category) {
+                ImageAssetCategory.COVER -> if (autoOptimizeAlreadyOn) {
+                    R.string.image_health_cover_failed_already_enabled_prompt
+                } else {
+                    R.string.image_health_cover_failed_prompt
+                }
+                ImageAssetCategory.ILLUSTRATION -> if (autoOptimizeAlreadyOn) {
+                    R.string.image_health_illustration_failed_already_enabled_prompt
+                } else {
+                    R.string.image_health_illustration_failed_prompt
+                }
+            }
+            val actionRes = if (autoOptimizeAlreadyOn) {
+                R.string.action_network_diagnostics
+            } else {
+                R.string.image_health_action_enable_optimize
+            }
+            val result = imageHealthSnackbarHostState.showSnackbar(
+                message = scaffoldContext.getString(messageRes),
+                actionLabel = scaffoldContext.getString(actionRes),
+                withDismissAction = true,
+                duration = SnackbarDuration.Indefinite,
+            )
+            when (result) {
+                SnackbarResult.ActionPerformed -> {
+                    imageLoadHealthMonitor?.onOptimizationActionTriggered()
+                    if (autoOptimizeAlreadyOn) {
+                        handleOpenNetworkDiagnostics()
+                    } else {
+                        inPlaceOptBaselineEpoch = latestLiveRouteRetryEpoch
+                        isRunningInPlaceOptimization = true
+                        relayRouteController?.onUserToggledAutoOptimize(true)
+                        onAutoOptimizeConnectionChanged(true)
+                    }
+                }
+                SnackbarResult.Dismissed -> {
+                    if (imageLoadHealthMonitor?.activePrompt?.value?.promptId == prompt.promptId) {
+                        imageLoadHealthMonitor.dismissCurrentPromptForSession()
+                    }
+                }
+            }
+        }
+
+        LaunchedEffect(isRunningInPlaceOptimization) {
+            if (!isRunningInPlaceOptimization) return@LaunchedEffect
+            var userDismissedProgress = false
+            val progressJob = launch {
+                if (latestLiveRouteRetryEpoch <= inPlaceOptBaselineEpoch &&
+                    latestActiveScene != ScaffoldSceneState.NetworkDiagnostics
+                ) {
+                    val progressResult = imageHealthSnackbarHostState.showSnackbar(
+                        message = scaffoldContext.getString(R.string.image_health_optimizing_progress),
+                        withDismissAction = true,
+                        duration = SnackbarDuration.Indefinite,
+                    )
+                    if (progressResult == SnackbarResult.Dismissed) {
+                        userDismissedProgress = true
+                    }
+                }
+            }
+            val outcome = withTimeoutOrNull(22_000L) {
+                var sawComparing = latestAutoRoutingUiState is AutoRoutingModeState.ComparingConnections
+                snapshotFlow { latestLiveRouteRetryEpoch to latestAutoRoutingUiState }
+                    .first { (epoch, routingState) ->
+                        when {
+                            epoch > inPlaceOptBaselineEpoch -> true
+                            routingState is AutoRoutingModeState.ComparingConnections -> {
+                                sawComparing = true
+                                false
+                            }
+                            routingState is AutoRoutingModeState.OptimizedRouteActive -> true
+                            routingState is AutoRoutingModeState.UnavailableStub -> true
+                            sawComparing && (
+                                routingState is AutoRoutingModeState.EnabledUsingDefault ||
+                                    routingState is AutoRoutingModeState.RestoredDefaultAfterFallback ||
+                                    routingState is AutoRoutingModeState.DisabledByUser
+                                ) -> true
+                            else -> false
+                        }
+                    }
+            }
+            progressJob.cancel()
+            imageHealthSnackbarHostState.currentSnackbarData?.dismiss()
+            val activated = (outcome?.first ?: latestLiveRouteRetryEpoch) > inPlaceOptBaselineEpoch ||
+                (outcome?.second ?: latestAutoRoutingUiState) is AutoRoutingModeState.OptimizedRouteActive
+            try {
+                if (latestActiveScene != ScaffoldSceneState.NetworkDiagnostics && !userDismissedProgress) {
+                    if (activated) {
+                        imageHealthSnackbarHostState.showSnackbar(
+                            message = scaffoldContext.getString(R.string.image_health_optimized_reloading),
+                            duration = SnackbarDuration.Short,
+                        )
+                    } else {
+                        val fallbackResult = imageHealthSnackbarHostState.showSnackbar(
+                            message = scaffoldContext.getString(R.string.image_health_optimize_no_node_found),
+                            actionLabel = scaffoldContext.getString(R.string.action_network_diagnostics),
+                            withDismissAction = true,
+                            duration = SnackbarDuration.Long,
+                        )
+                        if (fallbackResult == SnackbarResult.ActionPerformed) {
+                            handleOpenNetworkDiagnostics()
+                        }
+                    }
+                }
+            } finally {
+                isRunningInPlaceOptimization = false
+            }
+        }
+
         LaunchedEffect(isAtRootHomeShell, selectedDestination) {
             lastExitBackPressMonoMs = -DOUBLE_BACK_EXIT_WINDOW_MS
         }
@@ -1361,7 +1524,13 @@ fun AdaptiveMainScaffold(
             }
         }
 
-        CompositionLocalProvider(LocalDiscoveryFeedInlineAdPool provides sharedDiscoveryFeedAdPool) {
+        val isCoverLightboxOpen = activeCoverLightboxUrl.isNotBlank()
+        CompositionLocalProvider(LocalImageRouteRetryEpoch provides liveRouteRetryEpoch) {
+        val underlyingSceneRouteEpoch = rememberEffectiveRouteRetryEpoch(isOccluded = isCoverLightboxOpen)
+        CompositionLocalProvider(
+            LocalDiscoveryFeedInlineAdPool provides sharedDiscoveryFeedAdPool,
+            LocalImageRouteRetryEpoch provides underlyingSceneRouteEpoch,
+        ) {
         SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
             AnimatedContent(
                 targetState = activeScene,
@@ -2314,6 +2483,27 @@ fun AdaptiveMainScaffold(
                 onDismiss = clearActiveCoverLightbox,
                 modifier = Modifier.fillMaxSize(),
             )
+        }
+
+        if (activeScene != ScaffoldSceneState.NetworkDiagnostics) {
+            SnackbarHost(
+                hostState = imageHealthSnackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        bottom = if (activeScene == ScaffoldSceneState.HomeShell && isCompactWidth) 88.dp else 16.dp,
+                    )
+                    .testTag(MainScaffoldTestTags.IMAGE_HEALTH_OPTIMIZE_SNACKBAR),
+            ) { snackbarData ->
+                Snackbar(
+                    snackbarData = snackbarData,
+                    modifier = Modifier.einkHairlineBorder(MaterialTheme.shapes.small),
+                )
+            }
+        }
         }
     }
 }

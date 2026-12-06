@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.findRootCoordinates
@@ -19,6 +20,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import coil3.Extras
 import coil3.Uri
+import coil3.compose.AsyncImage
+import coil3.compose.AsyncImagePainter
 import coil3.key.Keyer
 import coil3.request.ImageRequest
 import coil3.request.Options
@@ -145,6 +148,41 @@ fun Modifier.trackImageViewportVisibility(
     state: ViewportAwareImageRetryState,
 ): Modifier = this.onGloballyPositioned { coords ->
     state.updateViewportVisibility(isLayoutCoordinatesVisibleInViewport(coords))
+}
+
+/**
+ * Drop-in cover [AsyncImage] wrapper enforcing strictly viewport-only, failed-only auto-reload
+ * whenever [LocalImageRouteRetryEpoch] advances after network optimization activates.
+ */
+@Composable
+fun WenkuCoverAsyncImage(
+    aid: Int,
+    coverUrl: String,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+    enableCrossfade: Boolean = false,
+    onSuccess: ((AsyncImagePainter.State.Success) -> Unit)? = null,
+) {
+    val retryState = rememberViewportAwareImageRetryState(requestKey = aid to coverUrl)
+    val model = WenkuImageRequests.rememberCoverImageRequest(
+        aid = aid,
+        coverUrl = coverUrl,
+        enableCrossfade = enableCrossfade,
+        retryEpoch = retryState.appliedEpoch,
+    )
+    AsyncImage(
+        model = model,
+        contentDescription = contentDescription,
+        contentScale = contentScale,
+        onLoading = { retryState.onLoadingStarted() },
+        onSuccess = { state ->
+            retryState.onLoadSuccess()
+            onSuccess?.invoke(state)
+        },
+        onError = { retryState.onLoadError() },
+        modifier = modifier.trackImageViewportVisibility(retryState),
+    )
 }
 
 /**

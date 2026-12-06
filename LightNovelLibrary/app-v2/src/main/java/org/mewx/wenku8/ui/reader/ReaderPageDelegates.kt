@@ -144,6 +144,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import org.mewx.wenku8.R
 import org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig
 import org.mewx.wenku8.data.media.WenkuImageRequests
+import org.mewx.wenku8.data.media.rememberViewportAwareImageRetryState
+import org.mewx.wenku8.data.media.trackImageViewportVisibility
 import org.mewx.wenku8.reader.engine.ChapterBlock
 import org.mewx.wenku8.reader.engine.ChapterLoadErrorKind
 import org.mewx.wenku8.reader.engine.ChapterWindowSlot
@@ -3697,11 +3699,17 @@ internal fun ReaderInlineIllustrationCard(
                     .clip(shape),
             ) {
                 if (hasValidUrl) {
+                    val illusRetryState = rememberViewportAwareImageRetryState(requestKey = imageUrl)
                     AsyncImage(
-                        model = WenkuImageRequests.rememberIllustrationImageRequest(imageUrl),
+                        model = WenkuImageRequests.rememberIllustrationImageRequest(
+                            imageUrl = imageUrl,
+                            retryEpoch = illusRetryState.appliedEpoch,
+                        ),
                         contentDescription = "插图 ${imageIndexInChapter + 1}",
                         contentScale = ContentScale.Fit,
+                        onLoading = { illusRetryState.onLoadingStarted() },
                         onSuccess = { success ->
+                            illusRetryState.onLoadSuccess()
                             cardBitmapRef[0] = (success.result.image as? BitmapImage)?.bitmap
                             val ratio = resolveLoadedImageAspectRatio(
                                 imageWidth = success.result.image.width,
@@ -3714,8 +3722,10 @@ internal fun ReaderInlineIllustrationCard(
                                 latestOnAspectRatioResolved?.invoke(ratio)
                             }
                         },
+                        onError = { illusRetryState.onLoadError() },
                         modifier = Modifier
                             .fillMaxSize()
+                            .trackImageViewportVisibility(illusRetryState)
                             .graphicsLayer {
                                 alpha = if (isArtworkHiddenForLightbox) 0f else 1f
                             },
