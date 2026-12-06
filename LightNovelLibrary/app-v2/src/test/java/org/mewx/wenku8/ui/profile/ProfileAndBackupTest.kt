@@ -82,6 +82,7 @@ import org.mewx.wenku8.data.local.db.entity.VolumeEntity
 import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.UserPreferencesRepository
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
+import org.mewx.wenku8.reader.model.ReaderPaperPreset
 import org.mewx.wenku8.data.migration.LegacyMigrationCoordinator
 import org.mewx.wenku8.data.migration.LegacyV1StorageMigrator
 import org.mewx.wenku8.data.remote.api.OnlineSearchField
@@ -2636,6 +2637,85 @@ class ProfileAndBackupTest {
     }
 
     @Test
+    fun readerTypographySubscreen_launchesFullscreenAppearanceStudioAndPersistsDecoupledChanges() {
+        var currentPrefs by mutableStateOf(
+            Wenku8UserPreferences(
+                themeMode = Wenku8ThemeMode.CARBON_NIGHT,
+                readerPaperPreset = ReaderPaperPreset.CARBON_NIGHT,
+            ),
+        )
+        var themeChanges = 0
+
+        composeTestRule.setContent {
+            Box(modifier = Modifier.size(width = 412.dp, height = 892.dp)) {
+                Wenku8ExpressiveTheme(themeMode = currentPrefs.themeMode) {
+                    ProfileSettingsSubscreen(
+                        section = ProfileSettingsSection.READER_TYPOGRAPHY,
+                        preferences = currentPrefs,
+                        onNavigateBack = {},
+                        onThemeModeSelected = { themeChanges += 1 },
+                        onDefaultHomeSelected = {},
+                        onAppLanguageSelected = {},
+                        onEinkModeChanged = {},
+                        onReaderTypographyChanged = { _, _, _, _ -> },
+                        onReaderAppearanceChanged = { appearance ->
+                            currentPrefs = currentPrefs.copy(
+                                readerPaperPreset = appearance.paperPreset,
+                                readerCustomBackgroundPath = appearance.customBackgroundPath,
+                                readerCustomBackgroundEnabled = appearance.customBackgroundEnabled,
+                                readerCustomBackgroundIsDark = appearance.customBackgroundIsDark,
+                                readerCustomBackgroundScrimLevel = appearance.customBackgroundScrimLevel,
+                                readerDayTextColorArgb = appearance.dayTextColorArgb,
+                                readerNightTextColorArgb = appearance.nightTextColorArgb,
+                            )
+                        },
+                        onReaderCustomFontPathChanged = {},
+                        onReaderCustomBackgroundPathChanged = {},
+                        onVolumeKeyPagingChanged = {},
+                    )
+                }
+            }
+        }
+
+        // Scroll to Appearance Studio entry and open fullscreen WYSIWYG overlay
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(ProfileStudioTestTags.APPEARANCE_STUDIO_OPEN_BUTTON))
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.APPEARANCE_FULLSCREEN_PREVIEW).assertCountEquals(0)
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.APPEARANCE_STUDIO_OPEN_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_FULLSCREEN_PREVIEW).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_STUDIO_CARD).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_TAB_PAPER).assertIsSelected()
+
+        // Pick Parchment paper while global theme stays CARBON_NIGHT (#254)
+        composeTestRule
+            .onNodeWithTag("${ReaderTestTags.PAPER_PRESET_CHIP_PREFIX}${ReaderPaperPreset.PARCHMENT.name}")
+            .performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(ReaderPaperPreset.PARCHMENT, currentPrefs.readerPaperPreset)
+        assertEquals(Wenku8ThemeMode.CARBON_NIGHT, currentPrefs.themeMode)
+        assertEquals(0, themeChanges)
+
+        // Switch to Text Color tab and choose Sepia Brown day ink (#122), then Reset & Done
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_TAB_INK).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("${ReaderTestTags.APPEARANCE_INK_SWATCH_PREFIX}sepia_brown").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(0xFF3B2E1EL, currentPrefs.readerDayTextColorArgb)
+        assertEquals(0L, currentPrefs.readerNightTextColorArgb)
+
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_STUDIO_RESET_BUTTON).assertIsEnabled().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(0L, currentPrefs.readerDayTextColorArgb)
+
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_STUDIO_DONE_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.APPEARANCE_FULLSCREEN_PREVIEW).assertCountEquals(0)
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.APPEARANCE_STUDIO_OPEN_BUTTON).assertIsDisplayed()
+    }
+
+    @Test
     @Config(sdk = [34], qualifiers = "w1280dp-h900dp")
     fun readerTypographySubscreen_onExpandedTablet_expandsAllFourSliderCapsToGlobalMax() {
         composeTestRule.setContent {
@@ -2957,56 +3037,146 @@ class ProfileAndBackupTest {
             }
         }
 
-        composeTestRule.setContent {
-            CompositionLocalProvider(LocalActivityResultRegistryOwner provides throwingRegistryOwner) {
-                Wenku8ExpressiveTheme {
-                    ProfileSettingsSubscreen(
-                        section = ProfileSettingsSection.READER_TYPOGRAPHY,
-                        preferences = Wenku8UserPreferences(),
-                        onNavigateBack = {},
-                        onThemeModeSelected = {},
-                        onDefaultHomeSelected = {},
-                        onAppLanguageSelected = {},
-                        onEinkModeChanged = {},
-                        onReaderTypographyChanged = { _, _, _, _ -> },
-                        onReaderCustomFontPathChanged = {},
-                        onReaderCustomBackgroundPathChanged = {},
-                        onVolumeKeyPagingChanged = {},
-                    )
+        val testDb = buildFileBackedDb("missing_docs_ui_reader_typography")
+        val testStorageRepo = StorageAndCacheRepository(
+            database = testDb,
+            cacheRootProvider = { tempFolder.newFolder("missing_docs_cache") },
+            assetRootsProvider = { listOf(tempFolder.newFolder("missing_docs_files")) },
+        )
+        try {
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides throwingRegistryOwner) {
+                    Wenku8ExpressiveTheme {
+                        ProfileSettingsSubscreen(
+                            section = ProfileSettingsSection.READER_TYPOGRAPHY,
+                            preferences = Wenku8UserPreferences(),
+                            onNavigateBack = {},
+                            onThemeModeSelected = {},
+                            onDefaultHomeSelected = {},
+                            onAppLanguageSelected = {},
+                            onEinkModeChanged = {},
+                            onReaderTypographyChanged = { _, _, _, _ -> },
+                            onReaderCustomFontPathChanged = {},
+                            onReaderCustomBackgroundPathChanged = {},
+                            onVolumeKeyPagingChanged = {},
+                            storageAndCacheRepository = testStorageRepo,
+                        )
+                    }
                 }
             }
+
+            val noPickerText = context.getString(R.string.saf_file_picker_unavailable)
+            val fontPickText = context.getString(R.string.profile_reader_font_pick)
+            val fontDefaultText = context.getString(R.string.profile_reader_font_default)
+
+            // 1. Custom font picker (ACTION_OPEN_DOCUMENT)
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.APPEARANCE_STUDIO_OPEN_BUTTON))
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasText(fontPickText))
+            composeTestRule.onNodeWithText(fontPickText).performClick()
+            composeTestRule.waitForIdle()
+            assertEquals(1, launchAttempts.get())
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasText(noPickerText))
+            composeTestRule.onNodeWithText(noPickerText).assertIsDisplayed()
+
+            // Clear inline error by selecting default font, then verify fullscreen appearance studio picker handles missing SAF cleanly.
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasText(fontDefaultText))
+            composeTestRule.onNodeWithText(fontDefaultText).performClick()
+            composeTestRule.waitForIdle()
+
+            // 2. Custom background picker inside fullscreen appearance studio (ACTION_OPEN_DOCUMENT)
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.APPEARANCE_STUDIO_OPEN_BUTTON))
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.APPEARANCE_STUDIO_OPEN_BUTTON).performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_PICK_BG_BUTTON).performClick()
+            composeTestRule.waitForIdle()
+            assertEquals(2, launchAttempts.get())
+            composeTestRule.onNodeWithText(noPickerText).assertIsDisplayed()
+        } finally {
+            testDb.close()
         }
+    }
 
-        val noPickerText = context.getString(R.string.saf_file_picker_unavailable)
-        val fontPickText = context.getString(R.string.profile_reader_font_pick)
-        val fontDefaultText = context.getString(R.string.profile_reader_font_default)
-        val bgPickText = context.getString(R.string.profile_reader_bg_pick)
+    @Test
+    fun backupArchive_roundTripsDecoupledReaderAppearanceAndCustomInk() = runTest(UnconfinedTestDispatcher()) {
+        val sourceDb = buildFileBackedDb("appearance_backup_src")
+        val destDb = buildFileBackedDb("appearance_backup_dst")
+        try {
+            val sourceFilesDir = tempFolder.newFolder("appearance_src_files")
+            val sourceCacheDir = tempFolder.newFolder("appearance_src_cache")
+            val destFilesDir = tempFolder.newFolder("appearance_dst_files")
+            val destCacheDir = tempFolder.newFolder("appearance_dst_cache")
 
-        // 1. Custom font picker (ACTION_OPEN_DOCUMENT)
-        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
-            .performScrollToNode(hasText(fontPickText))
-        composeTestRule.onNodeWithText(fontPickText).performClick()
-        composeTestRule.waitForIdle()
-        assertEquals(1, launchAttempts.get())
-        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
-            .performScrollToNode(hasText(noPickerText))
-        composeTestRule.onNodeWithText(noPickerText).assertIsDisplayed()
+            val sourceBgFile = File(File(sourceFilesDir, "custom").apply { mkdirs() }, "reader_background").apply {
+                writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+            }
 
-        // Clear inline error by selecting default font, then verify background picker sets it again.
-        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
-            .performScrollToNode(hasText(fontDefaultText))
-        composeTestRule.onNodeWithText(fontDefaultText).performClick()
-        composeTestRule.waitForIdle()
+            val sourcePrefsRepo = UserPreferencesRepository(
+                PreferenceDataStoreFactory.create(scope = backgroundScope) {
+                    File(tempFolder.newFolder("appearance_src_prefs"), "src.preferences_pb")
+                },
+            )
+            val destPrefsRepo = UserPreferencesRepository(
+                PreferenceDataStoreFactory.create(scope = backgroundScope) {
+                    File(tempFolder.newFolder("appearance_dst_prefs"), "dst.preferences_pb")
+                },
+            )
 
-        // 2. Custom background picker (ACTION_OPEN_DOCUMENT)
-        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
-            .performScrollToNode(hasText(bgPickText))
-        composeTestRule.onNodeWithText(bgPickText).performClick()
-        composeTestRule.waitForIdle()
-        assertEquals(2, launchAttempts.get())
-        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
-            .performScrollToNode(hasText(noPickerText))
-        composeTestRule.onNodeWithText(noPickerText).assertIsDisplayed()
+            sourcePrefsRepo.setThemeMode(Wenku8ThemeMode.CARBON_NIGHT)
+            sourcePrefsRepo.setReaderAppearanceConfig(
+                org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig(
+                    paperPreset = ReaderPaperPreset.PARCHMENT,
+                    customBackgroundPath = sourceBgFile.absolutePath,
+                    customBackgroundEnabled = true,
+                    customBackgroundIsDark = true,
+                    customBackgroundScrimLevel = org.mewx.wenku8.reader.model.ReaderBackgroundScrimLevel.NONE,
+                    dayTextColorArgb = 0xFF3B2E1EL,
+                    nightTextColorArgb = 0xFFFFFFFFL,
+                ),
+            )
+
+            val sourceBackupRepo = BackupArchiveRepository(
+                database = sourceDb,
+                userPreferencesRepository = sourcePrefsRepo,
+                cacheRootProvider = { sourceCacheDir },
+                assetRootsProvider = { listOf(sourceFilesDir) },
+                ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            )
+            val destBackupRepo = BackupArchiveRepository(
+                database = destDb,
+                userPreferencesRepository = destPrefsRepo,
+                cacheRootProvider = { destCacheDir },
+                assetRootsProvider = { listOf(destFilesDir) },
+                ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            )
+
+            val zipBytes = ByteArrayOutputStream().also { out ->
+                assertTrue(sourceBackupRepo.exportBackupArchive(BackupArchiveMode.LIGHT_SAVE, out).isSuccess)
+            }.toByteArray()
+
+            val importRes = destBackupRepo.importBackupArchiveSmartMerge(ByteArrayInputStream(zipBytes))
+            assertTrue("Import must succeed: ${importRes.exceptionOrNull()}", importRes.isSuccess)
+
+            val restored = destPrefsRepo.preferencesFlow.first()
+            assertEquals(Wenku8ThemeMode.CARBON_NIGHT, restored.themeMode)
+            assertEquals(ReaderPaperPreset.PARCHMENT, restored.readerPaperPreset)
+            assertTrue(restored.readerCustomBackgroundEnabled)
+            assertTrue(restored.readerCustomBackgroundIsDark)
+            assertEquals(
+                org.mewx.wenku8.reader.model.ReaderBackgroundScrimLevel.NONE,
+                restored.readerCustomBackgroundScrimLevel,
+            )
+            assertEquals(0xFF3B2E1EL, restored.readerDayTextColorArgb)
+            assertEquals(0xFFFFFFFFL, restored.readerNightTextColorArgb)
+            assertTrue(File(restored.readerCustomBackgroundPath).isFile)
+        } finally {
+            sourceDb.close()
+            destDb.close()
+        }
     }
 
     @Test

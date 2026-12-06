@@ -833,7 +833,7 @@ class UnifiedReaderScreenTest {
     }
 
     @Test
-    fun readerDayNightToggle_synchronizesGlobalThemeAndHidesSystemNavigationBar() {
+    fun readerDayNightToggle_usesLocalDarkChromeWithoutMutatingGlobalThemeAndHidesSystemNavBar() {
         seedTwoChapterNovel()
         var currentPrefs by mutableStateOf(
             Wenku8UserPreferences(
@@ -844,7 +844,7 @@ class UnifiedReaderScreenTest {
             ),
         )
         var isInReader by mutableStateOf(true)
-        var observedSurfaceColor by mutableStateOf(Color.White)
+        var observedOuterSurfaceColor by mutableStateOf(Color.White)
         var hostActivityRef: Activity? = null
 
         composeTestRule.setContent {
@@ -854,7 +854,7 @@ class UnifiedReaderScreenTest {
                 .filterIsInstance<Activity>()
                 .firstOrNull()
             Wenku8ExpressiveTheme(themeMode = currentPrefs.themeMode) {
-                observedSurfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                observedOuterSurfaceColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 if (isInReader) {
                     UnifiedReaderScreen(
                         launchRequest = ReaderLaunchRequest(
@@ -870,23 +870,33 @@ class UnifiedReaderScreenTest {
                         novelTocSyncRepository = tocSyncRepository,
                         preferences = currentPrefs,
                         onReaderTypographyChanged = { _, _, _, _ -> },
-                        onReaderPaperPresetChanged = { preset ->
+                        onReaderAppearanceChanged = { appearance ->
                             currentPrefs = currentPrefs.copy(
-                                readerPaperPreset = preset,
-                                lastDayPaperPreset = if (!preset.isDark) preset else currentPrefs.lastDayPaperPreset,
-                            )
-                        },
-                        onThemeModeSelected = { nextTheme ->
-                            currentPrefs = currentPrefs.copy(
-                                themeMode = nextTheme,
-                                lastDayThemeMode = if (nextTheme == Wenku8ThemeMode.CLASSIC_BLUE ||
-                                    nextTheme == Wenku8ThemeMode.ARCHIVAL_DAY
-                                ) {
-                                    nextTheme
+                                readerPaperPreset = appearance.paperPreset,
+                                readerCustomBackgroundPath = appearance.customBackgroundPath,
+                                readerCustomBackgroundEnabled = appearance.customBackgroundEnabled,
+                                readerCustomBackgroundIsDark = appearance.customBackgroundIsDark,
+                                readerCustomBackgroundScrimLevel = appearance.customBackgroundScrimLevel,
+                                readerDayTextColorArgb = appearance.dayTextColorArgb,
+                                readerNightTextColorArgb = appearance.nightTextColorArgb,
+                                lastDayPaperPreset = if (!appearance.isUsingCustomBackground && !appearance.paperPreset.isDark) {
+                                    appearance.paperPreset
                                 } else {
-                                    currentPrefs.lastDayThemeMode
+                                    currentPrefs.lastDayPaperPreset
+                                },
+                                lastNightPaperPreset = if (!appearance.isUsingCustomBackground && appearance.paperPreset.isDark) {
+                                    appearance.paperPreset
+                                } else {
+                                    currentPrefs.lastNightPaperPreset
                                 },
                             )
+                        },
+                        onToggleReaderDayNight = {
+                            currentPrefs = org.mewx.wenku8.data.local.preferences
+                                .computeToggledReaderDayNightPreferences(currentPrefs)
+                        },
+                        onThemeModeSelected = { nextTheme ->
+                            currentPrefs = currentPrefs.copy(themeMode = nextTheme)
                         },
                         onNavigateBack = { isInReader = false },
                         lineBreaker = DeterministicCellLineBreaker,
@@ -916,14 +926,7 @@ class UnifiedReaderScreenTest {
             assertFalse(rootInsetsInReader.isVisible(WindowInsetsCompat.Type.navigationBars()))
         }
 
-        // Initial HUD surface in Classic Blue is bright (day)
-        val initialLuminance =
-            0.299f * observedSurfaceColor.red +
-                0.587f * observedSurfaceColor.green +
-                0.114f * observedSurfaceColor.blue
-        assertTrue("Expected bright day surface initially, luminance=$initialLuminance", initialLuminance > 0.7f)
-
-        // Open HUD and tap Night Mode -> BOTH readerPaperPreset AND global themeMode switch to CARBON_NIGHT!
+        // Open HUD and tap Night Mode -> reader paper switches to CARBON_NIGHT while global themeMode STAYS CLASSIC_BLUE!
         composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER).performTouchInput {
             click(center)
         }
@@ -931,22 +934,27 @@ class UnifiedReaderScreenTest {
         composeTestRule.waitForIdle()
 
         assertEquals(ReaderPaperPreset.CARBON_NIGHT, currentPrefs.readerPaperPreset)
-        assertEquals(Wenku8ThemeMode.CARBON_NIGHT, currentPrefs.themeMode)
-        val nightLuminance =
-            0.299f * observedSurfaceColor.red +
-                0.587f * observedSurfaceColor.green +
-                0.114f * observedSurfaceColor.blue
-        assertTrue("Expected dark HUD surface in night mode, luminance=$nightLuminance", nightLuminance < 0.25f)
+        assertEquals(Wenku8ThemeMode.CLASSIC_BLUE, currentPrefs.themeMode)
+        // Reader-local HUD top bar must render dark locally to prevent midnight flashbang!
+        val hudBitmap = composeTestRule.onNodeWithTag(ReaderTestTags.HUD_TOP_BAR)
+            .captureToImage()
+            .asAndroidBitmap()
+        val hudCenterPx = hudBitmap.getPixel(hudBitmap.width / 2, hudBitmap.height / 2)
+        val hudLuma = (0.299f * AndroidColor.red(hudCenterPx) +
+            0.587f * AndroidColor.green(hudCenterPx) +
+            0.114f * AndroidColor.blue(hudCenterPx)) / 255f
+        assertTrue("Expected locally dark reader HUD in night paper mode, luma=$hudLuma", hudLuma < 0.30f)
 
-        // Switch paper preset chip to PURE_AMOLED inside Typography Studio -> global theme updates to PURE_AMOLED!
+        // Switch paper preset chip to PURE_AMOLED inside Typography Studio -> global theme STILL CLASSIC_BLUE!
         composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).performClick()
         composeTestRule
             .onNodeWithTag("${ReaderTestTags.PAPER_PRESET_CHIP_PREFIX}${ReaderPaperPreset.PURE_AMOLED.name}")
             .performClick()
         composeTestRule.waitForIdle()
-        assertEquals(Wenku8ThemeMode.PURE_AMOLED, currentPrefs.themeMode)
+        assertEquals(ReaderPaperPreset.PURE_AMOLED, currentPrefs.readerPaperPreset)
+        assertEquals(Wenku8ThemeMode.CLASSIC_BLUE, currentPrefs.themeMode)
 
-        // Close Typography Studio (tap upper viewport above panel; HUD remains open!) and tap Day/Night button again -> restores EYE_CARE_GREEN + CLASSIC_BLUE!
+        // Close Typography Studio (tap upper viewport above panel; HUD remains open!) and tap Day/Night -> restores EYE_CARE_GREEN!
         composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER).performTouchInput {
             click(Offset(centerX, height * 0.22f))
         }
@@ -955,6 +963,12 @@ class UnifiedReaderScreenTest {
         composeTestRule.waitForIdle()
         assertEquals(ReaderPaperPreset.EYE_CARE_GREEN, currentPrefs.readerPaperPreset)
         assertEquals(Wenku8ThemeMode.CLASSIC_BLUE, currentPrefs.themeMode)
+
+        // Outer app surface stayed light Classic Blue throughout (never mutated by reader)
+        val outerLuminance = 0.299f * observedOuterSurfaceColor.red +
+            0.587f * observedOuterSurfaceColor.green +
+            0.114f * observedOuterSurfaceColor.blue
+        assertTrue("Expected untouched outer Classic Blue surface, luminance=$outerLuminance", outerLuminance > 0.7f)
 
         // Exit reader -> system bars are restored on dispose
         isInReader = false
@@ -6479,7 +6493,7 @@ class UnifiedReaderScreenTest {
 
         // Scroll the outer verticalScroll of Typography Studio down to the asset pickers first
         // (the font chip sits inside an inner horizontalScroll row).
-        composeTestRule.onNodeWithText("自定义日间背景").performScrollTo()
+        composeTestRule.onNodeWithTag(ReaderTestTags.OPEN_APPEARANCE_STUDIO_BUTTON).performScrollTo()
         composeTestRule.waitForIdle()
 
         // 1. Custom font picker inside Reader Typography Studio
@@ -6490,13 +6504,326 @@ class UnifiedReaderScreenTest {
         assertEquals(1, launchAttempts.get())
         composeTestRule.onNodeWithText(noPickerText).assertIsDisplayed()
 
-        // 2. Custom day background picker inside Reader Typography Studio
-        composeTestRule.onNodeWithText("自定义日间背景")
+        // 2. Custom background picker inside live ReaderAppearanceStudioCard (#254, #122)
+        composeTestRule.onNodeWithTag(ReaderTestTags.OPEN_APPEARANCE_STUDIO_BUTTON)
             .performScrollTo()
             .performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_STUDIO_CARD).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_PICK_BG_BUTTON).performClick()
+        composeTestRule.waitForIdle()
         assertEquals(2, launchAttempts.get())
         composeTestRule.onNodeWithText(noPickerText).assertIsDisplayed()
+    }
+
+    @Test
+    fun darkGlobalThemeWithParchmentPaper_keepsGlobalDarkAndLiveAppearanceStudioControlsWork() {
+        seedTwoChapterNovel()
+        var currentPrefs by mutableStateOf(
+            Wenku8UserPreferences(
+                themeMode = Wenku8ThemeMode.CARBON_NIGHT,
+                readerPaperPreset = ReaderPaperPreset.CARBON_NIGHT,
+                lastDayPaperPreset = ReaderPaperPreset.PARCHMENT,
+            ),
+        )
+        var themeModeMutations = 0
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = currentPrefs.themeMode) {
+                UnifiedReaderScreen(
+                    launchRequest = ReaderLaunchRequest(
+                        aid = 1587,
+                        vid = 501,
+                        cid = 6001,
+                        novelTitle = "无职转生",
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一章 序章",
+                    ),
+                    database = database,
+                    catalogGateway = fakeGateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    preferences = currentPrefs,
+                    onReaderTypographyChanged = { _, _, _, _ -> },
+                    onReaderAppearanceChanged = { appearance ->
+                        currentPrefs = currentPrefs.copy(
+                            readerPaperPreset = appearance.paperPreset,
+                            readerCustomBackgroundPath = appearance.customBackgroundPath,
+                            readerCustomBackgroundEnabled = appearance.customBackgroundEnabled,
+                            readerCustomBackgroundIsDark = appearance.customBackgroundIsDark,
+                            readerCustomBackgroundScrimLevel = appearance.customBackgroundScrimLevel,
+                            readerDayTextColorArgb = appearance.dayTextColorArgb,
+                            readerNightTextColorArgb = appearance.nightTextColorArgb,
+                        )
+                    },
+                    onToggleReaderDayNight = {
+                        currentPrefs = org.mewx.wenku8.data.local.preferences
+                            .computeToggledReaderDayNightPreferences(currentPrefs)
+                    },
+                    onThemeModeSelected = {
+                        themeModeMutations += 1
+                    },
+                    onNavigateBack = {},
+                    lineBreaker = DeterministicCellLineBreaker,
+                    ioDispatcher = Dispatchers.Main.immediate,
+                    computeDispatcher = Dispatchers.Main.immediate,
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Open HUD -> Typography Studio -> pick PARCHMENT while global theme is CARBON_NIGHT (#254)
+        composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER).performTouchInput { click(center) }
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule
+            .onNodeWithTag("${ReaderTestTags.PAPER_PRESET_CHIP_PREFIX}${ReaderPaperPreset.PARCHMENT.name}")
+            .performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(ReaderPaperPreset.PARCHMENT, currentPrefs.readerPaperPreset)
+        assertEquals(Wenku8ThemeMode.CARBON_NIGHT, currentPrefs.themeMode)
+        assertEquals(0, themeModeMutations)
+
+        // HUD top bar remains dark (zero flashbang for dark-theme user reading Parchment!)
+        val hudBitmap = composeTestRule.onNodeWithTag(ReaderTestTags.HUD_TOP_BAR)
+            .captureToImage()
+            .asAndroidBitmap()
+        val px = hudBitmap.getPixel(hudBitmap.width / 2, hudBitmap.height / 2)
+        val hudLuma = (0.299f * AndroidColor.red(px) + 0.587f * AndroidColor.green(px) + 0.114f * AndroidColor.blue(px)) / 255f
+        assertTrue("Expected dark HUD over Parchment when global theme is dark, luma=$hudLuma", hudLuma < 0.30f)
+
+        // 2. Open live ReaderAppearanceStudioCard -> switch to PURE_AMOLED -> switch to Ink tab -> pick pure_white (#122)
+        composeTestRule.onNodeWithTag(ReaderTestTags.OPEN_APPEARANCE_STUDIO_BUTTON)
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_STUDIO_CARD).assertIsDisplayed()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.HUD_TOP_BAR).assertCountEquals(0)
+
+        composeTestRule
+            .onNodeWithTag("${ReaderTestTags.PAPER_PRESET_CHIP_PREFIX}${ReaderPaperPreset.PURE_AMOLED.name}")
+            .performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(ReaderPaperPreset.PURE_AMOLED, currentPrefs.readerPaperPreset)
+
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_TAB_INK).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("${ReaderTestTags.APPEARANCE_INK_SWATCH_PREFIX}pure_white").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(0xFFFFFFFFL, currentPrefs.readerNightTextColorArgb)
+        assertEquals(0L, currentPrefs.readerDayTextColorArgb)
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_TAB_INK_MODIFIED_DOT, useUnmergedTree = true)
+            .assertIsDisplayed()
+
+        // Done dismisses card cleanly and leaves global theme untouched
+        composeTestRule.onNodeWithTag(ReaderTestTags.APPEARANCE_STUDIO_DONE_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.APPEARANCE_STUDIO_CARD).assertCountEquals(0)
+        assertEquals(Wenku8ThemeMode.CARBON_NIGHT, currentPrefs.themeMode)
+        assertEquals(0, themeModeMutations)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h892dp-night")
+    fun systemDarkThemeWithParchmentPaper_keepsParchmentCanvasAndDarkHudWithoutOverriding() {
+        seedTwoChapterNovel()
+        val prefs = Wenku8UserPreferences(
+            themeMode = Wenku8ThemeMode.SYSTEM,
+            readerPaperPreset = ReaderPaperPreset.PARCHMENT,
+        )
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = prefs.themeMode) {
+                UnifiedReaderScreen(
+                    launchRequest = ReaderLaunchRequest(
+                        aid = 1587,
+                        vid = 501,
+                        cid = 6001,
+                        novelTitle = "无职转生",
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一章 序章",
+                    ),
+                    database = database,
+                    catalogGateway = fakeGateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    preferences = prefs,
+                    onReaderTypographyChanged = { _, _, _, _ -> },
+                    onNavigateBack = {},
+                    lineBreaker = DeterministicCellLineBreaker,
+                    ioDispatcher = Dispatchers.Main.immediate,
+                    computeDispatcher = Dispatchers.Main.immediate,
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+
+        // Even under OS Night Mode + SYSTEM global theme, Parchment canvas renders warm parchment (bright luma > 0.55)
+        val viewportBmp = composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER)
+            .captureToImage()
+            .asAndroidBitmap()
+        val bgPx = viewportBmp.getPixel(viewportBmp.width / 2, (viewportBmp.height * 0.85f).toInt())
+        val bgLuma = (0.299f * AndroidColor.red(bgPx) + 0.587f * AndroidColor.green(bgPx) + 0.114f * AndroidColor.blue(bgPx)) / 255f
+        assertTrue("Expected warm Parchment canvas under SYSTEM dark mode (#254), got luma=$bgLuma", bgLuma > 0.55f)
+
+        // Opening HUD still uses dark global SYSTEM theme (zero flashbang!)
+        composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER).performTouchInput { click(center) }
+        composeTestRule.waitForIdle()
+        val hudBmp = composeTestRule.onNodeWithTag(ReaderTestTags.HUD_TOP_BAR)
+            .captureToImage()
+            .asAndroidBitmap()
+        val hudPx = hudBmp.getPixel(hudBmp.width / 2, hudBmp.height / 2)
+        val hudLuma = (0.299f * AndroidColor.red(hudPx) + 0.587f * AndroidColor.green(hudPx) + 0.114f * AndroidColor.blue(hudPx)) / 255f
+        assertTrue("Expected dark HUD under SYSTEM dark mode, got luma=$hudLuma", hudLuma < 0.30f)
+    }
+
+    @Test
+    fun customDarkBackgroundImageWithWhiteInk_rendersBlackCanvasAndWhiteTextWithoutBeigeWashout() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val blackBgFile = File.createTempFile("wenku8_issue122_black_bg_", ".png", context.cacheDir)
+        try {
+            val bmp = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply {
+                eraseColor(AndroidColor.BLACK)
+            }
+            blackBgFile.outputStream().use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out) }
+            bmp.recycle()
+
+            assertTrue(analyzeCustomBackgroundIsDark(blackBgFile))
+
+            val chapter = OrderedChapterWithVolume(
+                aid = 1220,
+                vid = 101,
+                volumeOrder = 0,
+                volumeTitle = "第一卷",
+                cid = 1221,
+                chapterOrder = 0,
+                chapterTitle = "序章",
+                isIllustrationChapter = false,
+            )
+            val config = ReaderLayoutConfig(
+                viewportWidthPx = 412,
+                viewportHeightPx = 892,
+                fontSizePx = 30f,
+                lineDistancePx = 10f,
+                paragraphDistancePx = 12f,
+                pageEdgeDistancePx = 16f,
+            )
+            val ast = WenkuChapterParser.parse(
+                rawChapterText = "第一卷 序章\n　　黑底白字测试。",
+                aid = chapter.aid,
+                vid = chapter.vid,
+                cid = chapter.cid,
+                volumeTitle = chapter.volumeTitle,
+                chapterTitle = chapter.chapterTitle,
+            )
+            val page = ReaderPage(
+                cid = chapter.cid,
+                pageIndexInChapter = 0,
+                totalPagesInChapter = 1,
+                startAnchor = ReadingAnchor(),
+                endAnchor = ReadingAnchor(),
+                characterCountOnPage = 20,
+                isFullBleedArtbookPage = true,
+                elements = listOf(
+                    ReaderPageElement.TextLine(
+                        blockIndex = 1,
+                        rawStartChar = 0,
+                        rawEndChar = 16,
+                        text = "████████████████",
+                        xPx = 40f,
+                        topYPx = 220f,
+                        baselineYPx = 248f,
+                        heightPx = 34f,
+                        fontSizePx = 30f,
+                    ),
+                ),
+            )
+            val snapshot = ReaderWindowSnapshot(
+                aid = chapter.aid,
+                orderedToc = listOf(chapter),
+                currentTocIndex = 0,
+                currentSlot = ChapterWindowSlot.Loaded(
+                    chapter = chapter,
+                    layout = PaginatedChapterLayout(ast = ast, config = config, pages = listOf(page)),
+                ),
+                layoutConfig = config,
+                activeVirtualPageIndex = 0,
+            )
+            val palette = resolveReaderVisualPalette(
+                appearance = org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig(
+                    paperPreset = ReaderPaperPreset.PARCHMENT,
+                    customBackgroundPath = blackBgFile.absolutePath,
+                    customBackgroundEnabled = true,
+                    customBackgroundIsDark = true,
+                    customBackgroundScrimLevel = org.mewx.wenku8.reader.model.ReaderBackgroundScrimLevel.NONE,
+                    nightTextColorArgb = 0xFFFFFFFFL,
+                ),
+                isEinkMode = false,
+                customFontPath = "",
+            )
+
+            composeTestRule.setContent {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.CLASSIC_BLUE) {
+                    val pagerState = rememberPagerState(initialPage = 0) { snapshot.totalVirtualPages }
+                    ReaderViewportHost(
+                        pageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
+                        snapshot = snapshot,
+                        pagerState = pagerState,
+                        palette = palette,
+                        fontSizeSp = 30,
+                        lineDistanceDp = 10,
+                        paragraphDistanceDp = 12,
+                        pageEdgeDistanceDp = 16,
+                        leftEdgeBrightnessDragEnabled = false,
+                        contentSafeInsets = WindowInsets(0, 0, 0, 0),
+                        onTapZoneAction = {},
+                        onBrightnessDragDelta = {},
+                        onIllustrationClicked = { _, _ -> },
+                        onContinuousScrollAnchorChanged = { _, _ -> },
+                        onRequestNextChapterInContinuousMode = {},
+                        onRequestPrevChapterInContinuousMode = {},
+                        onRetryFailedSlot = {},
+                        onOpenNetworkDiagnostics = {},
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            val rendered = composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER)
+                .captureToImage()
+                .asAndroidBitmap()
+            // Background area well below text must stay dark (no beige/light washout!)
+            val bgPx = rendered.getPixel(rendered.width / 2, (rendered.height * 0.80f).toInt())
+            val bgLuma = (AndroidColor.red(bgPx) + AndroidColor.green(bgPx) + AndroidColor.blue(bgPx)) / 3
+            assertTrue("Expected dark background under black custom wallpaper (#122), got luma=$bgLuma", bgLuma < 35)
+
+            // Text line area [220..258] must contain crisp bright white ink pixels!
+            var brightWhitePixels = 0
+            for (y in 215 until minOf(270, rendered.height)) {
+                for (x in 35 until minOf(rendered.width - 20, 380)) {
+                    val p = rendered.getPixel(x, y)
+                    if (AndroidColor.red(p) > 220 && AndroidColor.green(p) > 220 && AndroidColor.blue(p) > 220) {
+                        brightWhitePixels++
+                    }
+                }
+            }
+            assertTrue("Expected bright white text pixels over black custom wallpaper (#122), got $brightWhitePixels", brightWhitePixels > 50)
+        } finally {
+            blackBgFile.delete()
+        }
     }
 }
 

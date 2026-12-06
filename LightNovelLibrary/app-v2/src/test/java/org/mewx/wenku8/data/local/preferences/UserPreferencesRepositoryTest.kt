@@ -202,7 +202,7 @@ class UserPreferencesRepositoryTest {
     }
 
     @Test
-    fun readerPaperPresetAndGlobalThemeModeStaySynchronizedBidirectionally() = runTest(UnconfinedTestDispatcher()) {
+    fun readerPaperPresetAndGlobalThemeModeStayCompletelyDecoupled() = runTest(UnconfinedTestDispatcher()) {
         val repository = createRepository(this)
 
         // Default starts on Classic Blue + Parchment
@@ -210,43 +210,115 @@ class UserPreferencesRepositoryTest {
         assertEquals(Wenku8ThemeMode.CLASSIC_BLUE, initial.themeMode)
         assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.PARCHMENT, initial.readerPaperPreset)
 
-        // Pick Eye-Care Green day paper + Archival Day global theme
-        repository.setReaderPaperPreset(org.mewx.wenku8.reader.model.ReaderPaperPreset.EYE_CARE_GREEN)
-        repository.setThemeMode(Wenku8ThemeMode.ARCHIVAL_DAY)
-        val dayCustom = repository.preferencesFlow.first()
-        assertEquals(Wenku8ThemeMode.ARCHIVAL_DAY, dayCustom.themeMode)
-        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.EYE_CARE_GREEN, dayCustom.readerPaperPreset)
-        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.EYE_CARE_GREEN, dayCustom.lastDayPaperPreset)
-        assertEquals(Wenku8ThemeMode.ARCHIVAL_DAY, dayCustom.lastDayThemeMode)
-
-        // Switching to Carbon Night inside Reader updates global themeMode atomically
-        repository.setReaderPaperPreset(org.mewx.wenku8.reader.model.ReaderPaperPreset.CARBON_NIGHT)
-        val carbonNight = repository.preferencesFlow.first()
-        assertEquals(Wenku8ThemeMode.CARBON_NIGHT, carbonNight.themeMode)
-        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.CARBON_NIGHT, carbonNight.readerPaperPreset)
-
-        // Switching to Pure AMOLED inside Reader updates global themeMode to PURE_AMOLED
-        repository.setReaderPaperPreset(org.mewx.wenku8.reader.model.ReaderPaperPreset.PURE_AMOLED)
-        val pureAmoled = repository.preferencesFlow.first()
-        assertEquals(Wenku8ThemeMode.PURE_AMOLED, pureAmoled.themeMode)
-        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.PURE_AMOLED, pureAmoled.readerPaperPreset)
-
-        // Switching back to day paper restores remembered day global theme (ARCHIVAL_DAY)
-        repository.setReaderPaperPreset(pureAmoled.lastDayPaperPreset)
-        val restoredDay = repository.preferencesFlow.first()
-        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.EYE_CARE_GREEN, restoredDay.readerPaperPreset)
-        assertEquals(Wenku8ThemeMode.ARCHIVAL_DAY, restoredDay.themeMode)
-
-        // Switching global theme to CARBON_NIGHT and back to CLASSIC_BLUE also syncs reader paper preset
+        // Issue #254: Switching global theme to CARBON_NIGHT or PURE_AMOLED never overwrites Parchment paper!
         repository.setThemeMode(Wenku8ThemeMode.CARBON_NIGHT)
+        val darkAppWithParchment = repository.preferencesFlow.first()
+        assertEquals(Wenku8ThemeMode.CARBON_NIGHT, darkAppWithParchment.themeMode)
+        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.PARCHMENT, darkAppWithParchment.readerPaperPreset)
+
+        repository.setThemeMode(Wenku8ThemeMode.PURE_AMOLED)
         assertEquals(
-            org.mewx.wenku8.reader.model.ReaderPaperPreset.CARBON_NIGHT,
+            org.mewx.wenku8.reader.model.ReaderPaperPreset.PARCHMENT,
             repository.preferencesFlow.first().readerPaperPreset,
         )
+
+        // Picking Eye-Care Green or Pure AMOLED inside Reader NEVER alters global themeMode!
+        repository.setReaderPaperPreset(org.mewx.wenku8.reader.model.ReaderPaperPreset.EYE_CARE_GREEN)
+        val greenPaperDarkGlobal = repository.preferencesFlow.first()
+        assertEquals(Wenku8ThemeMode.PURE_AMOLED, greenPaperDarkGlobal.themeMode)
+        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.EYE_CARE_GREEN, greenPaperDarkGlobal.readerPaperPreset)
+        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.EYE_CARE_GREEN, greenPaperDarkGlobal.lastDayPaperPreset)
+
+        repository.setReaderPaperPreset(org.mewx.wenku8.reader.model.ReaderPaperPreset.PURE_AMOLED)
+        val amoledPaperStillAmoledGlobal = repository.preferencesFlow.first()
+        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.PURE_AMOLED, amoledPaperStillAmoledGlobal.readerPaperPreset)
+        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.PURE_AMOLED, amoledPaperStillAmoledGlobal.lastNightPaperPreset)
+
+        // Changing global theme back to CLASSIC_BLUE leaves reader on PURE_AMOLED!
         repository.setThemeMode(Wenku8ThemeMode.CLASSIC_BLUE)
-        val backToBlue = repository.preferencesFlow.first()
-        assertEquals(Wenku8ThemeMode.CLASSIC_BLUE, backToBlue.themeMode)
-        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.EYE_CARE_GREEN, backToBlue.readerPaperPreset)
+        val lightGlobalNightPaper = repository.preferencesFlow.first()
+        assertEquals(Wenku8ThemeMode.CLASSIC_BLUE, lightGlobalNightPaper.themeMode)
+        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.PURE_AMOLED, lightGlobalNightPaper.readerPaperPreset)
+
+        // Toggling Reader Day/Night round-trips remembered day (EYE_CARE_GREEN) <-> night (PURE_AMOLED) without touching themeMode!
+        repository.toggleReaderDayNight()
+        val toggledToDay = repository.preferencesFlow.first()
+        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.EYE_CARE_GREEN, toggledToDay.readerPaperPreset)
+        assertEquals(Wenku8ThemeMode.CLASSIC_BLUE, toggledToDay.themeMode)
+
+        repository.toggleReaderDayNight()
+        val toggledBackToNight = repository.preferencesFlow.first()
+        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.PURE_AMOLED, toggledBackToNight.readerPaperPreset)
+        assertEquals(Wenku8ThemeMode.CLASSIC_BLUE, toggledBackToNight.themeMode)
+    }
+
+    @Test
+    fun readerAppearanceConfigPersistsDarkCustomBgPerPolarityInkAndImportsPortably() = runTest(UnconfinedTestDispatcher()) {
+        val repository = createRepository(this)
+        repository.setThemeMode(Wenku8ThemeMode.CARBON_NIGHT)
+
+        // Issue #122: Configure dark custom background image + pure white night ink + NONE scrim
+        val darkCustomAppearance = ReaderAppearanceConfig(
+            paperPreset = org.mewx.wenku8.reader.model.ReaderPaperPreset.PARCHMENT,
+            customBackgroundPath = "/data/user/0/org.mewx.wenku8/files/custom/reader_background",
+            customBackgroundEnabled = true,
+            customBackgroundIsDark = true,
+            customBackgroundScrimLevel = org.mewx.wenku8.reader.model.ReaderBackgroundScrimLevel.NONE,
+            dayTextColorArgb = 0xFF3B2E1EL,
+            nightTextColorArgb = 0xFFFFFFFFL,
+        )
+        repository.setReaderAppearanceConfig(darkCustomAppearance)
+        val saved = repository.preferencesFlow.first()
+        assertEquals(Wenku8ThemeMode.CARBON_NIGHT, saved.themeMode)
+        assertEquals(darkCustomAppearance, saved.readerAppearanceConfig)
+        assertTrue(saved.readerAppearanceConfig.isDarkCanvas)
+        assertEquals(0xFFFFFFFFL, saved.readerAppearanceConfig.activeTextColorOverrideArgb)
+
+        // Toggling Day switches to Parchment with customBackgroundEnabled=false (day ink = 0xFF3B2E1E),
+        // and toggling Night restores the dark custom background image with white ink!
+        repository.toggleReaderDayNight()
+        val dayAfterToggle = repository.preferencesFlow.first()
+        assertFalse(dayAfterToggle.readerCustomBackgroundEnabled)
+        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.PARCHMENT, dayAfterToggle.readerPaperPreset)
+        assertEquals(0xFF3B2E1EL, dayAfterToggle.readerAppearanceConfig.activeTextColorOverrideArgb)
+
+        repository.toggleReaderDayNight()
+        val nightRestored = repository.preferencesFlow.first()
+        assertTrue(nightRestored.readerCustomBackgroundEnabled)
+        assertTrue(nightRestored.readerCustomBackgroundIsDark)
+        assertEquals(0xFFFFFFFFL, nightRestored.readerAppearanceConfig.activeTextColorOverrideArgb)
+
+        // Selecting a built-in preset keeps the saved background path intact while switching away cleanly
+        repository.setReaderPaperPreset(org.mewx.wenku8.reader.model.ReaderPaperPreset.EYE_CARE_GREEN)
+        val afterPresetTap = repository.preferencesFlow.first()
+        assertFalse(afterPresetTap.readerCustomBackgroundEnabled)
+        assertTrue(afterPresetTap.readerAppearanceConfig.hasSavedCustomBackground)
+        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.EYE_CARE_GREEN, afterPresetTap.readerPaperPreset)
+
+        // Portable import restores all appearance fields atomically
+        repository.applyImportedPortablePreferences(
+            Wenku8UserPreferences(
+                themeMode = Wenku8ThemeMode.PURE_AMOLED,
+                readerPaperPreset = org.mewx.wenku8.reader.model.ReaderPaperPreset.PARCHMENT,
+                readerCustomBackgroundPath = "/custom/dark_star.png",
+                readerCustomBackgroundEnabled = true,
+                readerCustomBackgroundIsDark = true,
+                readerCustomBackgroundScrimLevel = org.mewx.wenku8.reader.model.ReaderBackgroundScrimLevel.HIGH_CONTRAST,
+                readerDayTextColorArgb = 0xFF1A1B1EL,
+                readerNightTextColorArgb = 0xFFE8DEC8L,
+            ),
+        )
+        val imported = repository.preferencesFlow.first()
+        assertEquals(Wenku8ThemeMode.PURE_AMOLED, imported.themeMode)
+        assertEquals(org.mewx.wenku8.reader.model.ReaderPaperPreset.PARCHMENT, imported.readerPaperPreset)
+        assertTrue(imported.readerCustomBackgroundEnabled)
+        assertTrue(imported.readerCustomBackgroundIsDark)
+        assertEquals(
+            org.mewx.wenku8.reader.model.ReaderBackgroundScrimLevel.HIGH_CONTRAST,
+            imported.readerCustomBackgroundScrimLevel,
+        )
+        assertEquals(0xFF1A1B1EL, imported.readerDayTextColorArgb)
+        assertEquals(0xFFE8DEC8L, imported.readerNightTextColorArgb)
     }
 
     @Test
