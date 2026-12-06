@@ -13,7 +13,8 @@
  *   Workers Builds will be able to fetch it without credentials) and enforces the 25 MiB limit.
  * - Verifies APK signature (`apksigner verify`), `packageName == org.mewx.wenku8`, and exact
  *   binary `versionCode` / `versionName` parity (`aapt2 dump badging`).
- * - Extracts localized `releaseNotesSc` / `releaseNotesTc` from the GitHub Release body.
+ * - Extracts localized `releaseNotesSc` / `releaseNotesTc` from the GitHub Release body and strips
+ *   Markdown syntax into clean plain text for the Android in-app update dialog.
  * - Invokes `gh-pages`'s `scripts/update-release-manifest.mjs` atomically so `public/version`,
  *   `release-manifest.config.json`, and `retainedReleases` stay in strict sync.
  *
@@ -86,10 +87,198 @@ export function selectReleaseApkAsset(assets) {
   return candidates[0]
 }
 
+function stripInlineMarkdown(line) {
+  if (!line) return ''
+
+  let sentinel = '\uE000'
+  while (line.includes(sentinel)) {
+    sentinel += '\uE001'
+  }
+  const tokens = []
+  const stash = (literal) => {
+    const id = tokens.length
+    tokens.push(literal)
+    return `${sentinel}T${id}${sentinel}`
+  }
+
+  let text = line.replace(/<br\s*\/?>/gi, '\n')
+
+  // 1. Protect inline code spans (`code` or ``code with ` tick``), stripping enclosing backticks.
+  text = text.replace(/(?<!`)(`+)(?!`)([\s\S]+?)(?<!`)\1(?!`)/g, (_, _ticks, inner) => {
+    const cleaned =
+      inner.length >= 2 && inner.startsWith(' ') && inner.endsWith(' ') && inner.trim().length > 0
+        ? inner.slice(1, -1)
+        : inner
+    return stash(cleaned)
+  })
+
+  // 2. Protect backslash-escaped Markdown punctuation so `\*literal\*` stays `*literal*`.
+  text = text.replace(/\\([\\`*_{}[\]()#+\-.!~|<>])/g, (_, ch) => stash(ch))
+
+  // 3. Images: `![alt](url "title")` / `![alt][ref]` -> `alt`.
+  text = text.replace(/!\[([^\]]*)\]\((?:[^()\s]+|\([^()\s]*\))+(?:\s+["'][^"']*["'])?\)/g, '$1')
+  text = text.replace(/!\[([^\]]*)\]\[[^\]]*\]/g, '$1')
+
+  // 4. Links & autolinks: `[label](url)` -> `label`, `<https://...>` -> `https://...`.
+  text = text.replace(/\[([^\]]*)\]\((?:[^()\s]+|\([^()\s]*\))+(?:\s+["'][^"']*["'])?\)/g, '$1')
+  text = text.replace(/\[([^\]]+)\]\[[^\]]*\]/g, '$1')
+  text = text.replace(/<(https?:\/\/[^\s>]+)>/gi, '$1')
+  text = text.replace(/<([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})>/g, '$1')
+
+  // 5. Known inline HTML tags (keep inner text; preserve non-HTML angle brackets like `<versionName>`).
+  text = text.replace(/<img\b[^>]*alt=["']([^"']*)["'][^>]*\/?>/gi, '$1')
+  text = text.replace(/<(?:img|hr)\b[^>]*\/?>/gi, '')
+  text = text.replace(/<\/?(?:details|ul|ol|blockquote)\b[^>]*>/gi, '')
+  text = text.replace(/<\/(?:summary|p|div|h[1-6]|li)>\s*(?=\S)/gi, '\n')
+  text = text.replace(
+    /<\/?(?:a|b|strong|i|em|u|s|del|ins|code|pre|p|div|span|summary|sub|sup|kbd|mark|h[1-6]|li)\b[^>]*>/gi,
+    '',
+  )
+
+  // 6. Emphasis & strikethrough (iterated for nested spans like `**bold *italic***`, while
+  //    protecting snake_case identifiers and numeric expressions like `1920*1080`).
+  for (let pass = 0; pass < 3; pass++) {
+    const prev = text
+    text = text
+      .replace(/~~(?!\s)([^~\n]+?)(?<!\s)~~/g, '$1')
+      .replace(/\*\*\*(?!\s)([^*\n]+?)(?<!\s)\*\*\*/g, '$1')
+      .replace(/(?<![A-Za-z0-9_])___(?!\s)([^_\n]+?)(?<!\s)___(?![A-Za-z0-9_])/g, '$1')
+      .replace(/\*\*(?!\s)((?:[^*\n]|\*(?!\*))+?)(?<!\s)\*\*/g, '$1')
+      .replace(/(?<![A-Za-z0-9_])__(?!\s)((?:[^_\n]|_(?!_))+?)(?<!\s)__(?![A-Za-z0-9_])/g, '$1')
+      .replace(/(?<![A-Za-z0-9*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![A-Za-z0-9*])/g, '$1')
+      .replace(/(?<![A-Za-z0-9_])_(?!\s)([^_\n]+?)(?<!\s)_(?![A-Za-z0-9_])/g, '$1')
+    if (text === prev) break
+  }
+
+  // 7. Common HTML entities.
+  text = text
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&')
+
+  // 8. Restore stashed code spans and escaped punctuation.
+  if (tokens.length > 0) {
+    const escapedSentinel = sentinel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const tokenRegex = new RegExp(`${escapedSentinel}T(\\d+)${escapedSentinel}`, 'g')
+    text = text.replace(tokenRegex, (_, idx) => tokens[Number(idx)])
+  }
+
+  return text
+    .split('\n')
+    .map((part) => part.replace(/[ \t]+$/g, ''))
+    .join('\n')
+}
+
+export function stripMarkdownToPlainText(rawText) {
+  if (typeof rawText !== 'string' || !rawText.trim()) {
+    return ''
+  }
+
+  const lines = rawText
+    .replace(/\r\n?/g, '\n')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .split('\n')
+
+  const outputLines = []
+  let fence = null
+
+  for (const rawLine of lines) {
+    const fenceOpen = /^\s*(`{3,}|~{3,})/.exec(rawLine)
+    if (!fence && fenceOpen) {
+      fence = { char: fenceOpen[1][0], len: fenceOpen[1].length }
+      continue
+    }
+    if (fence) {
+      const fenceClose = /^\s*(`{3,}|~{3,})\s*$/.exec(rawLine)
+      if (fenceClose && fenceClose[1][0] === fence.char && fenceClose[1].length >= fence.len) {
+        fence = null
+        continue
+      }
+      outputLines.push(rawLine.replace(/[ \t]+$/g, ''))
+      continue
+    }
+
+    // Reference link definitions (`[id]: https://...`) have no visible text.
+    if (/^\s*\[[^\]]+\]:\s*\S+(?:\s+["'(].*["')])?\s*$/.test(rawLine)) {
+      continue
+    }
+
+    // Horizontal rules / Setext heading underlines.
+    if (/^\s*(?:[-*_]\s*){3,}$/.test(rawLine) || /^\s*={3,}\s*$/.test(rawLine)) {
+      outputLines.push('')
+      continue
+    }
+
+    // Markdown table alignment rows (`| :--- | :---: |`).
+    if (/^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(rawLine)) {
+      continue
+    }
+
+    // Strip blockquote prefixes (`> `, `>> `) and optional GitHub alert tags (`[!NOTE]`).
+    let line = rawLine.replace(/^(?:\s*>\s?)+/, '')
+    if (/^\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i.test(line)) {
+      continue
+    }
+    line = line.replace(/^\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s+/i, '')
+
+    // Markdown table data rows (`| col1 | col2 |`).
+    if (/^\s*\|.+\|\s*$/.test(line)) {
+      const cells = line
+        .trim()
+        .slice(1, -1)
+        .split(/(?<!\\)\|/)
+        .map((cell) => stripInlineMarkdown(cell.trim()).trim())
+        .filter(Boolean)
+      if (cells.length > 0) {
+        outputLines.push(cells.join(' · '))
+      }
+      continue
+    }
+
+    // ATX headings (`# Title`, `### Section ###`).
+    const headingMatch = /^\s*#{1,6}\s+(.+?)(?:\s+#+\s*)?$/.exec(line)
+    if (headingMatch) {
+      outputLines.push(stripInlineMarkdown(headingMatch[1]).trim())
+      continue
+    }
+
+    // Task list items (`- [x] Done`, `* [ ] Todo`).
+    const taskListMatch = /^(\s*)[-*+]\s+\[[ xX]\]\s+(.*)$/.exec(line)
+    if (taskListMatch) {
+      outputLines.push(`${taskListMatch[1]}- ${stripInlineMarkdown(taskListMatch[2])}`)
+      continue
+    }
+
+    // Unordered list items (`- item`, `* item`, `+ item`).
+    const unorderedListMatch = /^(\s*)[-*+]\s+(.*)$/.exec(line)
+    if (unorderedListMatch) {
+      outputLines.push(`${unorderedListMatch[1]}- ${stripInlineMarkdown(unorderedListMatch[2])}`)
+      continue
+    }
+
+    // Ordered list items (`1. item`, `2) item`).
+    const orderedListMatch = /^(\s*)(\d+)[.)]\s+(.*)$/.exec(line)
+    if (orderedListMatch) {
+      outputLines.push(`${orderedListMatch[1]}${orderedListMatch[2]}. ${stripInlineMarkdown(orderedListMatch[3])}`)
+      continue
+    }
+
+    outputLines.push(stripInlineMarkdown(line))
+  }
+
+  return outputLines
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
 function classifyNotesHeading(headingText) {
-  const normalized = headingText
+  const normalized = stripInlineMarkdown(headingText)
     .toLowerCase()
-    .replace(/[\s()（）[\]【】:：_-]+/g, '')
+    .replace(/[\s()（）[\]【】:：_*`-]+/g, '')
   if (
     normalized.includes('简体') ||
     normalized.includes('简中') ||
@@ -115,7 +304,10 @@ function classifyNotesHeading(headingText) {
 
 function stripGithubFullChangelogFooter(text) {
   return text
-    .replace(/\n{1,3}\*\*Full Changelog\*\*: https:\/\/github\.com\/\S+\s*$/i, '')
+    .replace(
+      /(?:^|\n{1,3})(?:\*\*Full Changelog\*\*|Full Changelog):\s*(?:https:\/\/github\.com\/\S+|\[[^\]]+\]\(https:\/\/github\.com\/[^)]+\))\s*$/i,
+      '',
+    )
     .trim()
 }
 
@@ -123,7 +315,7 @@ export function extractReleaseNotes(rawBody) {
   if (typeof rawBody !== 'string' || !rawBody.trim()) {
     return { notesSc: '', notesTc: '' }
   }
-  const normalized = stripGithubFullChangelogFooter(rawBody.replace(/\r\n/g, '\n').trim())
+  const normalized = stripGithubFullChangelogFooter(rawBody.replace(/\r\n?/g, '\n').trim())
   if (!normalized) {
     return { notesSc: '', notesTc: '' }
   }
@@ -131,19 +323,44 @@ export function extractReleaseNotes(rawBody) {
   const lines = normalized.split('\n')
   const sections = { sc: [], tc: [] }
   let active = null
+  let activeLevel = 0
   let foundExplicitSection = false
+  let fence = null
 
   for (const line of lines) {
-    const headingMatch = /^#{1,4}\s+(.+?)\s*$/.exec(line)
+    const fenceOpen = /^\s*(`{3,}|~{3,})/.exec(line)
+    if (!fence && fenceOpen) {
+      fence = { char: fenceOpen[1][0], len: fenceOpen[1].length }
+      if (active) sections[active].push(line)
+      continue
+    }
+    if (fence) {
+      const fenceClose = /^\s*(`{3,}|~{3,})\s*$/.exec(line)
+      if (fenceClose && fenceClose[1][0] === fence.char && fenceClose[1].length >= fence.len) {
+        fence = null
+      }
+      if (active) sections[active].push(line)
+      continue
+    }
+
+    const headingMatch = /^(#{1,6})\s+(.+?)(?:\s+#+\s*)?$/.exec(line)
     if (headingMatch) {
-      const bucket = classifyNotesHeading(headingMatch[1])
+      const level = headingMatch[1].length
+      const bucket = level <= 4 ? classifyNotesHeading(headingMatch[2]) : null
       if (bucket) {
         active = bucket
+        activeLevel = level
         foundExplicitSection = true
         continue
       }
-      // Any other heading terminates an explicit SC/TC section cleanly.
+      if (active && level > activeLevel) {
+        // Keep nested subheadings inside an explicit SC/TC section (e.g. `### 新功能` under `## 简体中文`).
+        sections[active].push(line)
+        continue
+      }
+      // Any sibling or higher-level non-locale heading terminates an explicit SC/TC section cleanly.
       active = null
+      activeLevel = 0
       continue
     }
     if (active) {
@@ -153,16 +370,16 @@ export function extractReleaseNotes(rawBody) {
 
   if (foundExplicitSection) {
     return {
-      notesSc: stripGithubFullChangelogFooter(sections.sc.join('\n').trim()),
-      notesTc: stripGithubFullChangelogFooter(sections.tc.join('\n').trim()),
+      notesSc: stripMarkdownToPlainText(stripGithubFullChangelogFooter(sections.sc.join('\n').trim())),
+      notesTc: stripMarkdownToPlainText(stripGithubFullChangelogFooter(sections.tc.join('\n').trim())),
     }
   }
 
-  // Standard single-body release notes (like MewX's v2.2.2 release): populate `releaseNotesSc`
-  // and leave `releaseNotesTc` empty so Android TC locale cleanly falls back to `releaseNotesSc`
-  // unless customized in the PR before merge.
+  // Standard single-body release notes (like MewX's v2.2.2 / v2.3.0 releases): populate
+  // `releaseNotesSc` as clean plain text and leave `releaseNotesTc` empty so Android TC locale
+  // cleanly falls back to `releaseNotesSc` unless customized in the PR before merge.
   return {
-    notesSc: normalized,
+    notesSc: stripMarkdownToPlainText(normalized),
     notesTc: '',
   }
 }
@@ -424,7 +641,7 @@ function buildPrBodyMarkdown(meta) {
     `| 保留旧版本 (\`retainedReleases\`) | ${retainedText} |`,
     '',
     '### 合并前确认清单',
-    '- [ ] 检查 `release-manifest.config.json` 中的 `releaseNotesSc` / `releaseNotesTc`（如需补充繁体或精简文案，可直接在 PR 的 **Files changed** 中编辑提交）',
+    '- [ ] 检查 `release-manifest.config.json` 中的 `releaseNotesSc` / `releaseNotesTc`（已自动剥离 Markdown 语法；如需补充繁体或精简文案，可直接在 PR 的 **Files changed** 中编辑提交）',
     '- [ ] （可选）如需同步推送客户端公告，请在本分支一并更新 `public/args/notice_sc` 与 `public/args/notice_tc`',
     '- [ ] 点击 **Merge pull request** 触发 Cloudflare Workers Builds 自动原子部署',
     '',
@@ -515,12 +732,41 @@ function runSelfTests() {
   assert.equal(checkVersionProgression(112, 112, false).allowed, true)
   assert.equal(checkVersionProgression(113, 112, false).allowed, true)
 
-  // 4. Release notes extraction (plain + bilingual + Full Changelog trimming).
+  // 4. Release notes extraction (plain + Markdown stripping + bilingual + nested headings + Full Changelog trimming).
   const plainNotes = extractReleaseNotes(
     '更新内容：\n- 修复闪退\n- 优化更新\n\n**Full Changelog**: https://github.com/MewX/light-novel-library_Wenku8_Android/compare/v2.2.1...v2.2.2\n',
   )
   assert.equal(plainNotes.notesSc, '更新内容：\n- 修复闪退\n- 优化更新')
   assert.equal(plainNotes.notesTc, '')
+
+  const markdownV230Notes = extractReleaseNotes(
+    [
+      '## v2.2.0 -> v2.3.0 更新日志（直装版 / GitHub Release）',
+      '',
+      '### 新功能与体验升级',
+      '- **阅读器外观工作室与全局主题解耦**（#254, #122）：支持**原地一键开启网络优化**（无需跳转设置页）。',
+      '- **离线凭证与多设备支持**：单账号最多支持同时激活 **7 台设备**。',
+      '',
+      '### 网络、缓存与稳定性修复',
+      '- **图片缓存防投毒与自愈**：拦截运营商劫持页（`HTTP 200 text/html`）或空响应进入缓存。',
+      '',
+      '**Full Changelog**: https://github.com/MewX/light-novel-library_Wenku8_Android/compare/v2.2.2...v2.3.0',
+    ].join('\n'),
+  )
+  assert.equal(
+    markdownV230Notes.notesSc,
+    [
+      'v2.2.0 -> v2.3.0 更新日志（直装版 / GitHub Release）',
+      '',
+      '新功能与体验升级',
+      '- 阅读器外观工作室与全局主题解耦（#254, #122）：支持原地一键开启网络优化（无需跳转设置页）。',
+      '- 离线凭证与多设备支持：单账号最多支持同时激活 7 台设备。',
+      '',
+      '网络、缓存与稳定性修复',
+      '- 图片缓存防投毒与自愈：拦截运营商劫持页（HTTP 200 text/html）或空响应进入缓存。',
+    ].join('\n'),
+  )
+  assert.equal(markdownV230Notes.notesTc, '')
 
   const bilingualNotes = extractReleaseNotes(
     '## 简体中文\n- 简体条目\n\n## 繁體中文\n- 繁體條目\n\n**Full Changelog**: https://github.com/MewX/repo/compare/a...b',
@@ -528,6 +774,81 @@ function runSelfTests() {
   assert.equal(bilingualNotes.notesSc, '- 简体条目')
   assert.equal(bilingualNotes.notesTc, '- 繁體條目')
 
+  const bilingualNestedMarkdown = extractReleaseNotes(
+    [
+      '# v2.3.1 更新日志',
+      '',
+      '## **简体中文**',
+      '### 新功能',
+      '* **阅读器**支持 [`自定义背景`](https://wenku8.app)',
+      '```bash',
+      '# code fence comment should not close SC section',
+      'echo "**keep raw**"',
+      '```',
+      '',
+      '## 繁體中文',
+      '### 新功能',
+      '+ **閱讀器**支援 `自訂背景`',
+      '',
+      '## Checksums',
+      '- `deadbeef`',
+    ].join('\n'),
+  )
+  assert.equal(
+    bilingualNestedMarkdown.notesSc,
+    [
+      '新功能',
+      '- 阅读器支持 自定义背景',
+      '# code fence comment should not close SC section',
+      'echo "**keep raw**"',
+    ].join('\n'),
+  )
+  assert.equal(bilingualNestedMarkdown.notesTc, '新功能\n- 閱讀器支援 自訂背景')
+
+  // 4b. Direct stripMarkdownToPlainText coverage (inline syntax, identifiers, escapes, tables, alerts, HTML).
+  assert.equal(
+    stripMarkdownToPlainText(
+      [
+        '<!-- hidden comment',
+        'still hidden -->',
+        '### **重点修复** ###',
+        '> [!IMPORTANT]',
+        '> - [x] 修复 **嵌套 *斜体* 与 ~~废弃~~** 文案',
+        '> - [ ] 查看 [发布说明](https://wenku8.app/docs_(v2) "docs") 与 [参考文档][doc] 和 <https://wenku8.app>',
+        '',
+        '1. 保留标识符 `REQUEST_INSTALL_PACKAGES`、notice_sc、`a**b**c` 与 ``use `tick` inside``',
+        '2) 保留表达式 1920*1080 与 2560*1440、2 * 3 + 4 * 5、支持 *.apk 与 *.aab、API <= 28、<versionName>',
+        '3. 保留转义 \\*星号\\* 与 \\_下划线\\_，解析 __粗体__、_斜体_、***粗斜*** 与 ![封面图](https://example.com/a.png)',
+        '',
+        '---',
+        '| 项目 | 说明 |',
+        '| :--- | :--- |',
+        '| **渠道** | `default` \\| 直装版 |',
+        '',
+        '<details><summary>更多信息</summary>第一行<br/>第二行 &amp; &lt;ok&gt;</details>',
+        '',
+        '[doc]: https://wenku8.app/docs',
+      ].join('\n'),
+    ),
+    [
+      '重点修复',
+      '- 修复 嵌套 斜体 与 废弃 文案',
+      '- 查看 发布说明 与 参考文档 和 https://wenku8.app',
+      '',
+      '1. 保留标识符 REQUEST_INSTALL_PACKAGES、notice_sc、a**b**c 与 use `tick` inside',
+      '2. 保留表达式 1920*1080 与 2560*1440、2 * 3 + 4 * 5、支持 *.apk 与 *.aab、API <= 28、<versionName>',
+      '3. 保留转义 *星号* 与 _下划线_，解析 粗体、斜体、粗斜 与 封面图',
+      '',
+      '项目 · 说明',
+      '渠道 · default | 直装版',
+      '',
+      '更多信息',
+      '第一行',
+      '第二行 & <ok>',
+    ].join('\n'),
+  )
+
+  assert.equal(stripMarkdownToPlainText(''), '')
   assert.deepEqual(extractReleaseNotes(''), { notesSc: '', notesTc: '' })
 
   // 5. aapt2 & apksigner output parsers.
