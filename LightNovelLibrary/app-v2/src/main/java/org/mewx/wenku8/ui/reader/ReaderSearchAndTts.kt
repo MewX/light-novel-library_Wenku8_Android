@@ -1400,15 +1400,11 @@ class ReaderTtsController(
     /**
      * Marks the session as actively transitioning to an adjacent chapter (e.g., loading from Room
      * or network in the background) while keeping `isInitializing = true` so `MediaSessionService`
-     * stays in `STATE_BUFFERING` + `playWhenReady = true` without dropping foreground priority.
+     * stays in `STATE_BUFFERING` + `playWhenReady = true` without dropping foreground priority,
+     * and without clobbering `activeCid` / current utterances if the load fails or hits a boundary.
      */
     fun markChapterTransitionLoading(
-        aid: Int,
-        novelTitle: String,
-        vid: Int,
-        volumeTitle: String,
-        cid: Int,
-        chapterTitle: String,
+        targetChapterTitle: String,
     ) {
         generationCounter++
         pausedByTransientAudioFocus = false
@@ -1421,13 +1417,11 @@ class ReaderTtsController(
                 isPausedByTransientAudioFocus = false,
                 engineErrorMessage = null,
                 diagnosticReason = TtsDiagnosticReason.NONE,
-                activeAid = aid,
-                activeVid = vid,
-                activeCid = cid,
-                novelTitle = novelTitle.ifBlank { it.novelTitle },
-                volumeTitle = volumeTitle.ifBlank { it.volumeTitle },
-                chapterTitle = chapterTitle.ifBlank { it.chapterTitle },
-                currentSnippet = "正在加载章节：$chapterTitle".take(48),
+                currentSnippet = if (targetChapterTitle.isNotBlank()) {
+                    "正在加载章节：$targetChapterTitle".take(48)
+                } else {
+                    "正在加载下一章节…"
+                },
             )
         }
     }
