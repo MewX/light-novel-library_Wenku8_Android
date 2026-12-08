@@ -673,6 +673,9 @@
     <string name="reader_tts_resume">继续朗读</string>
     <string name="reader_tts_next_sentence">下一句</string>
     <string name="reader_tts_stop">停止朗读</string>
+    <string name="tts_notification_channel_name">语音朗读后台播放</string>
+    <string name="tts_notification_default_title">语音朗读</string>
+    <string name="tts_notification_preparing">正在准备语音朗读…</string>
     <string name="artbook_action_close">关闭画集</string>
     <string name="artbook_action_close_image">关闭查看</string>
     <string name="artbook_action_return_to_reading">返回阅读</string>

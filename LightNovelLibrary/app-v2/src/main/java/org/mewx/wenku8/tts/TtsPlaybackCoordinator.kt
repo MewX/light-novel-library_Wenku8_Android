@@ -361,6 +361,20 @@ class TtsPlaybackCoordinator(
         controller.clearBackgroundPlaybackNotice()
     }
 
+    /**
+     * Called by [TtsPlaybackService] if promoting the service via `startForeground` is denied by
+     * missing permission or Android 12–17 background start restrictions. Keeps foreground playback
+     * running without crashing while surfacing an actionable notice.
+     */
+    fun onForegroundPromotionDenied(isMissingPermission: Boolean) {
+        val msg = if (isMissingPermission) {
+            "后台播放权限受限，亮屏期间仍可正常听读；如需息屏听读请检查系统权限设置"
+        } else {
+            "系统限制了后台服务启动，亮屏期间仍可正常听读；如需息屏听读请在系统电池设置中设为不受限制"
+        }
+        controller.setBackgroundPlaybackNotice(msg)
+    }
+
     fun stopAndDismiss() {
         cancelChapterTransition()
         cancelPausedIdleTeardown()

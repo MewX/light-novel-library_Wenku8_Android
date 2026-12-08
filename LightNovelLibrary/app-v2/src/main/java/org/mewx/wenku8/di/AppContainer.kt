@@ -62,7 +62,13 @@ import org.mewx.wenku8.data.repository.ServerNoticeAndUpdateRepository
 import org.mewx.wenku8.data.repository.UserSessionRepository
 import org.mewx.wenku8.data.update.AppUpdateCoordinator
 import org.mewx.wenku8.data.update.ChannelAppUpdateFactory
+import org.mewx.wenku8.tts.AndroidTtsAudioFocusController
+import org.mewx.wenku8.tts.AndroidTtsForegroundServiceBridge
+import org.mewx.wenku8.tts.AndroidTtsWakeLockController
+import org.mewx.wenku8.tts.RoomTtsChapterRepository
+import org.mewx.wenku8.tts.TtsPlaybackCoordinator
 import org.mewx.wenku8.ui.diagnostics.NetworkDiagnosticsViewModel
+import org.mewx.wenku8.ui.reader.AndroidTextToSpeechEngineAdapter
 import android.os.SystemClock
 import java.io.File
 
@@ -328,6 +334,31 @@ class AppContainer(context: Context) {
 
     val novelTocSyncRepository: NovelTocSyncRepository by lazy {
         NovelTocSyncRepository(database)
+    }
+
+    val ttsChapterRepository: RoomTtsChapterRepository by lazy {
+        RoomTtsChapterRepository(
+            database = database,
+            catalogGateway = wenkuApiClient,
+        )
+    }
+
+    @Volatile
+    private var initializedTtsPlaybackCoordinator: TtsPlaybackCoordinator? = null
+
+    /**
+     * Process-scoped TTS playback coordinator shared across `UnifiedReaderScreen`,
+     * `TtsPlaybackService` (`mediaPlayback` FGS + Media3 `MediaSession`), and `TtsSettingsSubscreen`.
+     */
+    val ttsPlaybackCoordinator: TtsPlaybackCoordinator by lazy {
+        TtsPlaybackCoordinator(
+            engineAdapter = AndroidTextToSpeechEngineAdapter(appContext),
+            audioFocusController = AndroidTtsAudioFocusController(appContext),
+            chapterLoader = ttsChapterRepository,
+            wakeLockController = AndroidTtsWakeLockController(appContext),
+            foregroundServiceBridge = AndroidTtsForegroundServiceBridge(appContext),
+            preferencesFlow = userPreferencesRepository.preferencesFlow,
+        ).also { initializedTtsPlaybackCoordinator = it }
     }
 
     val userSessionRepository: UserSessionRepository by lazy {
@@ -657,6 +688,8 @@ class AppContainer(context: Context) {
      * after a test completes.
      */
     fun shutdown() {
+        initializedTtsPlaybackCoordinator?.shutdown()
+        initializedTtsPlaybackCoordinator = null
         applicationScope.cancel()
     }
 }
