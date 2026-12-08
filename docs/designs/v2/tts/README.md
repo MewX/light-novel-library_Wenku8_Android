@@ -278,6 +278,7 @@ val ttsPitch: Float = 1.0f,                        // 0.5f..2.0f
 val ttsDefaultSleepTimerMinutes: Int = 0,          // 0=关闭, -1=读完本章, >0=分钟数
 val ttsFollowReadingPage: Boolean = true,
 val ttsPauseOnAudioFocusLoss: Boolean = true,
+val ttsMediaSkipAction: TtsMediaSkipAction = TtsMediaSkipAction.SENTENCE, // SENTENCE | CHAPTER
 ```
 
 ---
@@ -291,11 +292,16 @@ val ttsPauseOnAudioFocusLoss: Boolean = true,
 - [x] **分渠道官方/免费安装引导**：实现 `TtsChannelOnboardingCard`（`playstore` 引导 Google Speech Recognition & Synthesis + 下载中文包；`default` 引导本机引擎 + SherpaTTS / VoxSherpa / tts-server-android）及四级安全跳转系统设置。
 - [x] **基础听书能力与测试**：补齐 `AudioManager` 音频焦点处理、定时关闭（含「读完本章」）、以及 `defaultDebug` & `playstoreDebug` 全量 Robolectric 单元测试与 320dp 窄屏 / E-Ink 适配验证。
 
-### Phase 2：专业后台听书体验 + 免费自建/开源远程语音（规划就绪，后续排期）
-- [ ] 引入 Media3 `MediaSessionService` + `ExoPlayer`：锁屏、通知栏卡片、蓝牙耳机线控。
+### Phase 2a：后台与息屏听读基础设施（已完成 · `#265` / `#267`）
+- [x] **Media3 `MediaSessionService` (`mediaPlayback`) + `SimpleBasePlayer` 桥接**：仅引入 `media3-common` + `media3-session`（不引入 ExoPlayer），实现锁屏控制、通知栏媒体卡片、蓝牙/耳机线控与 `ACTION_AUDIO_BECOMING_NOISY` 断开自动暂停。
+- [x] **Android 15–17 WIU 与会话级 `AudioFocus`**：启动播放时同步进入 `STATE_BUFFERING` + `mediaPlayback` 前台服务；修复每句重复释放/重申音频焦点触发 `AUDIOFOCUS_REQUEST_FAILED` 的问题；瞬态焦点丢失期间通过 `PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS` 保持前台状态。
+- [x] **脱离 Compose 生命周期的后台播放协调器**：`TtsPlaybackCoordinator` + `RoomTtsChapterRepository` 托管于 `AppContainer`，支持息屏/切后台/进 TTS 设置时持续朗读、自动跳过纯插图章跨章续播、后台实时写入 `reading_progress`、以及基于 `SystemClock.elapsedRealtime()` 的抗休眠漂移定时关闭；返回阅读器自动跨章对齐，退出阅读器回书架/详情页停止播放。
+- [x] **锁屏/耳机切歌键可配置与无权限降级**：默认「上一句 / 下一句」，支持在 TTS 设置中切换「上一章 / 下一章」（含 `.wk8backup.zip` 便携备份同步）；对缺失通知权限、前台服务启动受限、WakeLock 异常均做非崩溃降级并提示；`playstore` 发版需在 Play Console 申报 `FOREGROUND_SERVICE_MEDIA_PLAYBACK`。
+
+### Phase 2b：进阶文本处理与免费自建/开源远程语音（规划就绪，后续排期）
 - [ ] 句级高亮跟随 + 手动翻页防抢屏（「回到朗读位置」胶囊）+ 长按段落起读。
 - [ ] 轻小说文本清洗管线 + 多音字/外来语人名发音替换词典。
-- [ ] 免费远程/自建语音后端（自建开源 OpenAI 兼容 `/v1/audio/speech` + Azure F0 免费额度模板 + Legado 兼容声明式 HTTP 模板）+ Look-ahead 预合成缓存。
+- [ ] 免费远程/自建语音后端（自建开源 OpenAI 兼容 `/v1/audio/speech` + Azure F0 免费额度模板 + Legado 兼容声明式 HTTP 模板）+ Look-ahead 预合成缓存 + `ExoPlayer`。
 
 ### Phase 3：轻小说专属差异化 + 官方独立离线 AI 插件（远期规划）
 - [ ] 日轻「旁白 / 对话」引号解析与双音色分流朗读。
