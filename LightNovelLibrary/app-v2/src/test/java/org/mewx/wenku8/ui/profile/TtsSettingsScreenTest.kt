@@ -27,6 +27,7 @@ import org.mewx.wenku8.tts.TtsDiagnosticReason
 import org.mewx.wenku8.tts.TtsEngineDescriptor
 import org.mewx.wenku8.tts.TtsGuidanceAction
 import org.mewx.wenku8.tts.TtsInitResult
+import org.mewx.wenku8.tts.TtsMediaSkipAction
 import org.mewx.wenku8.tts.TtsPlaybackConfig
 import org.mewx.wenku8.tts.TtsVoiceDescriptor
 import org.mewx.wenku8.tts.TtsVoiceFormatter
@@ -338,6 +339,88 @@ class TtsSettingsScreenTest {
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag(TtsSettingsTestTags.PROBING_PROGRESS_BAR).assertIsDisplayed()
+    }
+
+    @Test
+    fun ttsSettings_togglesMediaSkipAction_showsNotificationWarningWhenDisabled_andPausesBackgroundBeforeAudition() {
+        val sampleEngines = listOf(
+            KnownTtsEngineCatalog.describe(KnownTtsEngineCatalog.GOOGLE_TTS_PACKAGE, isSystemDefault = true),
+        )
+        val readyAdapter = SettingsFakeSpeechAdapter(
+            initResult = TtsInitResult(
+                success = true,
+                activeEnginePackage = KnownTtsEngineCatalog.GOOGLE_TTS_PACKAGE,
+                activeEngineLabel = "Google 语音识别与合成",
+            ),
+        )
+        var prefs by mutableStateOf(Wenku8UserPreferences())
+        var pauseBeforeAuditionCalls = 0
+        var openNotificationSettingsCalls = 0
+        var openAppDetailsSettingsCalls = 0
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                TtsSettingsBody(
+                    preferences = prefs,
+                    horizontalPadding = 16.dp,
+                    isPlayStoreChannel = true,
+                    ttsPreferencesActions = TtsPreferencesActions(
+                        onMediaSkipActionChanged = { action ->
+                            prefs = prefs.copy(ttsMediaSkipAction = action)
+                        },
+                    ),
+                    speechEngineAdapterFactory = { readyAdapter },
+                    installedEnginesProvider = { sampleEngines },
+                    onBeforePreviewSpeak = { pauseBeforeAuditionCalls++ },
+                    notificationsEnabledProvider = { false },
+                    onOpenNotificationSettings = {
+                        openNotificationSettingsCalls++
+                        true
+                    },
+                    onOpenAppDetailsSettings = {
+                        openAppDetailsSettingsCalls++
+                        true
+                    },
+                    manufacturerOverride = "samsung",
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Clicking Preview calls `onBeforePreviewSpeak` to pause active background reading first!
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.PREVIEW_PLAY_STOP_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, pauseBeforeAuditionCalls)
+
+        // 2. Media skip chip switches from default SENTENCE to CHAPTER and back cleanly!
+        assertEquals(TtsMediaSkipAction.SENTENCE, prefs.ttsMediaSkipAction)
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.MEDIA_SKIP_CHAPTER_CHIP))
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.MEDIA_SKIP_CHAPTER_CHIP).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(TtsMediaSkipAction.CHAPTER, prefs.ttsMediaSkipAction)
+
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.MEDIA_SKIP_SENTENCE_CHIP).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(TtsMediaSkipAction.SENTENCE, prefs.ttsMediaSkipAction)
+
+        // 3. When system notifications are disabled, non-blocking guidance row appears and opens settings!
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.NOTIFICATION_PERMISSION_WARNING_ROW))
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.NOTIFICATION_PERMISSION_WARNING_ROW)
+            .assertIsDisplayed()
+            .performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, openNotificationSettingsCalls)
+
+        // 4. App battery/background permission row opens App Details safely.
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.APP_BATTERY_SETTINGS_ROW))
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.APP_BATTERY_SETTINGS_ROW)
+            .assertIsDisplayed()
+            .performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, openAppDetailsSettingsCalls)
     }
 }
 

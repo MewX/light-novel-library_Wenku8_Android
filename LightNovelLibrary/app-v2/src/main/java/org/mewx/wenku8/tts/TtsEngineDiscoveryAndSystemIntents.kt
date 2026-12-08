@@ -419,7 +419,7 @@ object TtsSystemIntents {
             m.contains("samsung") -> TtsOemGuidance(
                 brandLabel = "三星 / One UI",
                 settingsPathHint = "设置 → 常规管理 → 文字转语音输出",
-                backgroundKeepAliveHint = "可在首选项中将引擎切换为 Google 语音识别与合成或开源离线引擎以获得更自然的中文听感。",
+                backgroundKeepAliveHint = "请在「应用程序 → 轻小说文库 / 三星文字转语音 → 电池」设为「不受限制」，并在「电池 → 后台使用限制」中排除休眠，避免 One UI 息屏冻结；也可按需切换 Google 或开源离线引擎。",
             )
             else -> TtsOemGuidance(
                 brandLabel = "Android 系统",
@@ -666,6 +666,33 @@ object TtsSystemIntents {
         val trimmed = url.trim()
         if (!trimmed.startsWith("https://")) return false
         return startActivitySafely(context, Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)))
+    }
+
+    /**
+     * Safely opens this app's system notification settings (API 26+) so users who previously
+     * denied or disabled notifications can re-enable lock-screen media controls without crashing.
+     */
+    fun openAppNotificationSettings(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            }
+            if (startActivitySafely(context, intent)) return true
+        }
+        return openAppDetailsSettings(context)
+    }
+
+    /**
+     * Safely opens this app's Android system Application Details screen (battery / background
+     * usage / permissions) with graceful fallback to general settings on stripped OEM ROMs.
+     */
+    fun openAppDetailsSettings(context: Context): Boolean {
+        val detailsIntent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null),
+        )
+        if (startActivitySafely(context, detailsIntent)) return true
+        return startActivitySafely(context, Intent(Settings.ACTION_SETTINGS))
     }
 
     fun executeGuidanceAction(context: Context, action: TtsGuidanceAction): Boolean = when (action) {

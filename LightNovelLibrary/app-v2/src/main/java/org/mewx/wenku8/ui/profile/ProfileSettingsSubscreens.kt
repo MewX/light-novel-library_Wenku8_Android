@@ -491,6 +491,7 @@ fun ProfileSettingsSubscreen(
     onScreenOrientationModeSelected: (AppScreenOrientationMode) -> Unit = {},
     onReaderColumnModeChanged: (ReaderColumnMode) -> Unit = {},
     ttsPreferencesActions: TtsPreferencesActions = TtsPreferencesActions(),
+    onBeforeTtsPreviewSpeak: () -> Unit = {},
     storageAndCacheRepository: StorageAndCacheRepository? = null,
     backupArchiveRepository: BackupArchiveRepository? = null,
     legacyV1StorageMigrator: LegacyV1StorageMigrator? = null,
@@ -607,6 +608,7 @@ fun ProfileSettingsSubscreen(
                         horizontalPadding = horizontalPadding,
                         isPlayStoreChannel = isPlayStoreChannel,
                         ttsPreferencesActions = ttsPreferencesActions,
+                        onBeforePreviewSpeak = onBeforeTtsPreviewSpeak,
                         modifier = containerModifier,
                     )
                 }

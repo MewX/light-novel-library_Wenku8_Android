@@ -2075,6 +2075,9 @@ fun AdaptiveMainScaffold(
                                 onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
                                 onReaderColumnModeChanged = onReaderColumnModeChanged,
                                 ttsPreferencesActions = ttsPreferencesActions,
+                                onBeforeTtsPreviewSpeak = {
+                                    ttsPlaybackCoordinator?.pauseForAudition()
+                                },
                                 storageAndCacheRepository = storageAndCacheRepository,
                                 backupArchiveRepository = backupArchiveRepository,
                                 legacyV1StorageMigrator = legacyV1StorageMigrator,

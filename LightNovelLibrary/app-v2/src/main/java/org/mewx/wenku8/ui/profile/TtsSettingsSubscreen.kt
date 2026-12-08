@@ -32,10 +32,12 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Hearing
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.SwapHoriz
@@ -95,6 +97,7 @@ import org.mewx.wenku8.tts.TtsGuidanceAction
 import org.mewx.wenku8.tts.TtsGuidanceItem
 import org.mewx.wenku8.tts.TtsInitResult
 import org.mewx.wenku8.tts.TtsMediaSkipAction
+import org.mewx.wenku8.tts.TtsPermissionHelper
 import org.mewx.wenku8.tts.TtsSettingsJumpTier
 import org.mewx.wenku8.tts.TtsSystemIntents
 import org.mewx.wenku8.tts.TtsVoiceDescriptor
@@ -152,6 +155,10 @@ object TtsSettingsTestTags {
     const val SLEEP_TIMER_CHIP_PREFIX = "tts_settings_sleep_timer_"
     const val FOLLOW_PAGE_SWITCH = "tts_settings_follow_page_switch"
     const val AUDIO_FOCUS_SWITCH = "tts_settings_audio_focus_switch"
+    const val MEDIA_SKIP_SENTENCE_CHIP = "tts_settings_media_skip_sentence_chip"
+    const val MEDIA_SKIP_CHAPTER_CHIP = "tts_settings_media_skip_chapter_chip"
+    const val NOTIFICATION_PERMISSION_WARNING_ROW = "tts_settings_notification_permission_warning_row"
+    const val APP_BATTERY_SETTINGS_ROW = "tts_settings_app_battery_settings_row"
     const val OPEN_SYSTEM_SETTINGS_ROW = "tts_settings_open_system_settings_row"
     const val DOWNLOAD_VOICE_DATA_ROW = "tts_settings_download_voice_data_row"
     const val OEM_KEEPALIVE_CARD = "tts_settings_oem_keepalive_card"
@@ -181,6 +188,10 @@ internal fun TtsSettingsBody(
     speechEngineAdapterFactory: ((Context) -> SpeechEngineAdapter)? = null,
     installedEnginesProvider: ((Context) -> List<TtsEngineDescriptor>)? = null,
     guidanceActionHandler: ((Context, TtsGuidanceAction) -> Boolean)? = null,
+    onBeforePreviewSpeak: () -> Unit = {},
+    notificationsEnabledProvider: ((Context) -> Boolean)? = null,
+    onOpenNotificationSettings: ((Context) -> Boolean)? = null,
+    onOpenAppDetailsSettings: ((Context) -> Boolean)? = null,
     manufacturerOverride: String? = null,
 ) {
     val context = LocalContext.current
@@ -306,6 +317,8 @@ internal fun TtsSettingsBody(
             showTransientFeedback(initResult?.diagnosticMessage ?: "当前暂无可用的中文语音引擎")
             return
         }
+        // Pause any live background reading session first so two TTS bindings don't fight over the engine.
+        onBeforePreviewSpeak()
         val textToSpeak = customSampleText.trim().ifBlank { defaultSample }
         actionFeedbackMessage = null
         adapter.setSpeechRate(preferences.ttsSpeechRate)
@@ -695,10 +708,11 @@ internal fun TtsSettingsBody(
             ProfileSegmentedListSection(title = "朗读参数与定时偏好") {
                 val formattedRate = formatOneOrTwoDecimals(preferences.ttsSpeechRate)
                 val formattedPitch = formatOneOrTwoDecimals(preferences.ttsPitch)
+                val playbackRowCount = 6
 
                 ProfileSegmentedSettingRow(
                     index = 0,
-                    count = 5,
+                    count = playbackRowCount,
                     icon = Icons.Outlined.Speed,
                     title = "默认朗读语速：${formattedRate}x",
                     subtitle = "部分国产引擎会自动钳制到稳定语速区间（0.6x–2.0x）",
@@ -735,7 +749,7 @@ internal fun TtsSettingsBody(
 
                 ProfileSegmentedSettingRow(
                     index = 1,
-                    count = 5,
+                    count = playbackRowCount,
                     icon = Icons.Outlined.Tune,
                     title = "朗读音调：${formattedPitch}x",
                     subtitle = "调整人声高低，默认 1.0x 为原声音调",
@@ -775,7 +789,7 @@ internal fun TtsSettingsBody(
                 )
                 ProfileSegmentedSettingRow(
                     index = 2,
-                    count = 5,
+                    count = playbackRowCount,
                     icon = Icons.Outlined.Timer,
                     title = "默认定时关闭",
                     subtitle = "启动听书时自动生效，可在阅读器中随时调整",
@@ -798,7 +812,7 @@ internal fun TtsSettingsBody(
 
                 ProfileSegmentedSwitchRow(
                     index = 3,
-                    count = 5,
+                    count = playbackRowCount,
                     icon = Icons.AutoMirrored.Outlined.MenuBook,
                     title = "朗读时自动跟随翻页",
                     subtitle = "跨页或滚动时自动对齐至当前朗读段落",
@@ -809,7 +823,7 @@ internal fun TtsSettingsBody(
 
                 ProfileSegmentedSwitchRow(
                     index = 4,
-                    count = 5,
+                    count = playbackRowCount,
                     icon = Icons.AutoMirrored.Outlined.VolumeUp,
                     title = "来电或媒体播放时自动暂停",
                     subtitle = "管理 Android 音频焦点，来电结束后可自动恢复朗读",
@@ -817,15 +831,95 @@ internal fun TtsSettingsBody(
                     onCheckedChange = ttsPreferencesActions.onPauseOnAudioFocusLossChanged,
                     switchTestTag = TtsSettingsTestTags.AUDIO_FOCUS_SWITCH,
                 )
+
+                ProfileSegmentedSettingRow(
+                    index = 5,
+                    count = playbackRowCount,
+                    icon = Icons.Outlined.SkipNext,
+                    title = "锁屏 / 耳机切歌键功能",
+                    subtitle = "设置锁屏媒体卡片、通知栏与蓝牙耳机「上一曲 / 下一曲」按钮的行为",
+                    bottomContent = {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            FilterChip(
+                                selected = preferences.ttsMediaSkipAction == TtsMediaSkipAction.SENTENCE,
+                                onClick = {
+                                    ttsPreferencesActions.onMediaSkipActionChanged(TtsMediaSkipAction.SENTENCE)
+                                },
+                                label = { Text("上一句 / 下一句") },
+                                modifier = Modifier.testTag(TtsSettingsTestTags.MEDIA_SKIP_SENTENCE_CHIP),
+                            )
+                            FilterChip(
+                                selected = preferences.ttsMediaSkipAction == TtsMediaSkipAction.CHAPTER,
+                                onClick = {
+                                    ttsPreferencesActions.onMediaSkipActionChanged(TtsMediaSkipAction.CHAPTER)
+                                },
+                                label = { Text("上一章 / 下一章") },
+                                modifier = Modifier.testTag(TtsSettingsTestTags.MEDIA_SKIP_CHAPTER_CHIP),
+                            )
+                        }
+                    },
+                )
             }
         }
 
-        // 7. System Tools, OEM Guidance, and Instant Free Engines Modal Sheet Trigger
+        // 7. System Tools, Permission Status, OEM Guidance, and Instant Free Engines Modal Sheet Trigger
         item(key = "tts_section_tools") {
+            val notificationsEnabled = remember(refreshEpoch, notificationsEnabledProvider) {
+                notificationsEnabledProvider?.invoke(appContext)
+                    ?: TtsPermissionHelper.areNotificationsEnabled(appContext)
+            }
             ProfileSegmentedListSection(title = "系统工具与防断播") {
-                val toolCount = 4
+                val toolCount = if (notificationsEnabled) 5 else 6
+                var rowIdx = 0
+
+                if (!notificationsEnabled) {
+                    ProfileSegmentedSettingRow(
+                        index = rowIdx++,
+                        count = toolCount,
+                        icon = Icons.Outlined.NotificationsOff,
+                        title = "系统通知未开启 · 点击前往开启",
+                        subtitle = "关闭通知不影响亮屏听读，但锁屏/通知栏媒体播控卡片可能不显示，部分机型亦可能限制息屏播放",
+                        highlighted = true,
+                        onClick = {
+                            val opened = onOpenNotificationSettings?.invoke(context)
+                                ?: TtsSystemIntents.openAppNotificationSettings(context)
+                            showTransientFeedback(
+                                if (opened) {
+                                    "正在打开本应用通知设置，开启后返回即可生效"
+                                } else {
+                                    "无法直接跳转，请在系统设置中开启本应用通知权限"
+                                },
+                            )
+                        },
+                        modifier = Modifier.testTag(TtsSettingsTestTags.NOTIFICATION_PERMISSION_WARNING_ROW),
+                    )
+                }
+
                 ProfileSegmentedSettingRow(
-                    index = 0,
+                    index = rowIdx++,
+                    count = toolCount,
+                    icon = Icons.Outlined.BatteryAlert,
+                    title = "打开本应用电池与后台权限设置",
+                    subtitle = "将省电策略设为「不受限制」以防息屏后被系统冻结",
+                    onClick = {
+                        val opened = onOpenAppDetailsSettings?.invoke(context)
+                            ?: TtsSystemIntents.openAppDetailsSettings(context)
+                        showTransientFeedback(
+                            if (opened) {
+                                "正在打开应用详情，请在「电池」中设为不受限制"
+                            } else {
+                                "无法直接跳转，请手动在系统应用设置中放开电池限制"
+                            },
+                        )
+                    },
+                    modifier = Modifier.testTag(TtsSettingsTestTags.APP_BATTERY_SETTINGS_ROW),
+                )
+
+                ProfileSegmentedSettingRow(
+                    index = rowIdx++,
                     count = toolCount,
                     icon = Icons.Outlined.Download,
                     title = "下载 / 管理当前引擎语音包",
@@ -838,7 +932,7 @@ internal fun TtsSettingsBody(
                 )
 
                 ProfileSegmentedSettingRow(
-                    index = 1,
+                    index = rowIdx++,
                     count = toolCount,
                     icon = Icons.Outlined.Settings,
                     title = "打开系统文字转语音 (TTS) 设置",
@@ -855,7 +949,7 @@ internal fun TtsSettingsBody(
                 )
 
                 ProfileSegmentedSettingRow(
-                    index = 2,
+                    index = rowIdx++,
                     count = toolCount,
                     icon = Icons.Outlined.AutoAwesome,
                     title = "获取更多官方 / 开源免费语音引擎",
@@ -872,7 +966,7 @@ internal fun TtsSettingsBody(
                 )
 
                 ProfileSegmentedSettingRow(
-                    index = 3,
+                    index = rowIdx,
                     count = toolCount,
                     icon = Icons.Outlined.RestartAlt,
                     title = "恢复默认语音设置",

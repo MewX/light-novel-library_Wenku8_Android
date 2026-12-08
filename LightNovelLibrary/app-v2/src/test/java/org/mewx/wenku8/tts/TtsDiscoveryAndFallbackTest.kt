@@ -192,5 +192,9 @@ class TtsDiscoveryAndFallbackTest {
         assertNotNull(huaweiOem.backgroundKeepAliveHint)
         val xiaomiOem = TtsSystemIntents.buildOemGuidance("Xiaomi")
         assertTrue(xiaomiOem.brandLabel.contains("小米"))
+        val samsungOem = TtsSystemIntents.buildOemGuidance("samsung")
+        assertTrue(samsungOem.brandLabel.contains("三星"))
+        assertTrue(samsungOem.backgroundKeepAliveHint.contains("不受限制"))
+        assertTrue(samsungOem.backgroundKeepAliveHint.contains("休眠"))
     }
 }
