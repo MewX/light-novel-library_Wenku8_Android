@@ -53,7 +53,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -99,6 +98,7 @@ import org.mewx.wenku8.tts.TtsSettingsJumpTier
 import org.mewx.wenku8.tts.TtsSystemIntents
 import org.mewx.wenku8.tts.TtsVoiceDescriptor
 import org.mewx.wenku8.tts.toTtsPlaybackConfig
+import org.mewx.wenku8.ui.components.Wenku8ModalBottomSheet
 import org.mewx.wenku8.ui.reader.AndroidTextToSpeechEngineAdapter
 import org.mewx.wenku8.ui.reader.ReaderTtsUiState
 import org.mewx.wenku8.ui.reader.SpeechEngineAdapter
@@ -957,7 +957,7 @@ private fun TtsFreeEnginesGuideSheet(
     onActionClicked: (TtsGuidanceItem) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(
+    Wenku8ModalBottomSheet(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag(TtsSettingsTestTags.MORE_ENGINES_SHEET),
     ) {

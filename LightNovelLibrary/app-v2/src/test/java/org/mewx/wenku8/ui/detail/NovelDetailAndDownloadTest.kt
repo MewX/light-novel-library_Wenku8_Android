@@ -7,13 +7,17 @@ import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -23,6 +27,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -1600,6 +1606,78 @@ class NovelDetailAndDownloadTest {
         assertNull(
             "Terminal FAILED state must be cleared once Snackbar finishes",
             downloadRepository.activeDownloadsFlow.value[5],
+        )
+    }
+
+    @Test
+    fun downloaderSheet_underLargeFontScale_opensFullyExpandedAndRespondsToRealTouchAfterDrag() = runBlocking {
+        detailRepository.refreshNovelDetail(
+            aid = 5,
+            appLanguage = Wenku8API.AppLanguage.SC,
+            forceRefresh = true,
+        )
+        // Pre-cache chapter 101 so UNCACHED_ONLY vs SMART_UPDATE behaves distinctly and verifiably.
+        fakeGateway.requestedChapterCids.clear()
+
+        composeTestRule.setContent {
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(density = baseDensity.density, fontScale = 1.6f),
+            ) {
+                Wenku8ExpressiveTheme {
+                    NovelDetailScreen(
+                        aid = 5,
+                        novelDetailRepository = detailRepository,
+                        bookshelfRepository = bookshelfRepository,
+                        novelDownloadRepository = downloadRepository,
+                        appLanguage = Wenku8API.AppLanguage.SC,
+                        enableLiveAdViewInflation = false,
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val listNode = composeTestRule.onNodeWithTag(NovelDetailTestTags.SCREEN_ROOT + "_list")
+        listNode.performScrollToNode(hasTestTag(NovelDetailTestTags.DOWNLOAD_OPEN_BUTTON))
+        composeTestRule.onNodeWithTag(NovelDetailTestTags.DOWNLOAD_OPEN_BUTTON)
+            .performTouchInput { click() }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag(NovelDetailTestTags.DOWNLOADER_SHEET).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(NovelDetailTestTags.DOWNLOAD_START_BUTTON).assertIsDisplayed()
+
+        // Slight drag gesture on the sheet content must not dead-lock subsequent pointer taps (#266).
+        composeTestRule.onNodeWithTag(
+            NovelDetailTestTags.DOWNLOAD_MODE_PREFIX + NovelDownloadMode.SMART_UPDATE.name,
+        ).performTouchInput {
+            swipe(
+                start = Offset(centerX, centerY),
+                end = Offset(centerX, centerY - 120f),
+                durationMillis = 200L,
+            )
+        }
+        composeTestRule.waitForIdle()
+
+        // Select UNCACHED_ONLY and tap Start Download using real touch input.
+        composeTestRule.onNodeWithTag(
+            NovelDetailTestTags.DOWNLOAD_MODE_PREFIX + NovelDownloadMode.UNCACHED_ONLY.name,
+        ).performTouchInput { click() }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag(NovelDetailTestTags.DOWNLOAD_START_BUTTON)
+            .performTouchInput { click() }
+        composeTestRule.waitForIdle()
+
+        // Sheet dismisses and UNCACHED_ONLY actually downloaded chapters 101, 102, 201!
+        assertTrue(
+            "Downloader sheet must dismiss after tapping Start Download",
+            composeTestRule.onAllNodesWithTag(NovelDetailTestTags.DOWNLOADER_SHEET)
+                .fetchSemanticsNodes().isEmpty(),
+        )
+        assertTrue(
+            "Tapping Start Download via real touch must start caching chapters",
+            fakeGateway.requestedChapterCids.containsAll(listOf(101, 102, 201)),
         )
     }
 }

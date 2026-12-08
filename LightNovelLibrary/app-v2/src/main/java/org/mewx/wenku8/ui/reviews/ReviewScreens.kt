@@ -61,7 +61,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -113,6 +112,7 @@ import org.mewx.wenku8.data.repository.ReviewsRepository
 import org.mewx.wenku8.data.repository.UserSessionRepository
 import org.mewx.wenku8.ui.components.ActionTooltipBox
 import org.mewx.wenku8.ui.components.TooltipIconButton
+import org.mewx.wenku8.ui.components.Wenku8ModalBottomSheet
 import org.mewx.wenku8.ui.components.horizontalScrollFadeEdge
 import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
@@ -1333,7 +1333,7 @@ private fun NewReviewThreadBottomSheet(
     val failedMsg = stringResource(R.string.review_submit_failed)
     val loginRequiredMsg = stringResource(R.string.review_login_required_hint)
 
-    ModalBottomSheet(
+    Wenku8ModalBottomSheet(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag(ReviewScreensTestTags.NEW_THREAD_BOTTOM_SHEET),
     ) {

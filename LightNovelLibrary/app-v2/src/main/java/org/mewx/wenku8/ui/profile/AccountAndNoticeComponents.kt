@@ -64,13 +64,11 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -114,6 +112,7 @@ import org.mewx.wenku8.data.update.AppUpdateCoordinator
 import org.mewx.wenku8.data.update.AppUpdateUiState
 import org.mewx.wenku8.data.update.DirectUpdateFailureReason
 import java.util.Locale
+import org.mewx.wenku8.ui.components.Wenku8ModalBottomSheet
 import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
 import java.io.File
@@ -870,7 +869,6 @@ fun AccountLoginBottomSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var identifier by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
@@ -903,9 +901,8 @@ fun AccountLoginBottomSheet(
         }
     }
 
-    ModalBottomSheet(
+    Wenku8ModalBottomSheet(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
-        sheetState = sheetState,
         modifier = Modifier.testTag(ProfileAccountTestTags.LOGIN_BOTTOM_SHEET),
     ) {
         Column(

@@ -57,14 +57,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -104,6 +102,7 @@ import org.mewx.wenku8.data.remote.diagnostics.ProbeSampleResult
 import org.mewx.wenku8.data.remote.diagnostics.RecordedCandidateSummary
 import org.mewx.wenku8.data.remote.diagnostics.UnderlyingTransportKind
 import org.mewx.wenku8.ui.components.TooltipIconButton
+import org.mewx.wenku8.ui.components.Wenku8ModalBottomSheet
 import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
 import java.util.Locale
@@ -1297,13 +1296,11 @@ private fun PreSharePrivacySheet(
     onDismiss: () -> Unit,
     onConfirmExport: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val disclosedCountriesText = report.disclosedCountries.joinToString(", ").ifEmpty { "—" }
     val disclosedAsnsText = report.disclosedAsns.joinToString(", ") { "AS$it" }.ifEmpty { "—" }
 
-    ModalBottomSheet(
+    Wenku8ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         modifier = Modifier.testTag(NetworkDiagnosticsTestTags.PRE_SHARE_SHEET),
     ) {
         Column(

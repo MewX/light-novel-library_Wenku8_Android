@@ -87,7 +87,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -162,6 +161,7 @@ import org.mewx.wenku8.ui.bookshelf.Bookshelf3dGeometry
 import org.mewx.wenku8.ui.bookshelf.bookshelf3dCoverPerspectiveMorph
 import org.mewx.wenku8.ui.components.ActionTooltipBox
 import org.mewx.wenku8.ui.components.TooltipIconButton
+import org.mewx.wenku8.ui.components.Wenku8ModalBottomSheet
 import org.mewx.wenku8.ui.discovery.bookStatusLeadingIcon
 import org.mewx.wenku8.ui.discovery.formatBookStatusLabel
 import org.mewx.wenku8.ui.profile.formatByteSize
@@ -3017,7 +3017,7 @@ private fun NovelDownloaderBottomSheet(
     }
     var overwriteSelectedVolumes by rememberSaveable(aid) { mutableStateOf(false) }
 
-    ModalBottomSheet(
+    Wenku8ModalBottomSheet(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag(NovelDetailTestTags.DOWNLOADER_SHEET),
     ) {

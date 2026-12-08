@@ -90,12 +90,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.SheetState
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -106,7 +103,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TooltipAnchorPosition
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
-import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -219,6 +215,7 @@ import org.mewx.wenku8.reader.model.ReaderPageTurnMode
 import org.mewx.wenku8.reader.model.ReaderPaperPreset
 import org.mewx.wenku8.ui.components.ActionTooltipBox
 import org.mewx.wenku8.ui.components.TooltipIconButton
+import org.mewx.wenku8.ui.components.Wenku8ModalBottomSheet
 import org.mewx.wenku8.ui.components.horizontalScrollFadeEdge
 import org.mewx.wenku8.ui.detail.ReaderLaunchRequest
 import org.mewx.wenku8.ui.profile.openSafeBrowserUrl
@@ -4077,9 +4074,8 @@ fun UnifiedReaderScreen(
             val tocListState = rememberLazyListState(
                 initialFirstVisibleItemIndex = (activeIndexInVolume - 2).coerceAtLeast(0),
             )
-            ModalBottomSheet(
+            Wenku8ModalBottomSheet(
                 onDismissRequest = { isTocSheetOpen = false },
-                sheetState = rememberFullyExpandedSheetState(),
                 modifier = Modifier.testTag(ReaderTestTags.TOC_SHEET),
             ) {
                 Column(
@@ -4263,9 +4259,8 @@ fun UnifiedReaderScreen(
 
         // 6 Page-Turn Modes Selector ModalBottomSheet
         if (isPageModeSheetOpen) {
-            ModalBottomSheet(
+            Wenku8ModalBottomSheet(
                 onDismissRequest = { isPageModeSheetOpen = false },
-                sheetState = rememberFullyExpandedSheetState(),
             ) {
                 Column(
                     modifier = Modifier
@@ -4341,9 +4336,8 @@ fun UnifiedReaderScreen(
 
         // Bookmarks & Notes Sheet (`BOOKMARKS_NOTES` quick jump & delete)
         if (isBookmarksSheetOpen) {
-            ModalBottomSheet(
+            Wenku8ModalBottomSheet(
                 onDismissRequest = { isBookmarksSheetOpen = false },
-                sheetState = rememberFullyExpandedSheetState(),
                 modifier = Modifier.testTag(ReaderTestTags.BOOKMARKS_SHEET),
             ) {
                 Column(
@@ -5260,25 +5254,6 @@ private class InFlightStepTarget(
     var targetVirtualPage: Int,
     var coordinateRevision: Long,
 )
-
-/**
- * Sheet state shared by the reader's bottom sheets: always open fully expanded.
- *
- * In a short split-screen pane the partially-expanded stop reveals little more than a sheet's title
- * row and hides every control below it until the sheet is dragged up. Opening fully expanded keeps
- * everything reachable however short the pane is; on a tall phone the sheets simply open at their
- * full height instead of peeking first.
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun rememberFullyExpandedSheetState(): SheetState = rememberBottomSheetState(
-    // All three parameters are required in material3 1.5.0 (no defaults). This is the exact
-    // mapping the deprecated `rememberModalBottomSheetState(skipPartiallyExpanded = true)`
-    // performs internally: omitting `PartiallyExpanded` from `visibleValues` is what makes the
-    // sheet open fully expanded.
-    SheetValue.Hidden,
-    setOf(SheetValue.Hidden, SheetValue.Expanded),
-) { true }
 
 /**
  * Suspends until a real (non-empty) viewport exists and returns its layout config.

@@ -62,7 +62,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -109,6 +108,7 @@ import org.mewx.wenku8.reader.engine.ChapterBlock
 import org.mewx.wenku8.reader.engine.ChapterTextMatch
 import org.mewx.wenku8.reader.engine.WenkuChapterParser
 import org.mewx.wenku8.ui.components.TooltipIconButton
+import org.mewx.wenku8.ui.components.Wenku8ModalBottomSheet
 import org.mewx.wenku8.ui.components.horizontalScrollFadeEdge
 import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
@@ -309,9 +309,8 @@ fun ReaderInBookSearchSheet(
 
     // Like every reader sheet, always fully expanded so the scope chips stay reachable in a
     // short split-screen pane (#37).
-    ModalBottomSheet(
+    Wenku8ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberFullyExpandedSheetState(),
         modifier = Modifier.testTag(ReaderTestTags.SEARCH_SHEET),
     ) {
         Column(
