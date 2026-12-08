@@ -26,6 +26,7 @@ import org.mewx.wenku8.reader.model.ReaderColumnMode
 import org.mewx.wenku8.reader.model.ReaderPageTurnMode
 import org.mewx.wenku8.reader.model.ReaderPaperPreset
 import org.mewx.wenku8.tts.TtsBackendType
+import org.mewx.wenku8.tts.TtsMediaSkipAction
 import org.mewx.wenku8.ui.navigation.DefaultHomeDestination
 import org.mewx.wenku8.ui.theme.AppScreenOrientationMode
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
@@ -286,6 +287,7 @@ data class Wenku8UserPreferences(
     val ttsDefaultSleepTimerMinutes: Int = 0,
     val ttsFollowReadingPage: Boolean = true,
     val ttsPauseOnAudioFocusLoss: Boolean = true,
+    val ttsMediaSkipAction: TtsMediaSkipAction = TtsMediaSkipAction.SENTENCE,
     val donorHideAdsEnabled: Boolean = true,
     val donorCardCollapsed: Boolean = false,
 ) {
@@ -669,6 +671,10 @@ class UserPreferencesRepository(
         dataStore.edit { it[Keys.TTS_PAUSE_ON_AUDIO_FOCUS_LOSS] = enabled }
     }
 
+    suspend fun setTtsMediaSkipAction(action: TtsMediaSkipAction) {
+        dataStore.edit { it[Keys.TTS_MEDIA_SKIP_ACTION] = action.name }
+    }
+
     suspend fun resetTtsDefaults() {
         dataStore.edit { prefs ->
             prefs[Keys.TTS_BACKEND_TYPE] = TtsBackendType.SYSTEM.name
@@ -681,6 +687,7 @@ class UserPreferencesRepository(
             prefs[Keys.TTS_DEFAULT_SLEEP_TIMER_MINUTES] = Wenku8UserPreferences.TTS_SLEEP_TIMER_OFF
             prefs[Keys.TTS_FOLLOW_READING_PAGE] = true
             prefs[Keys.TTS_PAUSE_ON_AUDIO_FOCUS_LOSS] = true
+            prefs[Keys.TTS_MEDIA_SKIP_ACTION] = TtsMediaSkipAction.SENTENCE.name
         }
     }
 
@@ -851,6 +858,7 @@ class UserPreferencesRepository(
                 sanitizeSleepTimerMinutes(imported.ttsDefaultSleepTimerMinutes)
             prefs[Keys.TTS_FOLLOW_READING_PAGE] = imported.ttsFollowReadingPage
             prefs[Keys.TTS_PAUSE_ON_AUDIO_FOCUS_LOSS] = imported.ttsPauseOnAudioFocusLoss
+            prefs[Keys.TTS_MEDIA_SKIP_ACTION] = imported.ttsMediaSkipAction.name
         }
     }
 
@@ -1021,6 +1029,10 @@ class UserPreferencesRepository(
             ),
             ttsFollowReadingPage = prefs[Keys.TTS_FOLLOW_READING_PAGE] ?: true,
             ttsPauseOnAudioFocusLoss = prefs[Keys.TTS_PAUSE_ON_AUDIO_FOCUS_LOSS] ?: true,
+            ttsMediaSkipAction = enumValueOrDefault(
+                raw = prefs[Keys.TTS_MEDIA_SKIP_ACTION],
+                default = TtsMediaSkipAction.SENTENCE,
+            ),
             donorHideAdsEnabled = prefs[Keys.DONOR_HIDE_ADS_ENABLED] ?: true,
             donorCardCollapsed = prefs[Keys.DONOR_CARD_COLLAPSED] ?: false,
         )
@@ -1090,6 +1102,7 @@ class UserPreferencesRepository(
         val TTS_DEFAULT_SLEEP_TIMER_MINUTES = intPreferencesKey("tts_default_sleep_timer_minutes")
         val TTS_FOLLOW_READING_PAGE = booleanPreferencesKey("tts_follow_reading_page")
         val TTS_PAUSE_ON_AUDIO_FOCUS_LOSS = booleanPreferencesKey("tts_pause_on_audio_focus_loss")
+        val TTS_MEDIA_SKIP_ACTION = stringPreferencesKey("tts_media_skip_action")
         val DONOR_HIDE_ADS_ENABLED = booleanPreferencesKey("donor_hide_ads_enabled")
         val DONOR_CARD_COLLAPSED = booleanPreferencesKey("donor_card_collapsed")
     }

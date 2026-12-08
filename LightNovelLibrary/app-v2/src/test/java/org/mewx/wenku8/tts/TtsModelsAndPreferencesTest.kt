@@ -2,6 +2,7 @@ package org.mewx.wenku8.tts
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.speech.tts.TextToSpeech
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ApplicationProvider
@@ -23,6 +24,7 @@ import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.data.local.preferences.UserPreferencesRepository
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
@@ -93,6 +95,7 @@ class TtsModelsAndPreferencesTest {
             assertEquals(0, initial.ttsDefaultSleepTimerMinutes)
             assertTrue(initial.ttsFollowReadingPage)
             assertTrue(initial.ttsPauseOnAudioFocusLoss)
+            assertEquals(TtsMediaSkipAction.SENTENCE, initial.ttsMediaSkipAction)
 
             repo.setTtsPreferredEnginePackage(KnownTtsEngineCatalog.GOOGLE_TTS_PACKAGE)
             repo.setTtsPreferredVoiceName("cmn-cn-x-ccc-local")
@@ -103,6 +106,7 @@ class TtsModelsAndPreferencesTest {
             repo.setTtsDefaultSleepTimerMinutes(Wenku8UserPreferences.TTS_SLEEP_TIMER_END_OF_CHAPTER)
             repo.setTtsFollowReadingPage(false)
             repo.setTtsPauseOnAudioFocusLoss(false)
+            repo.setTtsMediaSkipAction(TtsMediaSkipAction.CHAPTER)
 
             val updated = repo.preferencesFlow.first()
             assertEquals(KnownTtsEngineCatalog.GOOGLE_TTS_PACKAGE, updated.ttsPreferredEnginePackage)
@@ -117,12 +121,25 @@ class TtsModelsAndPreferencesTest {
             )
             assertFalse(updated.ttsFollowReadingPage)
             assertFalse(updated.ttsPauseOnAudioFocusLoss)
+            assertEquals(TtsMediaSkipAction.CHAPTER, updated.ttsMediaSkipAction)
+            assertEquals(TtsMediaSkipAction.CHAPTER, updated.toTtsPlaybackConfig().mediaSkipAction)
 
             // Switching engine clears stale engine-specific voice override.
             repo.setTtsPreferredEnginePackage(KnownTtsEngineCatalog.SHERPA_TTS_PACKAGE)
             val afterEngineSwitch = repo.preferencesFlow.first()
             assertEquals(KnownTtsEngineCatalog.SHERPA_TTS_PACKAGE, afterEngineSwitch.ttsPreferredEnginePackage)
             assertEquals("", afterEngineSwitch.ttsPreferredVoiceName)
+
+            // Portable backup import preserves ttsMediaSkipAction cleanly.
+            repo.applyImportedPortablePreferences(
+                Wenku8UserPreferences(
+                    ttsSpeechRate = 1.5f,
+                    ttsMediaSkipAction = TtsMediaSkipAction.CHAPTER,
+                ),
+            )
+            val imported = repo.preferencesFlow.first()
+            assertEquals(1.5f, imported.ttsSpeechRate, 0.001f)
+            assertEquals(TtsMediaSkipAction.CHAPTER, imported.ttsMediaSkipAction)
 
             // Reset restores all defaults cleanly.
             repo.resetTtsDefaults()
@@ -133,6 +150,7 @@ class TtsModelsAndPreferencesTest {
             assertEquals(1.0f, reset.ttsSpeechRate, 0.001f)
             assertEquals(1.0f, reset.ttsPitch, 0.001f)
             assertEquals(0, reset.ttsDefaultSleepTimerMinutes)
+            assertEquals(TtsMediaSkipAction.SENTENCE, reset.ttsMediaSkipAction)
         } finally {
             scope.cancel()
         }
@@ -152,5 +170,32 @@ class TtsModelsAndPreferencesTest {
         assertTrue(xml.contains(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA))
         assertTrue(xml.contains(KnownTtsEngineCatalog.ACTION_WENKU8_TTS_PLUGIN_V1))
         assertEquals("android.intent.action.TTS_SERVICE", Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE).action)
+    }
+
+    @Test
+    fun androidAudioFocusController_holdsSessionFocusWithoutReRequestingAndHandlesDenialGracefully() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val shadowAudio = Shadows.shadowOf(audioManager)
+        shadowAudio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+
+        val controller = AndroidTtsAudioFocusController(context)
+        assertFalse(controller.hasFocus)
+
+        val events = ArrayList<TtsAudioFocusEvent>()
+        assertTrue(controller.requestFocus { events.add(it) })
+        assertTrue(controller.hasFocus)
+
+        // If the OS would deny a brand-new background focus request (Android 15-17 HardeningEnforcer),
+        // an already-held session focus MUST still succeed without abandoning & re-requesting!
+        shadowAudio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        assertTrue(controller.requestFocus { events.add(it) })
+        assertTrue(controller.hasFocus)
+
+        // Once abandoned, a subsequent denied focus request accurately reports false without crashing.
+        controller.abandonFocus()
+        assertFalse(controller.hasFocus)
+        assertFalse(controller.requestFocus { events.add(it) })
+        assertFalse(controller.hasFocus)
     }
 }

@@ -157,26 +157,112 @@ class ReaderTtsControllerTest {
         assertTrue(focus.hasFocus)
         assertTrue(controller.uiState.value.isSpeaking)
 
-        // Incoming phone call / voice message -> transient loss pauses playback.
+        // Incoming phone call / voice message -> transient loss pauses playback while flagging suppression.
         focus.emit(TtsAudioFocusEvent.LOSS_TRANSIENT)
         scope.runCurrent()
         assertFalse(controller.uiState.value.isSpeaking)
+        assertTrue(controller.uiState.value.isPausedByTransientAudioFocus)
+        assertTrue(controller.uiState.value.isPlaybackActiveForForegroundService)
+        assertEquals("Transient focus loss must NOT abandon focus handle", 0, focus.abandonCount)
 
-        // Call ends -> gain automatically resumes playback!
+        // Call ends -> gain automatically resumes playback without forcing a brand-new OS request!
         focus.emit(TtsAudioFocusEvent.GAIN)
         scope.runCurrent()
         assertTrue(controller.uiState.value.isSpeaking)
+        assertFalse(controller.uiState.value.isPausedByTransientAudioFocus)
+        assertEquals(1, focus.osRequestCount)
+
+        // Advancing through utterances reuses the already-held session focus cleanly.
+        adapter.completeActive()
+        scope.runCurrent()
+        assertEquals(1, controller.uiState.value.activeUtteranceIndex)
+        assertEquals(1, focus.osRequestCount)
+        assertEquals(0, focus.abandonCount)
 
         // Permanent loss (user starts music player) -> pauses and does NOT auto-resume on later gain.
         focus.emit(TtsAudioFocusEvent.LOSS)
         scope.runCurrent()
         assertFalse(controller.uiState.value.isSpeaking)
+        assertFalse(controller.uiState.value.isPausedByTransientAudioFocus)
+        assertFalse(controller.uiState.value.isPlaybackActiveForForegroundService)
         focus.emit(TtsAudioFocusEvent.GAIN)
         scope.runCurrent()
         assertFalse(controller.uiState.value.isSpeaking)
 
         controller.stopAndDismiss()
         assertFalse(focus.hasFocus)
+        assertTrue(focus.abandonCount >= 1)
+        controller.close()
+    }
+
+    @Test
+    fun sleepTimer_usesMonotonicElapsedClockAndExpiresImmediatelyAfterDozeJump() {
+        val dispatcher = StandardTestDispatcher()
+        val scope = TestScope(dispatcher)
+        val adapter = MultiEngineFakeSpeechAdapter(listOf(KnownTtsEngineCatalog.GOOGLE_TTS_PACKAGE))
+        var elapsedMonoMs = 10_000L
+        val controller = ReaderTtsController(
+            engineAdapter = adapter,
+            scope = scope,
+            elapsedRealtimeClockMs = { elapsedMonoMs },
+        )
+
+        controller.startChapter(sampleChapter(), startFromBlockIndex = 0, appLanguage = Wenku8API.AppLanguage.SC)
+        scope.runCurrent()
+        controller.setSleepTimer(1) // deadline = 70_000ms
+        scope.runCurrent()
+        assertTrue(controller.uiState.value.isSpeaking)
+        assertEquals(60, controller.uiState.value.sleepTimerRemainingSec)
+
+        // Simulate CPU Doze jump where elapsedRealtime leaps past deadline even before coroutine ticker catches up!
+        elapsedMonoMs = 75_000L
+        adapter.completeActive()
+        scope.runCurrent()
+
+        assertFalse(controller.uiState.value.isSpeaking)
+        assertEquals(0, controller.uiState.value.sleepTimerRemainingSec)
+        assertEquals(Wenku8UserPreferences.TTS_SLEEP_TIMER_OFF, controller.uiState.value.sleepTimerModeMinutes)
+        controller.close()
+    }
+
+    @Test
+    fun mediaSkipAction_switchesBetweenSentenceAndChapterCallbacks() {
+        val dispatcher = StandardTestDispatcher()
+        val scope = TestScope(dispatcher)
+        val adapter = MultiEngineFakeSpeechAdapter(listOf(KnownTtsEngineCatalog.GOOGLE_TTS_PACKAGE))
+        var prevChapterClicks = 0
+        var nextChapterClicks = 0
+        val controller = ReaderTtsController(
+            engineAdapter = adapter,
+            scope = scope,
+            initialConfig = TtsPlaybackConfig(mediaSkipAction = TtsMediaSkipAction.SENTENCE),
+            onSkipPreviousChapterRequested = { prevChapterClicks++ },
+            onSkipNextChapterRequested = { nextChapterClicks++ },
+        )
+
+        controller.startChapter(sampleChapter(), startFromBlockIndex = 0, appLanguage = Wenku8API.AppLanguage.SC)
+        scope.runCurrent()
+        assertEquals(0, controller.uiState.value.activeUtteranceIndex)
+
+        // Default SENTENCE mode advances/rewinds utterances without triggering chapter callbacks.
+        controller.skipByMediaAction(forward = true)
+        scope.runCurrent()
+        assertEquals(1, controller.uiState.value.activeUtteranceIndex)
+        controller.skipByMediaAction(forward = false)
+        scope.runCurrent()
+        assertEquals(0, controller.uiState.value.activeUtteranceIndex)
+        assertEquals(0, prevChapterClicks)
+        assertEquals(0, nextChapterClicks)
+
+        // Switching config to CHAPTER routes media Prev/Next directly to chapter navigation callbacks!
+        controller.updateConfig(
+            TtsPlaybackConfig(mediaSkipAction = TtsMediaSkipAction.CHAPTER),
+            appLanguage = Wenku8API.AppLanguage.SC,
+        )
+        controller.skipByMediaAction(forward = true)
+        controller.skipByMediaAction(forward = false)
+        assertEquals(1, nextChapterClicks)
+        assertEquals(1, prevChapterClicks)
         controller.close()
     }
 
@@ -222,21 +308,33 @@ class ReaderTtsControllerTest {
 }
 
 private class FakeAudioFocusController : TtsAudioFocusController {
-    var hasFocus: Boolean = false
+    override var hasFocus: Boolean = false
+    var osRequestCount: Int = 0
+    var abandonCount: Int = 0
     private var listener: ((TtsAudioFocusEvent) -> Unit)? = null
 
     override fun requestFocus(onFocusChanged: (TtsAudioFocusEvent) -> Unit): Boolean {
-        hasFocus = true
         listener = onFocusChanged
+        if (!hasFocus) {
+            hasFocus = true
+            osRequestCount++
+        }
         return true
     }
 
     override fun abandonFocus() {
+        if (hasFocus || listener != null) {
+            abandonCount++
+        }
         hasFocus = false
         listener = null
     }
 
     fun emit(event: TtsAudioFocusEvent) {
+        when (event) {
+            TtsAudioFocusEvent.GAIN -> hasFocus = true
+            TtsAudioFocusEvent.LOSS, TtsAudioFocusEvent.LOSS_TRANSIENT -> hasFocus = false
+        }
         listener?.invoke(event)
     }
 }

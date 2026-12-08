@@ -16,6 +16,14 @@ enum class TtsBackendType {
     PLUGIN_STREAM,
 }
 
+/**
+ * Target behavior for lock-screen, notification, and Bluetooth/headset Previous & Next media buttons.
+ */
+enum class TtsMediaSkipAction {
+    SENTENCE,
+    CHAPTER,
+}
+
 /** Semantic category badge for discovered Android TTS engines. */
 enum class TtsEngineCategory {
     OFFICIAL_PLUGIN,
@@ -75,6 +83,7 @@ data class TtsPlaybackConfig(
     val defaultSleepTimerMinutes: Int = 0,
     val followReadingPage: Boolean = true,
     val pauseOnAudioFocusLoss: Boolean = true,
+    val mediaSkipAction: TtsMediaSkipAction = TtsMediaSkipAction.SENTENCE,
 )
 
 fun Wenku8UserPreferences.toTtsPlaybackConfig(): TtsPlaybackConfig = TtsPlaybackConfig(
@@ -88,6 +97,7 @@ fun Wenku8UserPreferences.toTtsPlaybackConfig(): TtsPlaybackConfig = TtsPlayback
     defaultSleepTimerMinutes = ttsDefaultSleepTimerMinutes,
     followReadingPage = ttsFollowReadingPage,
     pauseOnAudioFocusLoss = ttsPauseOnAudioFocusLoss,
+    mediaSkipAction = ttsMediaSkipAction,
 )
 
 /** Structured result returned after initializing (and potentially falling back) a TTS engine. */

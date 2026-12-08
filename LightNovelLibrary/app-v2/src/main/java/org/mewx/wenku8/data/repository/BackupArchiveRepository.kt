@@ -899,6 +899,7 @@ class BackupArchiveRepository(
             put("ttsDefaultSleepTimerMinutes", prefs.ttsDefaultSleepTimerMinutes)
             put("ttsFollowReadingPage", prefs.ttsFollowReadingPage)
             put("ttsPauseOnAudioFocusLoss", prefs.ttsPauseOnAudioFocusLoss)
+            put("ttsMediaSkipAction", prefs.ttsMediaSkipAction.name)
         }.toString(2)
     }
 
@@ -1034,6 +1035,11 @@ class BackupArchiveRepository(
                 "ttsPauseOnAudioFocusLoss",
                 fallbackPrefs.ttsPauseOnAudioFocusLoss,
             ),
+            ttsMediaSkipAction = runCatching {
+                org.mewx.wenku8.tts.TtsMediaSkipAction.valueOf(
+                    obj.optString("ttsMediaSkipAction", fallbackPrefs.ttsMediaSkipAction.name),
+                )
+            }.getOrDefault(fallbackPrefs.ttsMediaSkipAction),
         )
     }
 

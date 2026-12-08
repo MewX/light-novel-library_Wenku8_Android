@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
@@ -19,6 +20,7 @@ import org.mewx.wenku8.tts.TtsDiagnosticReason
 import org.mewx.wenku8.tts.TtsEngineDescriptor
 import org.mewx.wenku8.tts.TtsEngineDiscovery
 import org.mewx.wenku8.tts.TtsInitResult
+import org.mewx.wenku8.tts.TtsMediaSkipAction
 import org.mewx.wenku8.tts.TtsPlaybackConfig
 import org.mewx.wenku8.tts.TtsVoiceDescriptor
 import org.mewx.wenku8.tts.TtsVoiceFormatter
@@ -1155,12 +1157,21 @@ class AndroidTextToSpeechEngineAdapter(
 data class ReaderTtsUiState(
     val isSessionOpen: Boolean = false,
     val isSpeaking: Boolean = false,
+    val isInitializing: Boolean = false,
+    val isPausedByTransientAudioFocus: Boolean = false,
     val isEngineReady: Boolean = false,
     val engineErrorMessage: String? = null,
+    val backgroundPlaybackNotice: String? = null,
+    val activeAid: Int = 0,
+    val novelTitle: String = "",
+    val volumeTitle: String = "",
+    val chapterTitle: String = "",
     val activeCid: Int = 0,
+    val activeVid: Int = 0,
     val activeUtteranceIndex: Int = 0,
     val totalUtterances: Int = 0,
     val activeBlockIndex: Int = 0,
+    val totalBlocks: Int = 0,
     val currentSnippet: String = "",
     val speechRate: Float = Wenku8UserPreferences.DEFAULT_TTS_SPEECH_RATE,
     val pitch: Float = Wenku8UserPreferences.DEFAULT_TTS_PITCH,
@@ -1174,6 +1185,9 @@ data class ReaderTtsUiState(
     val sleepTimerRemainingSec: Int = 0,
     val stopAfterCurrentChapter: Boolean = false,
 ) {
+    val isPlaybackActiveForForegroundService: Boolean
+        get() = isSessionOpen && (isSpeaking || isInitializing || isPausedByTransientAudioFocus)
+
     companion object {
         val SUPPORTED_SPEECH_RATES: List<Float> = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
     }
@@ -1181,18 +1195,23 @@ data class ReaderTtsUiState(
 
 /**
  * Coordinates Android `TextToSpeech` playback across paragraphs and chapters inside
- * `UnifiedReaderScreen` (`P5.3` + `docs/designs/v2/tts` Phase 1).
+ * `UnifiedReaderScreen` and background `TtsPlaybackCoordinator` (`#201`, `#265`, `#267`).
  *
  * Includes 4-level fallback + playback circuit breaker (1 retry -> hot-switch backup engine at
- * current utterance), [TtsAudioFocusController] pause/resume handling, pitch control, and
- * sleep timers (countdown minutes or end-of-chapter stop).
+ * current utterance), session-scoped [TtsAudioFocusController] pause/resume handling, pitch
+ * control, monotonic elapsed-realtime sleep timers (immune to screen-off Doze drift), and
+ * configurable media-button skip actions (sentence vs. chapter).
  */
 class ReaderTtsController(
     private val engineAdapter: SpeechEngineAdapter,
     private val scope: CoroutineScope,
     private val audioFocusController: TtsAudioFocusController = NoOpTtsAudioFocusController,
     initialConfig: TtsPlaybackConfig = TtsPlaybackConfig(),
+    private val elapsedRealtimeClockMs: (() -> Long)? = null,
     private val onChapterFinished: (completedCid: Int) -> Unit = {},
+    private val onUtteranceProgressChanged: (aid: Int, cid: Int, blockIndex: Int, totalBlocks: Int) -> Unit = { _, _, _, _ -> },
+    private val onSkipPreviousChapterRequested: () -> Unit = {},
+    private val onSkipNextChapterRequested: () -> Unit = {},
 ) {
     private var activeConfig: TtsPlaybackConfig = initialConfig
 
@@ -1226,6 +1245,17 @@ class ReaderTtsController(
     private var retriedCurrentUtterance = false
     private var pausedByTransientAudioFocus = false
     private var sleepTimerJob: Job? = null
+    private var sleepTimerDeadlineElapsedMs: Long = 0L
+
+    fun currentConfig(): TtsPlaybackConfig = activeConfig
+
+    fun currentAppLanguage(): Wenku8API.AppLanguage = activeAppLanguage
+
+    private fun readMonotonicClockMsOrNull(): Long? {
+        elapsedRealtimeClockMs?.let { return it() }
+        val systemElapsed = runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
+        return systemElapsed.takeIf { it > 0L }
+    }
 
     fun updateConfig(
         newConfig: TtsPlaybackConfig,
@@ -1246,6 +1276,12 @@ class ReaderTtsController(
                 prev.fallbackEnginePackage.trim() != newConfig.fallbackEnginePackage.trim() ||
                 prev.preferredVoiceName.trim() != newConfig.preferredVoiceName.trim() ||
                 prev.autoFallbackEnabled != newConfig.autoFallbackEnabled
+
+        if (prev.pauseOnAudioFocusLoss && !newConfig.pauseOnAudioFocusLoss) {
+            pausedByTransientAudioFocus = false
+            audioFocusController.abandonFocus()
+            _uiState.update { it.copy(isPausedByTransientAudioFocus = false) }
+        }
 
         _uiState.update {
             it.copy(
@@ -1285,19 +1321,34 @@ class ReaderTtsController(
         ast: ChapterAst,
         startFromBlockIndex: Int,
         appLanguage: Wenku8API.AppLanguage,
+        novelTitle: String = "",
+        volumeTitle: String = ast.volumeTitle,
+        chapterTitle: String = ast.chapterTitle,
     ) {
         activeAppLanguage = appLanguage
         val wasSessionOpen = _uiState.value.isSessionOpen
         val extracted = extractSpeakableUtterances(ast)
+        val resolvedNovelTitle = novelTitle.ifBlank { _uiState.value.novelTitle }
+        val resolvedVolumeTitle = volumeTitle.ifBlank { ast.volumeTitle }
+        val resolvedChapterTitle = chapterTitle.ifBlank { ast.chapterTitle }
         if (extracted.isEmpty()) {
             utterances = emptyList()
+            audioFocusController.abandonFocus()
             _uiState.update {
                 it.copy(
                     isSessionOpen = true,
                     isSpeaking = false,
+                    isInitializing = false,
+                    isPausedByTransientAudioFocus = false,
+                    activeAid = ast.aid,
+                    activeVid = ast.vid,
                     activeCid = ast.cid,
+                    novelTitle = resolvedNovelTitle,
+                    volumeTitle = resolvedVolumeTitle,
+                    chapterTitle = resolvedChapterTitle,
                     activeUtteranceIndex = 0,
                     totalUtterances = 0,
+                    totalBlocks = ast.blocks.size,
                     currentSnippet = "",
                     diagnosticReason = TtsDiagnosticReason.NONE,
                     engineErrorMessage = "本章为纯插图或空白章节，无可朗读正文",
@@ -1318,31 +1369,127 @@ class ReaderTtsController(
                 setSleepTimer(activeConfig.defaultSleepTimerMinutes)
             }
         }
+        val needsInit = !engineInitialized || initializedLang != appLanguage
 
         _uiState.update {
             it.copy(
                 isSessionOpen = true,
                 isSpeaking = true,
+                isInitializing = needsInit,
+                isPausedByTransientAudioFocus = false,
                 engineErrorMessage = null,
                 diagnosticReason = TtsDiagnosticReason.NONE,
+                activeAid = ast.aid,
+                activeVid = ast.vid,
                 activeCid = ast.cid,
+                novelTitle = resolvedNovelTitle,
+                volumeTitle = resolvedVolumeTitle,
+                chapterTitle = resolvedChapterTitle,
                 activeUtteranceIndex = startIdx,
                 totalUtterances = extracted.size,
                 activeBlockIndex = targetItem.blockIndex,
+                totalBlocks = ast.blocks.size,
                 currentSnippet = targetItem.text.take(48),
             )
         }
+        onUtteranceProgressChanged(ast.aid, ast.cid, targetItem.blockIndex, ast.blocks.size)
 
         ensureEngineAndSpeakCurrent(appLanguage)
+    }
+
+    /**
+     * Marks the session as actively transitioning to an adjacent chapter (e.g., loading from Room
+     * or network in the background) while keeping `isInitializing = true` so `MediaSessionService`
+     * stays in `STATE_BUFFERING` + `playWhenReady = true` without dropping foreground priority.
+     */
+    fun markChapterTransitionLoading(
+        aid: Int,
+        novelTitle: String,
+        vid: Int,
+        volumeTitle: String,
+        cid: Int,
+        chapterTitle: String,
+    ) {
+        generationCounter++
+        pausedByTransientAudioFocus = false
+        engineAdapter.stop()
+        _uiState.update {
+            it.copy(
+                isSessionOpen = true,
+                isSpeaking = true,
+                isInitializing = true,
+                isPausedByTransientAudioFocus = false,
+                engineErrorMessage = null,
+                diagnosticReason = TtsDiagnosticReason.NONE,
+                activeAid = aid,
+                activeVid = vid,
+                activeCid = cid,
+                novelTitle = novelTitle.ifBlank { it.novelTitle },
+                volumeTitle = volumeTitle.ifBlank { it.volumeTitle },
+                chapterTitle = chapterTitle.ifBlank { it.chapterTitle },
+                currentSnippet = "正在加载章节：$chapterTitle".take(48),
+            )
+        }
+    }
+
+    /**
+     * Completes a background chapter transition that could not load another speakable chapter
+     * (either reached start/end of book or encountered a network/load error).
+     */
+    fun reportChapterTransitionEnded(
+        message: String? = null,
+        dismissSession: Boolean = false,
+    ) {
+        generationCounter++
+        pendingSpeakAfterInit = false
+        pausedByTransientAudioFocus = false
+        engineAdapter.stop()
+        audioFocusController.abandonFocus()
+        if (dismissSession) {
+            cancelSleepTimerJob()
+            _uiState.update {
+                it.copy(
+                    isSessionOpen = false,
+                    isSpeaking = false,
+                    isInitializing = false,
+                    isPausedByTransientAudioFocus = false,
+                    engineErrorMessage = null,
+                    fallbackNoticeMessage = null,
+                    diagnosticReason = TtsDiagnosticReason.NONE,
+                    sleepTimerModeMinutes = Wenku8UserPreferences.TTS_SLEEP_TIMER_OFF,
+                    sleepTimerRemainingSec = 0,
+                    stopAfterCurrentChapter = false,
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    isSpeaking = false,
+                    isInitializing = false,
+                    isPausedByTransientAudioFocus = false,
+                    engineErrorMessage = message,
+                )
+            }
+        }
+    }
+
+    fun setBackgroundPlaybackNotice(message: String?) {
+        _uiState.update { it.copy(backgroundPlaybackNotice = message) }
+    }
+
+    fun clearBackgroundPlaybackNotice() {
+        _uiState.update { it.copy(backgroundPlaybackNotice = null) }
     }
 
     private fun ensureEngineAndSpeakCurrent(appLanguage: Wenku8API.AppLanguage) {
         activeAppLanguage = appLanguage
         if (engineInitialized && initializedLang == appLanguage) {
+            _uiState.update { it.copy(isInitializing = false) }
             speakCurrentUtteranceNow()
             return
         }
         pendingSpeakAfterInit = true
+        _uiState.update { it.copy(isInitializing = true) }
         if (engineInitializing && initializedLang == appLanguage) {
             return
         }
@@ -1362,6 +1509,7 @@ class ReaderTtsController(
                     engineInitialized = result.success
                     if (!result.success) {
                         pendingSpeakAfterInit = false
+                        pausedByTransientAudioFocus = false
                         audioFocusController.abandonFocus()
                         val resolvedReason = if (failedEnginePackages.isNotEmpty() &&
                             result.diagnosticReason == TtsDiagnosticReason.NO_ENGINE_INSTALLED
@@ -1373,6 +1521,8 @@ class ReaderTtsController(
                         _uiState.update {
                             it.copy(
                                 isSpeaking = false,
+                                isInitializing = false,
+                                isPausedByTransientAudioFocus = false,
                                 isEngineReady = false,
                                 diagnosticReason = resolvedReason,
                                 engineErrorMessage = result.diagnosticMessage
@@ -1391,6 +1541,7 @@ class ReaderTtsController(
                         }
                         _uiState.update {
                             it.copy(
+                                isInitializing = false,
                                 isEngineReady = true,
                                 engineErrorMessage = null,
                                 diagnosticReason = TtsDiagnosticReason.NONE,
@@ -1445,24 +1596,44 @@ class ReaderTtsController(
         when (event) {
             TtsAudioFocusEvent.LOSS -> {
                 pausedByTransientAudioFocus = false
-                if (state.isSpeaking) {
+                pendingSpeakAfterInit = false
+                if (state.isSpeaking || state.isInitializing || state.isPausedByTransientAudioFocus) {
                     generationCounter++
                     engineAdapter.stop()
-                    _uiState.update { it.copy(isSpeaking = false) }
+                    _uiState.update {
+                        it.copy(
+                            isSpeaking = false,
+                            isInitializing = false,
+                            isPausedByTransientAudioFocus = false,
+                        )
+                    }
                 }
             }
             TtsAudioFocusEvent.LOSS_TRANSIENT -> {
-                if (state.isSpeaking) {
+                if (state.isSpeaking || state.isInitializing) {
                     pausedByTransientAudioFocus = true
+                    pendingSpeakAfterInit = false
                     generationCounter++
                     engineAdapter.stop()
-                    _uiState.update { it.copy(isSpeaking = false) }
+                    _uiState.update {
+                        it.copy(
+                            isSpeaking = false,
+                            isInitializing = false,
+                            isPausedByTransientAudioFocus = true,
+                        )
+                    }
                 }
             }
             TtsAudioFocusEvent.GAIN -> {
                 if (pausedByTransientAudioFocus && !state.isSpeaking && utterances.isNotEmpty()) {
                     pausedByTransientAudioFocus = false
-                    _uiState.update { it.copy(isSpeaking = true, engineErrorMessage = null) }
+                    _uiState.update {
+                        it.copy(
+                            isSpeaking = true,
+                            isPausedByTransientAudioFocus = false,
+                            engineErrorMessage = null,
+                        )
+                    }
                     ensureEngineAndSpeakCurrent(activeAppLanguage)
                 }
             }
@@ -1473,9 +1644,12 @@ class ReaderTtsController(
         val state = _uiState.value
         val item = utterances.getOrNull(state.activeUtteranceIndex) ?: return
         if (!acquireAudioFocusIfConfigured()) {
+            pausedByTransientAudioFocus = false
             _uiState.update {
                 it.copy(
                     isSpeaking = false,
+                    isInitializing = false,
+                    isPausedByTransientAudioFocus = false,
                     engineErrorMessage = "音频焦点被其他应用占用，请点击播放继续",
                 )
             }
@@ -1493,6 +1667,8 @@ class ReaderTtsController(
         _uiState.update {
             it.copy(
                 isSpeaking = true,
+                isInitializing = false,
+                isPausedByTransientAudioFocus = false,
                 activeBlockIndex = item.blockIndex,
                 currentSnippet = item.text.take(48),
                 engineErrorMessage = null,
@@ -1512,10 +1688,13 @@ class ReaderTtsController(
             ensureEngineAndSpeakCurrent(activeAppLanguage)
             return
         }
+        pausedByTransientAudioFocus = false
         audioFocusController.abandonFocus()
         _uiState.update {
             it.copy(
                 isSpeaking = false,
+                isInitializing = false,
+                isPausedByTransientAudioFocus = false,
                 diagnosticReason = TtsDiagnosticReason.PLAYBACK_INTERRUPTED,
                 engineErrorMessage = "启动系统朗读失败，请重试或切换备用引擎",
             )
@@ -1548,10 +1727,13 @@ class ReaderTtsController(
             return
         }
 
+        pausedByTransientAudioFocus = false
         audioFocusController.abandonFocus()
         _uiState.update {
             it.copy(
                 isSpeaking = false,
+                isInitializing = false,
+                isPausedByTransientAudioFocus = false,
                 diagnosticReason = TtsDiagnosticReason.PLAYBACK_INTERRUPTED,
                 engineErrorMessage = "语音合成中断，点击播放可继续或切换引擎",
             )
@@ -1562,6 +1744,13 @@ class ReaderTtsController(
         val state = _uiState.value
         if (!state.isSessionOpen || !state.isSpeaking) return
         if (!isCurrentGenerationUtterance(utteranceId)) return
+
+        // Guard against Doze-delayed timer ticker: enforce monotonic deadline on every sentence boundary.
+        val nowMono = readMonotonicClockMsOrNull()
+        if (sleepTimerDeadlineElapsedMs > 0L && nowMono != null && nowMono >= sleepTimerDeadlineElapsedMs) {
+            expireSleepTimerNow()
+            return
+        }
 
         consecutiveUtteranceErrors = 0
         retriedCurrentUtterance = false
@@ -1576,6 +1765,7 @@ class ReaderTtsController(
                     currentSnippet = nextItem.text.take(48),
                 )
             }
+            onUtteranceProgressChanged(state.activeAid, state.activeCid, nextItem.blockIndex, state.totalBlocks)
             speakCurrentUtteranceNow()
         } else {
             val completedCid = state.activeCid
@@ -1585,33 +1775,57 @@ class ReaderTtsController(
                 _uiState.update {
                     it.copy(
                         isSpeaking = false,
+                        isInitializing = false,
+                        isPausedByTransientAudioFocus = false,
                         stopAfterCurrentChapter = false,
                         sleepTimerModeMinutes = Wenku8UserPreferences.TTS_SLEEP_TIMER_OFF,
                         sleepTimerRemainingSec = 0,
                     )
                 }
             } else {
-                _uiState.update { it.copy(isSpeaking = false) }
+                _uiState.update {
+                    it.copy(
+                        isSpeaking = false,
+                        isInitializing = false,
+                    )
+                }
                 onChapterFinished(completedCid)
             }
         }
     }
 
-    fun togglePlayPause(appLanguage: Wenku8API.AppLanguage) {
+    fun pausePlayback(abandonAudioFocus: Boolean = true) {
         val state = _uiState.value
         if (!state.isSessionOpen) return
         pausedByTransientAudioFocus = false
-        if (state.isSpeaking) {
+        pendingSpeakAfterInit = false
+        if (state.isSpeaking || state.isInitializing || state.isPausedByTransientAudioFocus) {
             generationCounter++
             engineAdapter.stop()
-            audioFocusController.abandonFocus()
-            _uiState.update { it.copy(isSpeaking = false) }
-        } else if (utterances.isNotEmpty()) {
+            if (abandonAudioFocus) {
+                audioFocusController.abandonFocus()
+            }
+            _uiState.update {
+                it.copy(
+                    isSpeaking = false,
+                    isInitializing = false,
+                    isPausedByTransientAudioFocus = false,
+                )
+            }
+        }
+    }
+
+    fun resumePlayback(appLanguage: Wenku8API.AppLanguage = activeAppLanguage) {
+        val state = _uiState.value
+        if (!state.isSessionOpen) return
+        pausedByTransientAudioFocus = false
+        if (!state.isSpeaking && utterances.isNotEmpty()) {
             consecutiveUtteranceErrors = 0
             retriedCurrentUtterance = false
             _uiState.update {
                 it.copy(
                     isSpeaking = true,
+                    isPausedByTransientAudioFocus = false,
                     engineErrorMessage = null,
                     diagnosticReason = TtsDiagnosticReason.NONE,
                 )
@@ -1620,16 +1834,29 @@ class ReaderTtsController(
         }
     }
 
-    fun retryEngine(appLanguage: Wenku8API.AppLanguage) {
+    fun togglePlayPause(appLanguage: Wenku8API.AppLanguage = activeAppLanguage) {
+        val state = _uiState.value
+        if (!state.isSessionOpen) return
+        if (state.isSpeaking || state.isInitializing || state.isPausedByTransientAudioFocus) {
+            pausePlayback(abandonAudioFocus = true)
+        } else {
+            resumePlayback(appLanguage)
+        }
+    }
+
+    fun retryEngine(appLanguage: Wenku8API.AppLanguage = activeAppLanguage) {
         failedEnginePackages.clear()
         consecutiveUtteranceErrors = 0
         retriedCurrentUtterance = false
+        pausedByTransientAudioFocus = false
         engineInitialized = false
         engineInitializing = false
         if (utterances.isNotEmpty()) {
             _uiState.update {
                 it.copy(
                     isSpeaking = true,
+                    isInitializing = true,
+                    isPausedByTransientAudioFocus = false,
                     engineErrorMessage = null,
                     diagnosticReason = TtsDiagnosticReason.NONE,
                 )
@@ -1642,45 +1869,66 @@ class ReaderTtsController(
         _uiState.update { it.copy(fallbackNoticeMessage = null) }
     }
 
-    fun skipPrevious(appLanguage: Wenku8API.AppLanguage) {
+    fun skipByMediaAction(
+        forward: Boolean,
+        appLanguage: Wenku8API.AppLanguage = activeAppLanguage,
+    ) {
+        if (!_uiState.value.isSessionOpen) return
+        when (activeConfig.mediaSkipAction) {
+            TtsMediaSkipAction.CHAPTER -> {
+                if (forward) onSkipNextChapterRequested() else onSkipPreviousChapterRequested()
+            }
+            TtsMediaSkipAction.SENTENCE -> {
+                if (forward) skipNext(appLanguage) else skipPrevious(appLanguage)
+            }
+        }
+    }
+
+    fun skipPrevious(appLanguage: Wenku8API.AppLanguage = activeAppLanguage) {
         if (utterances.isEmpty()) return
         pausedByTransientAudioFocus = false
         consecutiveUtteranceErrors = 0
         retriedCurrentUtterance = false
         val prevIdx = (_uiState.value.activeUtteranceIndex - 1).coerceAtLeast(0)
         val item = utterances[prevIdx]
+        val state = _uiState.value
         _uiState.update {
             it.copy(
                 isSpeaking = true,
+                isPausedByTransientAudioFocus = false,
                 activeUtteranceIndex = prevIdx,
                 activeBlockIndex = item.blockIndex,
                 currentSnippet = item.text.take(48),
                 engineErrorMessage = null,
             )
         }
+        onUtteranceProgressChanged(state.activeAid, state.activeCid, item.blockIndex, state.totalBlocks)
         ensureEngineAndSpeakCurrent(appLanguage)
     }
 
-    fun skipNext(appLanguage: Wenku8API.AppLanguage) {
+    fun skipNext(appLanguage: Wenku8API.AppLanguage = activeAppLanguage) {
         if (utterances.isEmpty()) return
         pausedByTransientAudioFocus = false
         consecutiveUtteranceErrors = 0
         retriedCurrentUtterance = false
         val nextIdx = (_uiState.value.activeUtteranceIndex + 1).coerceAtMost(utterances.lastIndex)
         val item = utterances[nextIdx]
+        val state = _uiState.value
         _uiState.update {
             it.copy(
                 isSpeaking = true,
+                isPausedByTransientAudioFocus = false,
                 activeUtteranceIndex = nextIdx,
                 activeBlockIndex = item.blockIndex,
                 currentSnippet = item.text.take(48),
                 engineErrorMessage = null,
             )
         }
+        onUtteranceProgressChanged(state.activeAid, state.activeCid, item.blockIndex, state.totalBlocks)
         ensureEngineAndSpeakCurrent(appLanguage)
     }
 
-    fun cycleSpeechRate(appLanguage: Wenku8API.AppLanguage): Float {
+    fun cycleSpeechRate(appLanguage: Wenku8API.AppLanguage = activeAppLanguage): Float {
         val rates = ReaderTtsUiState.SUPPORTED_SPEECH_RATES
         val curIdx = rates.indexOfFirst { kotlin.math.abs(it - _uiState.value.speechRate) < 0.05f }
         val nextRate = rates[(curIdx + 1) % rates.size]
@@ -1688,7 +1936,7 @@ class ReaderTtsController(
         return nextRate
     }
 
-    fun setSpeechRate(rate: Float, appLanguage: Wenku8API.AppLanguage) {
+    fun setSpeechRate(rate: Float, appLanguage: Wenku8API.AppLanguage = activeAppLanguage) {
         val clamped = rate.coerceIn(
             Wenku8UserPreferences.MIN_TTS_SPEECH_RATE,
             Wenku8UserPreferences.MAX_TTS_SPEECH_RATE,
@@ -1701,7 +1949,7 @@ class ReaderTtsController(
         }
     }
 
-    fun setPitch(pitch: Float, appLanguage: Wenku8API.AppLanguage) {
+    fun setPitch(pitch: Float, appLanguage: Wenku8API.AppLanguage = activeAppLanguage) {
         val clamped = pitch.coerceIn(
             Wenku8UserPreferences.MIN_TTS_PITCH,
             Wenku8UserPreferences.MAX_TTS_PITCH,
@@ -1738,6 +1986,12 @@ class ReaderTtsController(
             else -> {
                 val clampedMin = minutes.coerceAtMost(Wenku8UserPreferences.MAX_TTS_SLEEP_TIMER_MINUTES)
                 val totalSec = clampedMin * 60
+                val startMonoMs = readMonotonicClockMsOrNull()
+                sleepTimerDeadlineElapsedMs = if (startMonoMs != null) {
+                    startMonoMs + totalSec * 1_000L
+                } else {
+                    0L
+                }
                 _uiState.update {
                     it.copy(
                         sleepTimerModeMinutes = clampedMin,
@@ -1746,26 +2000,44 @@ class ReaderTtsController(
                     )
                 }
                 sleepTimerJob = scope.launch {
-                    var remaining = totalSec
-                    while (remaining > 0) {
-                        delay(1_000L)
-                        remaining -= 1
-                        _uiState.update { it.copy(sleepTimerRemainingSec = remaining) }
+                    if (sleepTimerDeadlineElapsedMs > 0L) {
+                        while (true) {
+                            val now = readMonotonicClockMsOrNull() ?: break
+                            val remainingMs = sleepTimerDeadlineElapsedMs - now
+                            if (remainingMs <= 0L) break
+                            val remSec = ((remainingMs + 999L) / 1_000L).toInt().coerceAtLeast(1)
+                            _uiState.update { it.copy(sleepTimerRemainingSec = remSec) }
+                            delay(minOf(1_000L, remainingMs))
+                        }
+                    } else {
+                        var remaining = totalSec
+                        while (remaining > 0) {
+                            delay(1_000L)
+                            remaining -= 1
+                            _uiState.update { it.copy(sleepTimerRemainingSec = remaining) }
+                        }
                     }
-                    // Timer expired -> pause playback cleanly without dismissing reader progress.
-                    generationCounter++
-                    pausedByTransientAudioFocus = false
-                    engineAdapter.stop()
-                    audioFocusController.abandonFocus()
-                    _uiState.update {
-                        it.copy(
-                            isSpeaking = false,
-                            sleepTimerModeMinutes = Wenku8UserPreferences.TTS_SLEEP_TIMER_OFF,
-                            sleepTimerRemainingSec = 0,
-                        )
-                    }
+                    expireSleepTimerNow()
                 }
             }
+        }
+    }
+
+    private fun expireSleepTimerNow() {
+        cancelSleepTimerJob()
+        generationCounter++
+        pendingSpeakAfterInit = false
+        pausedByTransientAudioFocus = false
+        engineAdapter.stop()
+        audioFocusController.abandonFocus()
+        _uiState.update {
+            it.copy(
+                isSpeaking = false,
+                isInitializing = false,
+                isPausedByTransientAudioFocus = false,
+                sleepTimerModeMinutes = Wenku8UserPreferences.TTS_SLEEP_TIMER_OFF,
+                sleepTimerRemainingSec = 0,
+            )
         }
     }
 
@@ -1780,8 +2052,11 @@ class ReaderTtsController(
             it.copy(
                 isSessionOpen = false,
                 isSpeaking = false,
+                isInitializing = false,
+                isPausedByTransientAudioFocus = false,
                 engineErrorMessage = null,
                 fallbackNoticeMessage = null,
+                backgroundPlaybackNotice = null,
                 diagnosticReason = TtsDiagnosticReason.NONE,
                 sleepTimerModeMinutes = Wenku8UserPreferences.TTS_SLEEP_TIMER_OFF,
                 sleepTimerRemainingSec = 0,
@@ -1804,6 +2079,7 @@ class ReaderTtsController(
     private fun cancelSleepTimerJob() {
         sleepTimerJob?.cancel()
         sleepTimerJob = null
+        sleepTimerDeadlineElapsedMs = 0L
     }
 
     companion object {
