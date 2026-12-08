@@ -165,8 +165,8 @@ async function main() {
 
   let existing = {
     schema: 1,
-    primaryOrigin: 'https://wenku8.app',
-    mirrorOrigins: ['https://wenku8.mewx.org'],
+    primaryOrigin: 'https://wenku8.mewx.org',
+    mirrorOrigins: [],
     current: null,
     retainedReleases: [],
   }
@@ -198,8 +198,8 @@ async function main() {
 
   const updatedConfig = {
     schema: 1,
-    primaryOrigin: existing.primaryOrigin || 'https://wenku8.app',
-    mirrorOrigins: existing.mirrorOrigins || ['https://wenku8.mewx.org'],
+    primaryOrigin: existing.primaryOrigin || 'https://wenku8.mewx.org',
+    mirrorOrigins: Array.isArray(existing.mirrorOrigins) ? existing.mirrorOrigins : [],
     current: {
       versionCode,
       versionName,
@@ -209,7 +209,7 @@ async function main() {
       sizeBytes: fileStat.size,
       releaseNotesSc: notesSc,
       releaseNotesTc: notesTc,
-      releasePageUrl: (args['release-page-url'] || existing.current?.releasePageUrl || 'https://wenku8.app/').trim(),
+      releasePageUrl: (args['release-page-url'] || existing.current?.releasePageUrl || 'https://wenku8.mewx.org/').trim(),
     },
     retainedReleases: nextRetained,
   }

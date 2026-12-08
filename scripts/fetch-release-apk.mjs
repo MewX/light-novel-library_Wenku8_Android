@@ -151,10 +151,10 @@ async function main() {
   const retained = Array.isArray(config.retainedReleases) ? config.retainedReleases : []
   retained.forEach((entry, idx) => validateReleaseEntry(entry, `retainedReleases[${idx}]`))
 
-  const primaryOrigin = (config.primaryOrigin || 'https://wenku8.app').replace(/\/+$/, '')
+  const primaryOrigin = (config.primaryOrigin || 'https://wenku8.mewx.org').replace(/\/+$/, '')
   const mirrorOrigins = Array.isArray(config.mirrorOrigins)
     ? config.mirrorOrigins.map((o) => String(o).replace(/\/+$/, '')).filter(Boolean)
-    : ['https://wenku8.mewx.org']
+    : []
 
   const skipFetch = process.env.SKIP_APK_FETCH === '1' || process.env.SKIP_APK_FETCH === 'true'
   if (skipFetch) {

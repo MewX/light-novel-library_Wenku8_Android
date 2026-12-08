@@ -16,8 +16,8 @@ const CONTACT_EMAIL = 'wenku8@mewx.org';
 const CONTACT_MAILTO = 'mailto:wenku8@mewx.org';
 const VERIFICATION_SUPPORT_EMAIL = 'admin@wenku8.app';
 const VERIFICATION_SUPPORT_MAILTO = 'mailto:admin@wenku8.app';
-const HOMEPAGE_URL = 'https://wenku8.app/';
-const PRIVACY_URL = 'https://wenku8.app/privacy/';
+const HOMEPAGE_URL = 'https://wenku8.mewx.org/';
+const PRIVACY_URL = 'https://wenku8.mewx.org/privacy/';
 const GITHUB_URL = 'https://github.com/MewX/light-novel-library_Wenku8_Android';
 
 const THIRD_PARTY_ROWS = {
@@ -88,7 +88,7 @@ const THIRD_PARTY_ROWS = {
         },
         {
             name: 'Google AdSense',
-            scope: '仅限官网首页 (wenku8.app)',
+            scope: '仅限官网首页 (wenku8.mewx.org)',
             purpose:
                 '在官网首页展示网页广告以补贴服务器费用，可能使用 Cookie 或设备标识符进行广告投放与效果衡量（本隐私政策页面不展示广告）。',
             links: [
@@ -97,7 +97,7 @@ const THIRD_PARTY_ROWS = {
         },
         {
             name: 'Disqus',
-            scope: '仅限官网首页留言板 (wenku8.app)',
+            scope: '仅限官网首页留言板 (wenku8.mewx.org)',
             purpose:
                 '提供网页评论功能。您在留言板交互或登录 Disqus 时，受 Disqus 隐私政策约束（本应用及本隐私政策页面不加载 Disqus）。',
             links: [
@@ -184,7 +184,7 @@ const THIRD_PARTY_ROWS = {
         },
         {
             name: 'Google AdSense',
-            scope: 'Website homepage only (wenku8.app)',
+            scope: 'Website homepage only (wenku8.mewx.org)',
             purpose:
                 'Displays web ads on the project homepage to help cover server expenses; may use cookies or device identifiers for ad delivery and measurement (not loaded on /privacy/).',
             links: [
@@ -193,7 +193,7 @@ const THIRD_PARTY_ROWS = {
         },
         {
             name: 'Disqus',
-            scope: 'Website homepage comments only (wenku8.app)',
+            scope: 'Website homepage comments only (wenku8.mewx.org)',
             purpose:
                 "Powers the homepage comment section under Disqus's own terms (not loaded in the App or on /privacy/).",
             links: [
@@ -440,7 +440,7 @@ const PrivacyPage = () => {
                                 本隐私政策说明独立开发者 <strong className={darkMode ? 'text-white' : 'text-slate-900'}>MewX</strong>（以下简称“我们”）在您使用{' '}
                                 <strong className={darkMode ? 'text-white' : 'text-slate-900'}>轻小说文库 Android</strong>（包名：<code className={codeClass}>org.mewx.wenku8</code>，以下简称“本应用”）、其配套的{' '}
                                 <strong className={darkMode ? 'text-white' : 'text-slate-900'}>API 中继与书籍分享服务</strong>（含 <code className={codeClass}>share.wenku8.app</code>）以及项目官网{' '}
-                                <ExternalLinkItem href={HOMEPAGE_URL} darkMode={darkMode}>https://wenku8.app/</ExternalLinkItem>（以下简称“本网站”）时，如何收集、使用、存储、传输和保护您的信息。
+                                <ExternalLinkItem href={HOMEPAGE_URL} darkMode={darkMode}>{HOMEPAGE_URL}</ExternalLinkItem>（以下简称“本网站”）时，如何收集、使用、存储、传输和保护您的信息。
                             </p>
                             <div className={calloutClass}>
                                 <strong>重要声明：</strong>本应用是由社区爱好者维护的开源第三方 Android 客户端，与轻小说文库官方网站（<code className={codeClass}>wenku8.com</code> / <code className={codeClass}>wenku8.net</code>）无官方隶属关系。我们不运营轻小说文库账号系统，也不拥有小说正文及社区评论内容的控制权。
@@ -455,7 +455,7 @@ const PrivacyPage = () => {
                                 <code className={codeClass}>org.mewx.wenku8</code>, the &ldquo;App&rdquo;), our companion{' '}
                                 <strong className={darkMode ? 'text-white' : 'text-slate-900'}>API relay and book-sharing services</strong> (including{' '}
                                 <code className={codeClass}>share.wenku8.app</code>), and the project website{' '}
-                                <ExternalLinkItem href={HOMEPAGE_URL} darkMode={darkMode}>https://wenku8.app/</ExternalLinkItem> (the &ldquo;Website&rdquo;).
+                                <ExternalLinkItem href={HOMEPAGE_URL} darkMode={darkMode}>{HOMEPAGE_URL}</ExternalLinkItem> (the &ldquo;Website&rdquo;).
                             </p>
                             <div className={calloutClass}>
                                 <strong>Important Notice:</strong> Wenku8 Android is an independent, fan-made, open-source third-party Android client and is <strong>not</strong> officially affiliated with Wenku8 (<code className={codeClass}>wenku8.com</code> / <code className={codeClass}>wenku8.net</code>). We do not operate the Wenku8 account system, nor do we own or control upstream novel content or community reviews.

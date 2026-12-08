@@ -1160,7 +1160,7 @@ const StaffSection = () => (
 const DisqusComments = () => {
     useEffect(() => {
         window.disqus_config = function () {
-            this.page.url = 'https://wenku8.app/';
+            this.page.url = 'https://wenku8.mewx.org/';
             this.page.identifier = 'wenku8android';
         };
 
