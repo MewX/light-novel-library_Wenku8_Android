@@ -94,6 +94,7 @@ import org.mewx.wenku8.tts.TtsEngineDiscovery
 import org.mewx.wenku8.tts.TtsGuidanceAction
 import org.mewx.wenku8.tts.TtsGuidanceItem
 import org.mewx.wenku8.tts.TtsInitResult
+import org.mewx.wenku8.tts.TtsMediaSkipAction
 import org.mewx.wenku8.tts.TtsSettingsJumpTier
 import org.mewx.wenku8.tts.TtsSystemIntents
 import org.mewx.wenku8.tts.TtsVoiceDescriptor
@@ -117,6 +118,7 @@ data class TtsPreferencesActions(
     val onDefaultSleepTimerChanged: (Int) -> Unit = {},
     val onFollowReadingPageChanged: (Boolean) -> Unit = {},
     val onPauseOnAudioFocusLossChanged: (Boolean) -> Unit = {},
+    val onMediaSkipActionChanged: (TtsMediaSkipAction) -> Unit = {},
     val onResetDefaults: () -> Unit = {},
 )
 

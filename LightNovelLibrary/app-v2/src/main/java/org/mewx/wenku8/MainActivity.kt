@@ -58,6 +58,7 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
     private var pendingWidgetReaderRequest by mutableStateOf<ReaderLaunchRequest?>(null)
     private var pendingWidgetOpenBookshelf by mutableStateOf(false)
     private var pendingExternalNovelAid by mutableIntStateOf(0)
+    private var pendingOpenActiveTtsReader by mutableStateOf(false)
     private var hasGatheredAdConsentThisSession: Boolean = false
 
     private val playUpdateLauncher = registerForActivityResult(
@@ -111,11 +112,24 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
     }
 
     private fun consumeExternalDeepLinkIfPresent(incomingIntent: Intent?) {
+        if (incomingIntent?.action == org.mewx.wenku8.tts.TtsPlaybackService.ACTION_OPEN_ACTIVE_TTS_READER ||
+            incomingIntent?.getBooleanExtra(
+                org.mewx.wenku8.tts.TtsPlaybackService.EXTRA_OPEN_ACTIVE_TTS_READER,
+                false,
+            ) == true
+        ) {
+            pendingOpenActiveTtsReader = true
+            pendingWidgetReaderRequest = null
+            pendingWidgetOpenBookshelf = false
+            pendingExternalNovelAid = 0
+            return
+        }
         val sharedBookAid = Wenku8DeepLinks.parseShareBookIntentAid(incomingIntent)
         if (sharedBookAid != null) {
             pendingExternalNovelAid = sharedBookAid
             pendingWidgetReaderRequest = null
             pendingWidgetOpenBookshelf = false
+            pendingOpenActiveTtsReader = false
             return
         }
         val readerRequest = parseWidgetReaderLaunchRequest(incomingIntent)
@@ -123,6 +137,7 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
             pendingWidgetReaderRequest = readerRequest
             pendingWidgetOpenBookshelf = false
             pendingExternalNovelAid = 0
+            pendingOpenActiveTtsReader = false
             return
         }
         if (incomingIntent?.getBooleanExtra(
@@ -132,6 +147,7 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
         ) {
             pendingWidgetOpenBookshelf = true
             pendingExternalNovelAid = 0
+            pendingOpenActiveTtsReader = false
         }
     }
 
@@ -234,11 +250,14 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
                                 externalReaderLaunchRequest = pendingWidgetReaderRequest,
                                 externalOpenBookshelf = pendingWidgetOpenBookshelf,
                                 externalOpenNovelAid = pendingExternalNovelAid,
+                                externalOpenActiveTtsReader = pendingOpenActiveTtsReader,
                                 onExternalLaunchConsumed = {
                                     pendingWidgetReaderRequest = null
                                     pendingWidgetOpenBookshelf = false
                                     pendingExternalNovelAid = 0
+                                    pendingOpenActiveTtsReader = false
                                 },
+                                ttsPlaybackCoordinator = appContainer.ttsPlaybackCoordinator,
                                 relayRouteController = appContainer.relayRouteController,
                                 imageLoadHealthMonitor = appContainer.imageLoadHealthMonitor,
                                 discoveryRepository = discoveryRepository,
@@ -411,6 +430,11 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
                                     onPauseOnAudioFocusLossChanged = { enabled ->
                                         coroutineScope.launch {
                                             preferencesRepository.setTtsPauseOnAudioFocusLoss(enabled)
+                                        }
+                                    },
+                                    onMediaSkipActionChanged = { action ->
+                                        coroutineScope.launch {
+                                            preferencesRepository.setTtsMediaSkipAction(action)
                                         }
                                     },
                                     onResetDefaults = {

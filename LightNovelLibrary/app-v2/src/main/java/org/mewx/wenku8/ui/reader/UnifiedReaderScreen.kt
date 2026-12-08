@@ -930,6 +930,7 @@ fun UnifiedReaderScreen(
     onNavigateBack: () -> Unit,
     lineBreaker: ParagraphLineBreaker = AndroidStaticLayoutLineBreaker,
     speechEngineAdapter: SpeechEngineAdapter? = null,
+    ttsPlaybackCoordinator: org.mewx.wenku8.tts.TtsPlaybackCoordinator? = null,
     artbookImageFileResolver: (suspend (String) -> File?)? = null,
     monotonicClockElapsedMs: () -> Long = SystemClock::elapsedRealtime,
     localEpochDayProvider: () -> Long = { LocalDate.now().toEpochDay() },
@@ -1411,39 +1412,69 @@ fun UnifiedReaderScreen(
         }
     }
 
-    var pendingTtsAutoContinueAfterCid by remember { mutableIntStateOf(0) }
-    val ttsController = remember(launchRequest.aid, speechEngineAdapter) {
-        val adapter = speechEngineAdapter ?: AndroidTextToSpeechEngineAdapter(context.applicationContext)
-        val audioFocus = if (speechEngineAdapter != null) {
-            org.mewx.wenku8.tts.NoOpTtsAudioFocusController
+    val useSharedTtsCoordinator = ttsPlaybackCoordinator != null && speechEngineAdapter == null
+    val activeTtsCoordinator = remember(launchRequest.aid, speechEngineAdapter, ttsPlaybackCoordinator) {
+        if (ttsPlaybackCoordinator != null && speechEngineAdapter == null) {
+            ttsPlaybackCoordinator
         } else {
-            org.mewx.wenku8.tts.AndroidTtsAudioFocusController(context.applicationContext)
+            val adapter = speechEngineAdapter ?: AndroidTextToSpeechEngineAdapter(context.applicationContext)
+            val audioFocus = if (speechEngineAdapter != null) {
+                org.mewx.wenku8.tts.NoOpTtsAudioFocusController
+            } else {
+                org.mewx.wenku8.tts.AndroidTtsAudioFocusController(context.applicationContext)
+            }
+            val wakeLock = if (speechEngineAdapter != null) {
+                org.mewx.wenku8.tts.NoOpTtsWakeLockController
+            } else {
+                org.mewx.wenku8.tts.AndroidTtsWakeLockController(context.applicationContext)
+            }
+            val fgsBridge = if (speechEngineAdapter != null) {
+                org.mewx.wenku8.tts.NoOpTtsForegroundServiceBridge
+            } else {
+                org.mewx.wenku8.tts.AndroidTtsForegroundServiceBridge(context.applicationContext)
+            }
+            org.mewx.wenku8.tts.TtsPlaybackCoordinator(
+                engineAdapter = adapter,
+                audioFocusController = audioFocus,
+                chapterLoader = org.mewx.wenku8.tts.RoomTtsChapterRepository(
+                    database = database,
+                    catalogGateway = catalogGateway,
+                    ioDispatcher = ioDispatcher,
+                    computeDispatcher = computeDispatcher,
+                ),
+                wakeLockController = wakeLock,
+                foregroundServiceBridge = fgsBridge,
+                initialPreferences = preferences,
+                mainDispatcher = Dispatchers.Main.immediate,
+            )
         }
-        ReaderTtsController(
-            engineAdapter = adapter,
-            scope = coroutineScope,
-            audioFocusController = audioFocus,
-            initialConfig = org.mewx.wenku8.tts.TtsPlaybackConfig(
-                backendType = preferences.ttsBackendType,
-                preferredEnginePackage = preferences.ttsPreferredEnginePackage,
-                fallbackEnginePackage = preferences.ttsFallbackEnginePackage,
-                autoFallbackEnabled = preferences.ttsAutoFallbackEnabled,
-                preferredVoiceName = preferences.ttsPreferredVoiceName,
-                speechRate = preferences.ttsSpeechRate,
-                pitch = preferences.ttsPitch,
-                defaultSleepTimerMinutes = preferences.ttsDefaultSleepTimerMinutes,
-                followReadingPage = preferences.ttsFollowReadingPage,
-                pauseOnAudioFocusLoss = preferences.ttsPauseOnAudioFocusLoss,
-            ),
-            onChapterFinished = { completedCid ->
-                pendingTtsAutoContinueAfterCid = completedCid
-            },
+    }
+    DisposableEffect(activeTtsCoordinator, useSharedTtsCoordinator) {
+        onDispose {
+            // Shared process-scoped coordinator MUST survive screen-off, backgrounding, and
+            // opening TTS Settings (#265, #267). Only dispose test-local / unshared instances.
+            if (!useSharedTtsCoordinator) {
+                activeTtsCoordinator.shutdown()
+            }
+        }
+    }
+    val rawTtsUiState by activeTtsCoordinator.uiState.collectAsStateWithLifecycle()
+    val ttsUiState = if (rawTtsUiState.isSessionOpen &&
+        rawTtsUiState.activeAid != 0 &&
+        rawTtsUiState.activeAid != launchRequest.aid
+    ) {
+        ReaderTtsUiState(
+            speechRate = rawTtsUiState.speechRate,
+            pitch = rawTtsUiState.pitch,
         )
+    } else {
+        rawTtsUiState
     }
-    DisposableEffect(ttsController) {
-        onDispose { ttsController.close() }
+
+    val exitReaderAndStopTts: () -> Unit = {
+        activeTtsCoordinator.stopIfSessionMatchesNovel(launchRequest.aid)
+        onNavigateBack()
     }
-    val ttsUiState by ttsController.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(sessionTracker, ttsUiState.isSpeaking) {
         sessionTracker.onTtsSpeakingChanged(
@@ -1452,40 +1483,50 @@ fun UnifiedReaderScreen(
         )
     }
 
-    LaunchedEffect(
-        preferences.ttsBackendType,
-        preferences.ttsPreferredEnginePackage,
-        preferences.ttsFallbackEnginePackage,
-        preferences.ttsAutoFallbackEnabled,
-        preferences.ttsPreferredVoiceName,
-        preferences.ttsSpeechRate,
-        preferences.ttsPitch,
-        preferences.ttsDefaultSleepTimerMinutes,
-        preferences.ttsFollowReadingPage,
-        preferences.ttsPauseOnAudioFocusLoss,
-        latestAppLang,
-    ) {
-        ttsController.updateConfig(
-            newConfig = org.mewx.wenku8.tts.TtsPlaybackConfig(
-                backendType = preferences.ttsBackendType,
-                preferredEnginePackage = preferences.ttsPreferredEnginePackage,
-                fallbackEnginePackage = preferences.ttsFallbackEnginePackage,
-                autoFallbackEnabled = preferences.ttsAutoFallbackEnabled,
-                preferredVoiceName = preferences.ttsPreferredVoiceName,
-                speechRate = preferences.ttsSpeechRate,
-                pitch = preferences.ttsPitch,
-                defaultSleepTimerMinutes = preferences.ttsDefaultSleepTimerMinutes,
-                followReadingPage = preferences.ttsFollowReadingPage,
-                pauseOnAudioFocusLoss = preferences.ttsPauseOnAudioFocusLoss,
-            ),
-            appLanguage = latestAppLang,
-        )
+    if (!useSharedTtsCoordinator) {
+        LaunchedEffect(
+            preferences.ttsBackendType,
+            preferences.ttsPreferredEnginePackage,
+            preferences.ttsFallbackEnginePackage,
+            preferences.ttsAutoFallbackEnabled,
+            preferences.ttsPreferredVoiceName,
+            preferences.ttsSpeechRate,
+            preferences.ttsPitch,
+            preferences.ttsDefaultSleepTimerMinutes,
+            preferences.ttsFollowReadingPage,
+            preferences.ttsPauseOnAudioFocusLoss,
+            preferences.ttsMediaSkipAction,
+            latestAppLang,
+        ) {
+            activeTtsCoordinator.updateConfig(
+                newConfig = org.mewx.wenku8.tts.TtsPlaybackConfig(
+                    backendType = preferences.ttsBackendType,
+                    preferredEnginePackage = preferences.ttsPreferredEnginePackage,
+                    fallbackEnginePackage = preferences.ttsFallbackEnginePackage,
+                    autoFallbackEnabled = preferences.ttsAutoFallbackEnabled,
+                    preferredVoiceName = preferences.ttsPreferredVoiceName,
+                    speechRate = preferences.ttsSpeechRate,
+                    pitch = preferences.ttsPitch,
+                    defaultSleepTimerMinutes = preferences.ttsDefaultSleepTimerMinutes,
+                    followReadingPage = preferences.ttsFollowReadingPage,
+                    pauseOnAudioFocusLoss = preferences.ttsPauseOnAudioFocusLoss,
+                    mediaSkipAction = preferences.ttsMediaSkipAction,
+                ),
+                appLanguage = latestAppLang,
+            )
+        }
     }
 
     LaunchedEffect(ttsUiState.fallbackNoticeMessage) {
         val msg = ttsUiState.fallbackNoticeMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg)
-        ttsController.clearFallbackNotice()
+        activeTtsCoordinator.clearFallbackNotice()
+    }
+
+    LaunchedEffect(ttsUiState.backgroundPlaybackNotice) {
+        val msg = ttsUiState.backgroundPlaybackNotice ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        activeTtsCoordinator.clearBackgroundPlaybackNotice()
     }
 
     val isAnyModalOpen =
@@ -1509,8 +1550,7 @@ fun UnifiedReaderScreen(
                 isHudVisible = false
             }
             else -> {
-                ttsController.stopAndDismiss()
-                onNavigateBack()
+                exitReaderAndStopTts()
             }
         }
     }
@@ -2521,8 +2561,8 @@ fun UnifiedReaderScreen(
             }
         }
 
-        // Honor `ReaderLaunchRequest.startWithTts` from NovelDetailScreen's `"朗读本章 (TTS)"` action,
-        // and continue automatically into the next chapter when an utterance stream finishes.
+        // Honor `ReaderLaunchRequest.startWithTts` from NovelDetailScreen's `"朗读本章 (TTS)"` action
+        // without restarting an already-active background TTS session when returning from TTS Settings.
         var didAutoStartInitialTts by rememberSaveable(
             launchRequest.aid,
             launchRequest.cid,
@@ -2530,67 +2570,37 @@ fun UnifiedReaderScreen(
         ) {
             mutableStateOf(false)
         }
-        var pendingTtsStartOnCid by remember { mutableIntStateOf(0) }
 
-        LaunchedEffect(activeChapterAst, launchRequest.startWithTts, pendingTtsStartOnCid) {
+        LaunchedEffect(activeChapterAst, launchRequest.startWithTts) {
             val ast = activeChapterAst ?: return@LaunchedEffect
             if (launchRequest.startWithTts && !didAutoStartInitialTts && ast.cid == launchRequest.cid) {
                 didAutoStartInitialTts = true
-                val startBlock =
-                    if (preferences.readerPageTurnMode == ReaderPageTurnMode.CONTINUOUS_SCROLL) {
-                        continuousScrollAnchor.paragraphIndex
-                    } else {
-                        snapshot.activeReaderPage?.startAnchor?.paragraphIndex ?: 0
-                    }
-                ttsController.startChapter(
-                    ast = ast,
-                    startFromBlockIndex = startBlock,
-                    appLanguage = latestAppLang,
-                )
-            } else if (pendingTtsStartOnCid != 0 && ast.cid == pendingTtsStartOnCid) {
-                pendingTtsStartOnCid = 0
-                ttsController.startChapter(
-                    ast = ast,
-                    startFromBlockIndex = 0,
-                    appLanguage = latestAppLang,
-                )
-            }
-        }
-
-        LaunchedEffect(pendingTtsAutoContinueAfterCid) {
-            val finishedCid = pendingTtsAutoContinueAfterCid
-            if (finishedCid == 0) return@LaunchedEffect
-            pendingTtsAutoContinueAfterCid = 0
-            val curIdx = snapshot.orderedToc.indexOfFirst { it.cid == finishedCid }
-            val nextCid = snapshot.nextSlot?.chapter?.cid
-                ?: if (curIdx >= 0 && curIdx + 1 < snapshot.orderedToc.size) {
-                    snapshot.orderedToc[curIdx + 1].cid
-                } else {
-                    null
+                val alreadyActiveForThisNovel =
+                    rawTtsUiState.isSessionOpen && rawTtsUiState.activeAid == launchRequest.aid
+                if (!alreadyActiveForThisNovel) {
+                    val startBlock =
+                        if (preferences.readerPageTurnMode == ReaderPageTurnMode.CONTINUOUS_SCROLL) {
+                            continuousScrollAnchor.paragraphIndex
+                        } else {
+                            snapshot.activeReaderPage?.startAnchor?.paragraphIndex ?: 0
+                        }
+                    activeTtsCoordinator.startReadingSession(
+                        ast = ast,
+                        startFromBlockIndex = startBlock,
+                        appLanguage = latestAppLang,
+                        novelTitle = launchRequest.novelTitle,
+                        volumeTitle = snapshot.activeChapter?.volumeTitle ?: ast.volumeTitle,
+                        chapterTitle = snapshot.activeChapter?.chapterTitle ?: ast.chapterTitle,
+                    )
                 }
-            if (nextCid != null) {
-                pendingTtsStartOnCid = nextCid
-                continuousScrollAnchor = ReadingAnchor()
-                continuousScrollProgress = 0f
-                dispatchContinuousScrollJump(cid = nextCid, paragraphIndex = 0, animated = false)
-                val meta = snapshot.orderedToc.firstOrNull { it.cid == nextCid }
-                windowBuffer.openChapter(
-                    cid = nextCid,
-                    initialAnchor = ReadingAnchor(),
-                    layoutConfig = awaitMeasuredLayoutConfig { latestLayoutConfig },
-                    fallbackVid = meta?.vid ?: launchRequest.vid,
-                    fallbackVolumeTitle = meta?.volumeTitle ?: launchRequest.volumeTitle,
-                    fallbackChapterTitle = meta?.chapterTitle ?: launchRequest.chapterTitle,
-                )
-            } else {
-                ttsController.stopAndDismiss()
-                snackbarHostState.showSnackbar("本章已朗读完毕")
             }
         }
 
-        // Automatically flip pages or scroll to follow the currently active TTS paragraph across ALL 6 modes!
+        // Automatically catch up across chapters (after background/screen-off auto-advance or
+        // Bluetooth Next/Prev Chapter) and flip pages / scroll to follow the spoken paragraph!
         LaunchedEffect(
             ttsUiState.isSessionOpen,
+            ttsUiState.activeAid,
             ttsUiState.activeCid,
             ttsUiState.activeBlockIndex,
             preferences.ttsFollowReadingPage,
@@ -2599,14 +2609,38 @@ fun UnifiedReaderScreen(
         ) {
             if (!preferences.ttsFollowReadingPage ||
                 !ttsUiState.isSessionOpen ||
-                ttsUiState.totalUtterances <= 0 ||
-                ttsUiState.activeBlockIndex < 0
+                ttsUiState.activeCid <= 0 ||
+                (ttsUiState.activeAid != 0 && ttsUiState.activeAid != launchRequest.aid)
             ) {
                 return@LaunchedEffect
             }
-            val loadedCur = snapshot.currentSlot as? ChapterWindowSlot.Loaded ?: return@LaunchedEffect
-            if (loadedCur.chapter.cid != ttsUiState.activeCid) return@LaunchedEffect
-            val spokenAnchor = ReadingAnchor(paragraphIndex = ttsUiState.activeBlockIndex, charOffset = 0)
+            val loadedCur = snapshot.currentSlot as? ChapterWindowSlot.Loaded
+            val spokenBlock = ttsUiState.activeBlockIndex.coerceAtLeast(0)
+            val spokenAnchor = ReadingAnchor(paragraphIndex = spokenBlock, charOffset = 0)
+
+            if (loadedCur == null || loadedCur.chapter.cid != ttsUiState.activeCid) {
+                val meta = snapshot.orderedToc.firstOrNull { it.cid == ttsUiState.activeCid }
+                continuousScrollAnchor = spokenAnchor
+                continuousScrollProgress = 0f
+                dispatchContinuousScrollJump(
+                    cid = ttsUiState.activeCid,
+                    paragraphIndex = spokenBlock,
+                    animated = false,
+                )
+                windowBuffer.openChapter(
+                    cid = ttsUiState.activeCid,
+                    initialAnchor = spokenAnchor,
+                    layoutConfig = awaitMeasuredLayoutConfig { latestLayoutConfig },
+                    fallbackVid = meta?.vid ?: ttsUiState.activeVid.takeIf { it > 0 } ?: launchRequest.vid,
+                    fallbackVolumeTitle = meta?.volumeTitle ?: ttsUiState.volumeTitle.ifBlank { launchRequest.volumeTitle },
+                    fallbackChapterTitle = meta?.chapterTitle ?: ttsUiState.chapterTitle.ifBlank { launchRequest.chapterTitle },
+                )
+                return@LaunchedEffect
+            }
+
+            if (ttsUiState.totalUtterances <= 0 || ttsUiState.activeBlockIndex < 0) {
+                return@LaunchedEffect
+            }
             if (preferences.readerPageTurnMode == ReaderPageTurnMode.CONTINUOUS_SCROLL) {
                 dispatchContinuousScrollJump(
                     cid = ttsUiState.activeCid,
@@ -2876,7 +2910,7 @@ fun UnifiedReaderScreen(
                         val backLabel = stringResource(R.string.action_back)
                         TooltipIconButton(
                             tooltipText = backLabel,
-                            onClick = onNavigateBack,
+                            onClick = exitReaderAndStopTts,
                             modifier = Modifier.testTag(ReaderTestTags.HUD_BACK_BUTTON),
                         ) {
                             Icon(
@@ -3314,14 +3348,14 @@ fun UnifiedReaderScreen(
             if (ttsUiState.isSessionOpen && activeDraggingSlider == null && !isTypographyPanelOpen && !isCaptionCalibrationOpen && !isAppearanceStudioOpen) {
                 ReaderTtsFloatingBar(
                     state = ttsUiState,
-                    onTogglePlayPause = { ttsController.togglePlayPause(latestAppLang) },
-                    onSkipPrevious = { ttsController.skipPrevious(latestAppLang) },
-                    onSkipNext = { ttsController.skipNext(latestAppLang) },
+                    onTogglePlayPause = { activeTtsCoordinator.togglePlayPause(latestAppLang) },
+                    onSkipPrevious = { activeTtsCoordinator.skipPrevious(latestAppLang) },
+                    onSkipNext = { activeTtsCoordinator.skipNext(latestAppLang) },
                     onCycleSpeechRate = {
-                        val nextRate = ttsController.cycleSpeechRate(latestAppLang)
+                        val nextRate = activeTtsCoordinator.cycleSpeechRate(latestAppLang)
                         onTtsSpeechRateChanged(nextRate)
                     },
-                    onStopAndDismiss = { ttsController.stopAndDismiss() },
+                    onStopAndDismiss = { activeTtsCoordinator.stopAndDismiss() },
                     onOpenTtsSettings = onOpenTtsSettings,
                     onCycleSleepTimer = {
                         val cycle = listOf(
@@ -3333,7 +3367,7 @@ fun UnifiedReaderScreen(
                         )
                         val curIdx = cycle.indexOf(ttsUiState.sleepTimerModeMinutes)
                         val next = cycle[(curIdx + 1) % cycle.size]
-                        ttsController.setSleepTimer(next)
+                        activeTtsCoordinator.setSleepTimer(next)
                         val label = when (next) {
                             Wenku8UserPreferences.TTS_SLEEP_TIMER_OFF -> "已关闭定时停止"
                             Wenku8UserPreferences.TTS_SLEEP_TIMER_END_OF_CHAPTER -> "将在本章朗读完毕后停止"
@@ -3828,7 +3862,7 @@ fun UnifiedReaderScreen(
 
                 val onTtsToolbarClick = {
                     if (ttsUiState.isSessionOpen) {
-                        ttsController.togglePlayPause(latestAppLang)
+                        activeTtsCoordinator.togglePlayPause(latestAppLang)
                     } else {
                         val ast = activeChapterAst
                         if (ast != null) {
@@ -3839,10 +3873,13 @@ fun UnifiedReaderScreen(
                                     snapshot.activeReaderPage?.startAnchor?.paragraphIndex ?: 0
                                 }
                             isHudVisible = false
-                            ttsController.startChapter(
+                            activeTtsCoordinator.startReadingSession(
                                 ast = ast,
                                 startFromBlockIndex = startBlock,
                                 appLanguage = latestAppLang,
+                                novelTitle = launchRequest.novelTitle,
+                                volumeTitle = snapshot.activeChapter?.volumeTitle ?: ast.volumeTitle,
+                                chapterTitle = snapshot.activeChapter?.chapterTitle ?: ast.chapterTitle,
                             )
                         }
                     }
@@ -4582,8 +4619,7 @@ fun UnifiedReaderScreen(
                     activeArtbookSourceAnchor = null
                     hiddenInlineIllustrationKey = null
                     if (isAutoEntered) {
-                        ttsController.stopAndDismiss()
-                        onNavigateBack()
+                        exitReaderAndStopTts()
                     }
                 },
             )

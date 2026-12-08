@@ -457,11 +457,13 @@ fun AdaptiveMainScaffold(
     onReaderEdgeBrightnessDragChanged: (Boolean) -> Unit = {},
     onVolumeKeyPagingChanged: (Boolean) -> Unit = {},
     ttsPreferencesActions: TtsPreferencesActions = TtsPreferencesActions(),
+    ttsPlaybackCoordinator: org.mewx.wenku8.tts.TtsPlaybackCoordinator? = null,
     initialOpenReviewsAid: Int = 0,
     initialOpenReviewsTitle: String = "",
     externalReaderLaunchRequest: ReaderLaunchRequest? = null,
     externalOpenBookshelf: Boolean = false,
     externalOpenNovelAid: Int = 0,
+    externalOpenActiveTtsReader: Boolean = false,
     onExternalLaunchConsumed: () -> Unit = {},
     onOpenSearch: () -> Unit = {},
     onNovelClicked: (DiscoveryNovelCardItem) -> Unit = {},
@@ -710,8 +712,45 @@ fun AdaptiveMainScaffold(
         }
     }
 
-    LaunchedEffect(externalReaderLaunchRequest, externalOpenBookshelf, externalOpenNovelAid) {
-        if (externalOpenNovelAid > 0) {
+    LaunchedEffect(
+        externalReaderLaunchRequest,
+        externalOpenBookshelf,
+        externalOpenNovelAid,
+        externalOpenActiveTtsReader,
+    ) {
+        if (externalOpenActiveTtsReader) {
+            // Returning via lock-screen / media notification: dismiss covering overlays and bring
+            // the active reading session to the foreground WITHOUT recreating an already-open Reader!
+            isNetworkDiagnosticsOpen = false
+            activeProfileSettingsSection?.let { section ->
+                sceneSaveableStateHolder.removeState(
+                    ScaffoldSceneState.ProfileSettings(section).saveableKey(),
+                )
+            }
+            activeProfileSettingsSection = null
+            isLoginBottomSheetOpen = false
+            clearActiveCoverLightbox()
+
+            val ttsState = ttsPlaybackCoordinator?.uiState?.value
+            if (ttsState != null && ttsState.isSessionOpen && ttsState.activeAid > 0 && ttsState.activeCid > 0) {
+                if (activeReaderRequest?.aid != ttsState.activeAid) {
+                    handleOpenReader(
+                        ReaderLaunchRequest(
+                            aid = ttsState.activeAid,
+                            novelTitle = ttsState.novelTitle,
+                            vid = ttsState.activeVid,
+                            volumeTitle = ttsState.volumeTitle,
+                            cid = ttsState.activeCid,
+                            chapterTitle = ttsState.chapterTitle,
+                            initialParagraphIndex = ttsState.activeBlockIndex.coerceAtLeast(0),
+                            startWithTts = false,
+                        ),
+                    )
+                }
+            }
+            onExternalLaunchConsumed()
+        } else if (externalOpenNovelAid > 0) {
+            ttsPlaybackCoordinator?.stopAndDismiss()
             if (activeDetailNovelAid > 0 && activeDetailNovelAid != externalOpenNovelAid) {
                 sceneSaveableStateHolder.removeState(
                     ScaffoldSceneState.CompactNovelDetail(
@@ -2166,6 +2205,7 @@ fun AdaptiveMainScaffold(
                                     onOpenTtsSettings = {
                                         activeProfileSettingsSection = ProfileSettingsSection.TTS_SETTINGS
                                     },
+                                    ttsPlaybackCoordinator = ttsPlaybackCoordinator,
                                     isPlayStoreChannel = appUpdateCoordinator?.isPlayStoreChannel
                                         ?: (org.mewx.wenku8.BuildConfig.DISTRIBUTION_CHANNEL == "playstore"),
                                     onOpenNetworkDiagnostics = handleOpenNetworkDiagnostics,
@@ -2173,6 +2213,7 @@ fun AdaptiveMainScaffold(
                                     ioDispatcher = readerIoDispatcher,
                                     computeDispatcher = readerComputeDispatcher,
                                     onNavigateBack = {
+                                        ttsPlaybackCoordinator?.stopIfSessionMatchesNovel(scene.request.aid)
                                         val nowMono = latestReaderSessionClock()
                                         activeReaderSegmentStartedAtMonoMs?.let { startedAt ->
                                             activeReaderAccumulatedForegroundMs += (nowMono - startedAt).coerceAtLeast(0L)
