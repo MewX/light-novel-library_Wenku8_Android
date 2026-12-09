@@ -31,10 +31,13 @@ jobs:
     # Use Gradle's official setup-gradle action with incremental dependency caching (instead of
     # setup-java's exact-hash `cache: gradle`, which discards the entire 1+ GB cache on any
     # build.gradle edit and can trigger Maven Central HTTP 429 on cold downloads).
+    # Disable whole-repo wrapper validation because `previous_versions/` contains archived legacy
+    # gradle-wrapper.jar files from v0.5.2.1 / v1.30 that are never executed by CI.
     - name: Set up Gradle
       uses: gradle/actions/setup-gradle@v6
       with:
         cache-read-only: ${{ github.event_name == 'pull_request' }}
+        validate-wrappers: false
 
     - name: Accept Android SDK licenses
       run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
