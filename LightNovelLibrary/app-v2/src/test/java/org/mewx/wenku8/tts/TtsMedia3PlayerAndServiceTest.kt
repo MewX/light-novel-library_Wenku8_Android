@@ -3,15 +3,21 @@ package org.mewx.wenku8.tts
 import android.app.Notification
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.media.AudioManager
 import android.media.session.MediaSession as PlatformMediaSession
+import android.net.Uri
 import android.os.Build
 import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
 import androidx.test.core.app.ApplicationProvider
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
@@ -41,6 +47,7 @@ class TtsMedia3PlayerAndServiceTest {
     @After
     fun tearDown() {
         TtsPlaybackService.testCoordinatorOverride = null
+        TtsPlaybackService.testBitmapLoaderOverride = null
     }
 
     private fun sampleAst(cid: Int, title: String): ChapterAst = WenkuChapterParser.parse(
@@ -92,6 +99,10 @@ class TtsMedia3PlayerAndServiceTest {
             assertEquals(3, player.mediaItemCount)
             assertEquals(TtsMedia3Player.CURRENT_PLAYLIST_INDEX, player.currentMediaItemIndex)
             assertEquals("第一章 晨曦", player.mediaMetadata.title?.toString())
+            assertEquals(
+                "https://img.wenku8.com/image/0/500/500s.jpg",
+                player.mediaMetadata.artworkUri?.toString(),
+            )
 
             // 2. Once TTS onInit succeeds -> STATE_READY + playWhenReady=true.
             adapter.finishInitSuccess()
@@ -163,6 +174,8 @@ class TtsMedia3PlayerAndServiceTest {
             elapsedRealtimeClockMs = { 5_000L },
         )
         TtsPlaybackService.testCoordinatorOverride = coordinator
+        val fakeArtworkLoader = RecordingCoverBitmapLoader()
+        TtsPlaybackService.testBitmapLoaderOverride = fakeArtworkLoader
 
         val controller = Robolectric.buildService(TtsPlaybackService::class.java)
         val service = controller.create().get()
@@ -199,6 +212,14 @@ class TtsMedia3PlayerAndServiceTest {
                 "Foreground notification must carry android.mediaSession MediaSession.Token for Android 13-17 media controls",
                 platformToken,
             )
+            assertNotNull(
+                "Foreground notification should carry the composed book cover largeIcon",
+                playingNotification.getLargeIcon(),
+            )
+            assertEquals(
+                listOf("https://img.wenku8.com/image/0/500/500s.jpg"),
+                fakeArtworkLoader.requestedUris,
+            )
             assertEquals(
                 "DefaultMediaNotificationProvider must attach Previous, Play/Pause, and Next controls",
                 3,
@@ -227,6 +248,8 @@ class TtsMedia3PlayerAndServiceTest {
                 nextUtteranceNotif.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
                     .contains(expectedProgress),
             )
+            // Media3's CacheBitmapLoader must reuse the composed cover across utterances in the same book.
+            assertEquals(1, fakeArtworkLoader.requestedUris.size)
 
             // Tapping the notification's Next action PendingIntent routes end-to-end through
             // MediaSessionService.onStartCommand -> MediaSession -> TtsMedia3Player -> Coordinator!
@@ -324,6 +347,7 @@ class TtsMedia3PlayerAndServiceTest {
             elapsedRealtimeClockMs = { 5_000L },
         )
         TtsPlaybackService.testCoordinatorOverride = coordinator
+        TtsPlaybackService.testBitmapLoaderOverride = RecordingCoverBitmapLoader()
 
         val controller = Robolectric.buildService(TtsPlaybackService::class.java)
         val service = controller.create().get()
@@ -472,4 +496,30 @@ private class SimpleMemoryChapterLoader(
         totalBlocks: Int,
         appLanguage: Wenku8API.AppLanguage,
     ) = Unit
+}
+
+@OptIn(UnstableApi::class)
+private class RecordingCoverBitmapLoader : BitmapLoader {
+    val requestedUris = mutableListOf<String>()
+
+    override fun supportsMimeType(mimeType: String): Boolean = mimeType.startsWith("image/")
+
+    override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> =
+        Futures.immediateFuture(makeComposedSample())
+
+    override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> {
+        requestedUris.add(uri.toString())
+        return Futures.immediateFuture(makeComposedSample())
+    }
+
+    private fun makeComposedSample(): Bitmap {
+        val raw = Bitmap.createBitmap(200, 300, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(70, 130, 210))
+        }
+        return try {
+            TtsMediaArtworkComposer.composePlayerBackdrop(raw)
+        } finally {
+            raw.recycle()
+        }
+    }
 }

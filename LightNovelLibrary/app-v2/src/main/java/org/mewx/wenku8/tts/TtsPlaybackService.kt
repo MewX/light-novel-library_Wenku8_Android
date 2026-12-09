@@ -18,6 +18,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -94,6 +95,7 @@ class TtsPlaybackService : MediaSessionService() {
 
     private var ttsPlayer: TtsMedia3Player? = null
     private var mediaSession: MediaSession? = null
+    private var artworkBitmapLoader: TtsCoverArtworkBitmapLoader? = null
     private var noisyReceiverRegistered: Boolean = false
     private var boundCoordinator: TtsPlaybackCoordinator? = null
 
@@ -129,11 +131,20 @@ class TtsPlaybackService : MediaSessionService() {
         val coordinator = resolveCoordinator()
         boundCoordinator = coordinator
         if (coordinator != null) {
-            val player = TtsMedia3Player(Looper.getMainLooper(), coordinator)
+            val appContainer = (application as? Wenku8V2Application)?.appContainer
+            val coverUrlProvider: (Int) -> String = { aid ->
+                appContainer?.wenkuApiClient?.resolveCoverUrl(aid)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: TtsMedia3Player.defaultCoverUrlForAid(aid)
+            }
+            val player = TtsMedia3Player(Looper.getMainLooper(), coordinator, coverUrlProvider)
             ttsPlayer = player
+            val bitmapLoader = testBitmapLoaderOverride
+                ?: TtsCoverArtworkBitmapLoader(applicationContext).also { artworkBitmapLoader = it }
             val session = MediaSession.Builder(this, player)
                 .setId(MEDIA_SESSION_ID)
                 .setSessionActivity(buildReturnToReaderPendingIntent())
+                .setBitmapLoader(bitmapLoader)
                 .build()
             mediaSession = session
             // Register with MediaSessionService immediately so MediaNotificationManager connects
@@ -192,6 +203,8 @@ class TtsPlaybackService : MediaSessionService() {
             session.release()
         }
         mediaSession = null
+        artworkBitmapLoader?.close()
+        artworkBitmapLoader = null
         ttsPlayer?.release()
         ttsPlayer = null
         boundCoordinator = null
@@ -313,5 +326,9 @@ class TtsPlaybackService : MediaSessionService() {
         @VisibleForTesting
         @Volatile
         internal var testCoordinatorOverride: TtsPlaybackCoordinator? = null
+
+        @VisibleForTesting
+        @Volatile
+        internal var testBitmapLoaderOverride: BitmapLoader? = null
     }
 }

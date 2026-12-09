@@ -1,5 +1,6 @@
 package org.mewx.wenku8.tts
 
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
@@ -13,6 +14,8 @@ import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import org.mewx.wenku8.api.Wenku8API
+import org.mewx.wenku8.data.media.WenkuImageUrlPolicy
 import org.mewx.wenku8.ui.reader.ReaderTtsUiState
 import java.util.Locale
 
@@ -37,6 +40,7 @@ import java.util.Locale
 class TtsMedia3Player(
     looper: Looper,
     private val coordinator: TtsPlaybackCoordinator,
+    private val coverUrlProvider: (aid: Int) -> String = ::defaultCoverUrlForAid,
 ) : SimpleBasePlayer(looper) {
 
     private val looperHandler = Handler(looper)
@@ -105,7 +109,12 @@ class TtsMedia3Player(
             .setPlaybackParameters(PlaybackParameters(tts.speechRate, tts.pitch))
 
         if (tts.isSessionOpen) {
-            val currentMetadata = buildMediaMetadata(tts)
+            val coverUrl = if (tts.activeAid > 0) {
+                runCatching { coverUrlProvider(tts.activeAid) }.getOrDefault("")
+            } else {
+                ""
+            }
+            val currentMetadata = buildMediaMetadata(tts, coverUrl)
             val prevItem = MediaItemData.Builder("wenku8_tts_prev")
                 .setMediaItem(MediaItem.Builder().setMediaId("wenku8_tts_prev").build())
                 .build()
@@ -196,7 +205,19 @@ class TtsMedia3Player(
     companion object {
         internal const val CURRENT_PLAYLIST_INDEX = 1
 
-        internal fun buildMediaMetadata(tts: ReaderTtsUiState): MediaMetadata {
+        internal fun defaultCoverUrlForAid(aid: Int): String {
+            if (aid <= 0) return ""
+            val fromApi = runCatching { Wenku8API.getCoverURL(aid).orEmpty().trim() }.getOrDefault("")
+            val raw = fromApi.ifBlank {
+                "https://img.wenku8.com/image/${aid / 1000}/$aid/${aid}s.jpg"
+            }
+            return WenkuImageUrlPolicy.upgradeToHttpsIfSupported(raw)
+        }
+
+        internal fun buildMediaMetadata(
+            tts: ReaderTtsUiState,
+            coverUrl: String = "",
+        ): MediaMetadata {
             val title = tts.chapterTitle.ifBlank {
                 tts.novelTitle.ifBlank { "语音朗读" }
             }
@@ -224,13 +245,17 @@ class TtsMedia3Player(
             val artist = subtitleParts.joinToString(" · ").ifBlank {
                 tts.currentSnippet.ifBlank { "轻小说文库" }
             }
-            return MediaMetadata.Builder()
+            val builder = MediaMetadata.Builder()
                 .setTitle(title)
                 .setDisplayTitle(title)
                 .setArtist(artist)
                 .setSubtitle(tts.currentSnippet.ifBlank { artist })
                 .setAlbumTitle(tts.novelTitle.ifBlank { title })
-                .build()
+            val normalizedCover = coverUrl.trim()
+            if (normalizedCover.isNotEmpty()) {
+                builder.setArtworkUri(Uri.parse(normalizedCover))
+            }
+            return builder.build()
         }
     }
 }
