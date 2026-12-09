@@ -1,8 +1,11 @@
 package org.mewx.wenku8.tts
 
+import android.app.Notification
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
+import android.media.session.MediaSession as PlatformMediaSession
+import android.os.Build
 import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.PlaybackParameters
@@ -172,27 +175,184 @@ class TtsMedia3PlayerAndServiceTest {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
             val shadowService = Shadows.shadowOf(service)
+            assertEquals(
+                "TtsPlaybackService must register its MediaSession via addSession() so Media3 posts MediaStyle controls",
+                1,
+                service.sessions.size,
+            )
+            assertTrue(
+                "Media3 MediaNotificationManager must connect and mark playback ongoing",
+                service.isPlaybackOngoing,
+            )
+            assertFalse(
+                "Service must remain in foreground while actively speaking",
+                shadowService.isForegroundStopped,
+            )
+            val playingNotification = shadowService.lastForegroundNotification
             assertNotNull(
                 "Service must promote to foreground immediately for Android 15-17 WIU",
-                shadowService.lastForegroundNotification,
+                playingNotification,
             )
             assertEquals(TtsPlaybackService.TTS_NOTIFICATION_ID, shadowService.lastForegroundNotificationId)
+            val platformToken = extractMediaSessionToken(playingNotification!!)
+            assertNotNull(
+                "Foreground notification must carry android.mediaSession MediaSession.Token for Android 13-17 media controls",
+                platformToken,
+            )
+            assertEquals(
+                "DefaultMediaNotificationProvider must attach Previous, Play/Pause, and Next controls",
+                3,
+                playingNotification.actions?.size ?: 0,
+            )
+            assertEquals(
+                "第一章 晨曦",
+                playingNotification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+            )
+            assertTrue(
+                playingNotification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty().contains("星辰之书"),
+            )
+            val pauseLabel = playingNotification.actions[1].title?.toString()
             assertTrue(coordinator.uiState.value.isSpeaking)
+
+            // Advancing to next utterance refreshes MediaStyle notification progress metadata automatically.
+            coordinator.skipNext()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            val expectedProgress =
+                "${coordinator.uiState.value.activeUtteranceIndex + 1}/${coordinator.uiState.value.totalUtterances}"
+            assertEquals("2/3", expectedProgress)
+            val nextUtteranceNotif = shadowService.lastForegroundNotification!!
+            assertTrue(
+                "Notification subtitle should reflect updated utterance index ($expectedProgress), was: " +
+                    nextUtteranceNotif.extras.getCharSequence(Notification.EXTRA_TEXT),
+                nextUtteranceNotif.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+                    .contains(expectedProgress),
+            )
+
+            // Tapping the notification's Next action PendingIntent routes end-to-end through
+            // MediaSessionService.onStartCommand -> MediaSession -> TtsMedia3Player -> Coordinator!
+            val nextActionIntent = Shadows.shadowOf(nextUtteranceNotif.actions[2].actionIntent).savedIntent
+            service.onStartCommand(nextActionIntent, 0, 2)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(2, coordinator.uiState.value.activeUtteranceIndex)
+
+            // Tapping the notification's Previous action PendingIntent steps back cleanly!
+            val prevActionIntent = Shadows.shadowOf(
+                shadowService.lastForegroundNotification!!.actions[0].actionIntent,
+            ).savedIntent
+            service.onStartCommand(prevActionIntent, 0, 3)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(1, coordinator.uiState.value.activeUtteranceIndex)
+
+            // Tapping the notification's Pause action PendingIntent pauses playback and flips button to Play!
+            val pauseActionIntent = Shadows.shadowOf(
+                shadowService.lastForegroundNotification!!.actions[1].actionIntent,
+            ).savedIntent
+            service.onStartCommand(pauseActionIntent, 0, 4)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(coordinator.uiState.value.isSpeaking)
+            val pausedByButtonNotif = shadowService.lastForegroundNotification!!
+            assertEquals(3, pausedByButtonNotif.actions?.size ?: 0)
+            assertTrue(
+                "Center notification control should switch from Pause to Play when paused",
+                pausedByButtonNotif.actions[1].title?.toString() != pauseLabel,
+            )
+
+            // Tapping the notification's Play action PendingIntent resumes playback and flips button back to Pause!
+            val playActionIntent = Shadows.shadowOf(pausedByButtonNotif.actions[1].actionIntent).savedIntent
+            service.onStartCommand(playActionIntent, 0, 5)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(coordinator.uiState.value.isSpeaking)
+            assertEquals(pauseLabel, shadowService.lastForegroundNotification!!.actions[1].title?.toString())
+
+            // Re-delivering ACTION_START_FOREGROUND_TTS while Media3 already owns the foreground
+            // notification must refresh via Media3 without wiping the 3 media control buttons.
+            service.onStartCommand(startIntent, 0, 6)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            val refreshedNotif = shadowService.lastForegroundNotification!!
+            assertEquals(3, refreshedNotif.actions?.size ?: 0)
+            assertNotNull(extractMediaSessionToken(refreshedNotif))
 
             // Swiping app from recents while actively speaking keeps TTS playing!
             service.onTaskRemoved(Intent())
             assertTrue(coordinator.uiState.value.isSpeaking)
 
-            // Disconnecting headphones / Bluetooth (`ACTION_AUDIO_BECOMING_NOISY`) pauses TTS immediately!
+            // Disconnecting headphones / Bluetooth (`ACTION_AUDIO_BECOMING_NOISY`) pauses TTS immediately
+            // and flips the MediaStyle notification center action from Pause to Play!
             val context = ApplicationProvider.getApplicationContext<Context>()
             context.sendBroadcast(Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertFalse(coordinator.uiState.value.isSpeaking)
+            val pausedNotif = shadowService.lastForegroundNotification!!
+            assertEquals(3, pausedNotif.actions?.size ?: 0)
+            assertTrue(
+                "Center notification control should switch from Pause to Play on becoming noisy",
+                pausedNotif.actions[1].title?.toString() != pauseLabel,
+            )
 
             // Swiping app from recents once paused dismisses session & stops service cleanly.
             service.onTaskRemoved(Intent())
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertFalse(coordinator.uiState.value.isSessionOpen)
+        } finally {
+            controller.destroy()
+            coordinator.shutdown()
+        }
+        assertTrue(
+            "Session must be removed from MediaSessionService onDestroy",
+            service.sessions.isEmpty(),
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractMediaSessionToken(notification: Notification): PlatformMediaSession.Token? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notification.extras.getParcelable(
+                Notification.EXTRA_MEDIA_SESSION,
+                PlatformMediaSession.Token::class.java,
+            )
+        } else {
+            notification.extras.getParcelable(Notification.EXTRA_MEDIA_SESSION)
+        }
+
+    @Test
+    fun ttsPlaybackService_showsMediaControlsDuringAsyncTtsInitAndAfterInitCompletes() {
+        val adapter = DeferrableInitSpeechAdapter(autoCompleteInit = false)
+        val ch1 = sampleAst(501, "第一章 晨曦")
+        val coordinator = TtsPlaybackCoordinator(
+            engineAdapter = adapter,
+            mainDispatcher = Dispatchers.Main.immediate,
+            elapsedRealtimeClockMs = { 5_000L },
+        )
+        TtsPlaybackService.testCoordinatorOverride = coordinator
+
+        val controller = Robolectric.buildService(TtsPlaybackService::class.java)
+        val service = controller.create().get()
+        try {
+            // Mirrors real-device flow: startReadingSession enters STATE_BUFFERING before TTS onInit fires.
+            coordinator.startReadingSession(ch1, 0, Wenku8API.AppLanguage.SC, novelTitle = "星辰之书")
+            val startIntent = Intent(service, TtsPlaybackService::class.java).apply {
+                action = TtsPlaybackService.ACTION_START_FOREGROUND_TTS
+            }
+            service.onStartCommand(startIntent, 0, 1)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            val shadowService = Shadows.shadowOf(service)
+            assertTrue(coordinator.uiState.value.isInitializing)
+            assertTrue(service.isPlaybackOngoing)
+            val bufferingNotif = shadowService.lastForegroundNotification!!
+            assertNotNull(extractMediaSessionToken(bufferingNotif))
+            assertEquals(3, bufferingNotif.actions?.size ?: 0)
+            assertEquals("第一章 晨曦", bufferingNotif.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+
+            // Once async TTS IPC onInit completes, MediaStyle controls remain active in STATE_READY.
+            adapter.finishInitSuccess()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(coordinator.uiState.value.isInitializing)
+            assertTrue(coordinator.uiState.value.isSpeaking)
+            val readyNotif = shadowService.lastForegroundNotification!!
+            assertNotNull(extractMediaSessionToken(readyNotif))
+            assertEquals(3, readyNotif.actions?.size ?: 0)
+            assertFalse(shadowService.isForegroundStopped)
         } finally {
             controller.destroy()
             coordinator.shutdown()

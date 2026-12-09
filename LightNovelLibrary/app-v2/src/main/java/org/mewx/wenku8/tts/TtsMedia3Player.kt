@@ -80,6 +80,7 @@ class TtsMedia3Player(
         val commands = Player.Commands.Builder()
             .addAll(
                 COMMAND_PLAY_PAUSE,
+                COMMAND_PREPARE,
                 COMMAND_STOP,
                 COMMAND_SEEK_TO_PREVIOUS,
                 COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
@@ -116,6 +117,7 @@ class TtsMedia3Player(
                         .build(),
                 )
                 .setMediaMetadata(currentMetadata)
+                .setIsDynamic(true)
                 .build()
             val nextItem = MediaItemData.Builder("wenku8_tts_next")
                 .setMediaItem(MediaItem.Builder().setMediaId("wenku8_tts_next").build())
@@ -130,6 +132,11 @@ class TtsMedia3Player(
         }
 
         return stateBuilder.build()
+    }
+
+    override fun handlePrepare(): ListenableFuture<*> {
+        // TTS playback is prepared/started via coordinator.startReadingSession/resumePlayback.
+        return Futures.immediateVoidFuture()
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {

@@ -22,6 +22,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.MediaStyleNotificationHelper
 import org.mewx.wenku8.MainActivity
 import org.mewx.wenku8.R
 import org.mewx.wenku8.Wenku8V2Application
@@ -117,16 +118,28 @@ class TtsPlaybackService : MediaSessionService() {
                 setSmallIcon(R.drawable.ic_notification_tts)
             }
         setMediaNotificationProvider(notificationProvider)
+        setListener(
+            object : Listener {
+                override fun onForegroundServiceStartNotAllowedException() {
+                    boundCoordinator?.onForegroundPromotionDenied(isMissingPermission = false)
+                }
+            },
+        )
 
         val coordinator = resolveCoordinator()
         boundCoordinator = coordinator
         if (coordinator != null) {
             val player = TtsMedia3Player(Looper.getMainLooper(), coordinator)
             ttsPlayer = player
-            mediaSession = MediaSession.Builder(this, player)
+            val session = MediaSession.Builder(this, player)
                 .setId(MEDIA_SESSION_ID)
                 .setSessionActivity(buildReturnToReaderPendingIntent())
                 .build()
+            mediaSession = session
+            // Register with MediaSessionService immediately so MediaNotificationManager connects
+            // its internal MediaController and posts DefaultMediaNotificationProvider's full
+            // MediaStyle notification (Play/Pause + Prev/Next controls + platform MediaSession token).
+            addSession(session)
         }
 
         registerBecomingNoisyReceiver()
@@ -135,16 +148,25 @@ class TtsPlaybackService : MediaSessionService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val result = super.onStartCommand(intent, flags, startId)
         if (intent?.action == ACTION_START_FOREGROUND_TTS) {
-            promoteToForegroundSafely(boundCoordinator?.uiState?.value)
-            val stillActive = boundCoordinator?.uiState?.value?.isPlaybackActiveForForegroundService == true
+            val state = boundCoordinator?.uiState?.value
+            val stillActive = state?.isPlaybackActiveForForegroundService == true
             if (!stillActive) {
+                // Satisfy startForegroundService() contract before immediately tearing down.
+                promoteToForegroundSafely(state)
                 runCatching {
                     ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 }
                 stopSelf(startId)
+            } else if (isPlaybackOngoing) {
+                // Media3's MediaNotificationManager is already connected and owns the foreground
+                // notification; refresh via Media3 directly so we keep its rich action buttons.
+                runCatching { triggerNotificationUpdate() }
             } else {
-                // Immediately refresh with Media3's rich MediaStyle notification on the same ID.
-                mediaSession?.let { runCatching { onUpdateNotification(it, /* startInForegroundRequired= */ true) } }
+                // Fresh start while Media3's internal MediaController connects asynchronously:
+                // promote immediately with a MediaStyle bootstrap notification on the same ID so
+                // Android 12–17 WIU & startForegroundService() contracts are met synchronously,
+                // then MediaNotificationManager automatically upgrades ID 26501 once connected.
+                promoteToForegroundSafely(state)
             }
         }
         return result
@@ -162,7 +184,13 @@ class TtsPlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         unregisterBecomingNoisyReceiver()
-        mediaSession?.release()
+        clearListener()
+        mediaSession?.let { session ->
+            if (isSessionAdded(session)) {
+                removeSession(session)
+            }
+            session.release()
+        }
         mediaSession = null
         ttsPlayer?.release()
         ttsPlayer = null
@@ -204,8 +232,10 @@ class TtsPlaybackService : MediaSessionService() {
 
     /**
      * Immediately satisfies Android 12–17's `startForegroundService()` contract with a lightweight
-     * bootstrap notification using the exact same [TTS_NOTIFICATION_ID] as Media3's notification
-     * provider, catching `SecurityException` and `ForegroundServiceStartNotAllowedException` cleanly.
+     * `MediaStyle` bootstrap notification using the exact same [TTS_NOTIFICATION_ID] and platform
+     * [MediaSession] token as Media3's notification provider (preserving Android 13–17
+     * `POST_NOTIFICATIONS` media exemption), catching `SecurityException` and
+     * `ForegroundServiceStartNotAllowedException` cleanly.
      */
     private fun promoteToForegroundSafely(state: ReaderTtsUiState?) {
         val title = state?.chapterTitle?.takeIf { it.isNotBlank() }
@@ -213,16 +243,23 @@ class TtsPlaybackService : MediaSessionService() {
             ?: getString(R.string.tts_notification_default_title)
         val text = state?.currentSnippet?.takeIf { it.isNotBlank() }
             ?: getString(R.string.tts_notification_preparing)
-        val notification = NotificationCompat.Builder(this, TTS_NOTIFICATION_CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, TTS_NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_tts)
             .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(buildReturnToReaderPendingIntent())
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        mediaSession?.let { session ->
+            builder.setStyle(MediaStyleNotificationHelper.MediaStyle(session))
+        }
+        val notification = builder.build()
 
         val foregroundServiceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
