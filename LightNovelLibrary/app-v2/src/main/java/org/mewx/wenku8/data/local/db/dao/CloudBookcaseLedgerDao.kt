@@ -28,7 +28,14 @@ interface CloudBookcaseLedgerDao {
     suspend fun getEntry(accountKey: String, aid: Int): CloudBookcaseLedgerEntity?
 
     @Query("SELECT * FROM cloud_bookcase_ledger WHERE aid IN (:aids)")
-    suspend fun getEntriesForAids(aids: List<Int>): List<CloudBookcaseLedgerEntity>
+    suspend fun getEntriesForAidsChunk(aids: List<Int>): List<CloudBookcaseLedgerEntity>
+
+    suspend fun getEntriesForAids(aids: List<Int>): List<CloudBookcaseLedgerEntity> {
+        if (aids.isEmpty()) return emptyList()
+        return aids.distinct().chunked(SQLITE_SAFE_BIND_CHUNK_SIZE).flatMap { chunk ->
+            getEntriesForAidsChunk(chunk)
+        }
+    }
 
     @Query(
         """
@@ -61,7 +68,14 @@ interface CloudBookcaseLedgerDao {
     suspend fun deleteEntryIfStateMatches(accountKey: String, aid: Int, expectedState: String)
 
     @Query("DELETE FROM cloud_bookcase_ledger WHERE aid IN (:aids)")
-    suspend fun clearEntriesForAids(aids: List<Int>)
+    suspend fun clearEntriesForAidsChunk(aids: List<Int>)
+
+    suspend fun clearEntriesForAids(aids: List<Int>) {
+        if (aids.isEmpty()) return
+        aids.distinct().chunked(SQLITE_SAFE_BIND_CHUNK_SIZE).forEach { chunk ->
+            clearEntriesForAidsChunk(chunk)
+        }
+    }
 
     /**
      * Migrates offline ledger records created under an email login hint (`fromAliasKey`) into the
@@ -83,5 +97,9 @@ interface CloudBookcaseLedgerDao {
             }
             deleteEntry(fromAliasKey, aliasEntry.aid)
         }
+    }
+
+    companion object {
+        private const val SQLITE_SAFE_BIND_CHUNK_SIZE = 400
     }
 }

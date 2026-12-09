@@ -107,28 +107,105 @@ interface TocDao {
     @Query("SELECT cid FROM chapters WHERE aid = :aid")
     suspend fun getChapterIdsForNovel(aid: Int): List<Int>
 
-    @Query("SELECT * FROM volumes WHERE aid IN (:aids) ORDER BY aid ASC, volume_order ASC")
-    suspend fun getVolumesForNovelsChunk(aids: List<Int>): List<VolumeEntity>
+    @Query(
+        """
+        SELECT * FROM volumes
+        WHERE aid IN (:aids) AND vid > :afterVid
+        ORDER BY vid ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getVolumesForNovelsPage(
+        aids: List<Int>,
+        afterVid: Long,
+        limit: Int = CURSOR_WINDOW_SAFE_PAGE_SIZE,
+    ): List<VolumeEntity>
 
-    @Query("SELECT * FROM chapters WHERE aid IN (:aids) ORDER BY aid ASC, vid ASC, chapter_order ASC")
-    suspend fun getChaptersForNovelsChunk(aids: List<Int>): List<ChapterEntity>
+    @Query(
+        """
+        SELECT * FROM chapters
+        WHERE aid IN (:aids) AND cid > :afterCid
+        ORDER BY cid ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getChaptersForNovelsPage(
+        aids: List<Int>,
+        afterCid: Long,
+        limit: Int = CURSOR_WINDOW_SAFE_PAGE_SIZE,
+    ): List<ChapterEntity>
 
     suspend fun getVolumesForNovels(aids: List<Int>): List<VolumeEntity> {
         if (aids.isEmpty()) return emptyList()
-        return aids.distinct().chunked(SQLITE_SAFE_BIND_CHUNK_SIZE).flatMap { chunk ->
-            getVolumesForNovelsChunk(chunk)
+        val result = ArrayList<VolumeEntity>()
+        aids.distinct().chunked(SQLITE_SAFE_BIND_CHUNK_SIZE).forEach { chunk ->
+            var afterVid = Long.MIN_VALUE
+            while (true) {
+                val page = getVolumesForNovelsPage(
+                    aids = chunk,
+                    afterVid = afterVid,
+                    limit = CURSOR_WINDOW_SAFE_PAGE_SIZE,
+                )
+                if (page.isEmpty()) break
+                result.addAll(page)
+                if (page.size < CURSOR_WINDOW_SAFE_PAGE_SIZE) break
+                afterVid = page.last().vid.toLong()
+            }
         }
+        result.sortWith(compareBy<VolumeEntity>({ it.aid }, { it.volumeOrder }))
+        return result
     }
 
     suspend fun getChaptersForNovels(aids: List<Int>): List<ChapterEntity> {
         if (aids.isEmpty()) return emptyList()
-        return aids.distinct().chunked(SQLITE_SAFE_BIND_CHUNK_SIZE).flatMap { chunk ->
-            getChaptersForNovelsChunk(chunk)
+        val result = ArrayList<ChapterEntity>()
+        aids.distinct().chunked(CHAPTER_WINDOW_SAFE_AID_CHUNK_SIZE).forEach { chunk ->
+            var afterCid = Long.MIN_VALUE
+            while (true) {
+                val page = getChaptersForNovelsPage(
+                    aids = chunk,
+                    afterCid = afterCid,
+                    limit = CURSOR_WINDOW_SAFE_PAGE_SIZE,
+                )
+                if (page.isEmpty()) break
+                result.addAll(page)
+                if (page.size < CURSOR_WINDOW_SAFE_PAGE_SIZE) break
+                afterCid = page.last().cid.toLong()
+            }
         }
+        result.sortWith(compareBy<ChapterEntity>({ it.aid }, { it.vid }, { it.chapterOrder }))
+        return result
     }
 
-    @Query("SELECT cid, aid FROM chapters")
-    suspend fun getAllChapterToNovelMappings(): List<ChapterNovelMapping>
+    @Query(
+        """
+        SELECT cid, aid
+        FROM chapters
+        WHERE cid > :afterCid
+        ORDER BY cid ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getChapterToNovelMappingsPage(
+        afterCid: Long,
+        limit: Int = ID_PAGE_SIZE,
+    ): List<ChapterNovelMapping>
+
+    suspend fun getAllChapterToNovelMappings(): List<ChapterNovelMapping> {
+        val result = ArrayList<ChapterNovelMapping>()
+        var afterCid = Long.MIN_VALUE
+        while (true) {
+            val page = getChapterToNovelMappingsPage(
+                afterCid = afterCid,
+                limit = ID_PAGE_SIZE,
+            )
+            if (page.isEmpty()) break
+            result.addAll(page)
+            if (page.size < ID_PAGE_SIZE) break
+            afterCid = page.last().cid.toLong()
+        }
+        return result
+    }
 
     @Query(
         """
@@ -139,9 +216,31 @@ interface TocDao {
                c.chapter_title AS chapter_title
         FROM chapters AS c
         LEFT JOIN volumes AS v ON c.vid = v.vid
+        WHERE c.cid > :afterCid
+        ORDER BY c.cid ASC
+        LIMIT :limit
         """,
     )
-    suspend fun getAllChapterOwnerMappings(): List<ChapterOwnerProjection>
+    suspend fun getChapterOwnerMappingsPage(
+        afterCid: Long,
+        limit: Int = CURSOR_WINDOW_SAFE_PAGE_SIZE,
+    ): List<ChapterOwnerProjection>
+
+    suspend fun getAllChapterOwnerMappings(): List<ChapterOwnerProjection> {
+        val result = ArrayList<ChapterOwnerProjection>()
+        var afterCid = Long.MIN_VALUE
+        while (true) {
+            val page = getChapterOwnerMappingsPage(
+                afterCid = afterCid,
+                limit = CURSOR_WINDOW_SAFE_PAGE_SIZE,
+            )
+            if (page.isEmpty()) break
+            result.addAll(page)
+            if (page.size < CURSOR_WINDOW_SAFE_PAGE_SIZE) break
+            afterCid = page.last().cid.toLong()
+        }
+        return result
+    }
 
     @Query("SELECT aid, COUNT(*) AS total_count FROM chapters GROUP BY aid")
     fun observeTotalChapterCountsByNovel(): Flow<List<NovelTotalChapterCount>>
@@ -195,6 +294,9 @@ interface TocDao {
 
     companion object {
         private const val SQLITE_SAFE_BIND_CHUNK_SIZE = 400
+        private const val CHAPTER_WINDOW_SAFE_AID_CHUNK_SIZE = 50
+        internal const val CURSOR_WINDOW_SAFE_PAGE_SIZE = 500
+        private const val ID_PAGE_SIZE = 2_000
     }
 }
 

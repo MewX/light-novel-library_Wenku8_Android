@@ -107,20 +107,65 @@ interface ChapterContentDao {
     @Query("SELECT COALESCE(SUM(byte_length), 0) FROM chapter_contents")
     suspend fun getTotalCachedTextBytes(): Long
 
-    @Query("SELECT image_urls_json FROM chapter_contents WHERE image_count > 0")
-    suspend fun getAllNonEmptyImageUrlsJson(): List<String>
+    @Query(
+        """
+        SELECT cid, image_urls_json
+        FROM chapter_contents
+        WHERE image_count > 0 AND cid > :afterCid
+        ORDER BY cid ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getNonEmptyImageUrlsJsonPage(
+        afterCid: Long,
+        limit: Int = CURSOR_WINDOW_SAFE_PAGE_SIZE,
+    ): List<CachedChapterImagesRow>
 
-    @Query("SELECT image_urls_json FROM chapter_contents WHERE aid IN (:aids) AND image_count > 0")
-    suspend fun getImageUrlsJsonForNovels(aids: List<Int>): List<String>
+    @Query(
+        """
+        SELECT cid, image_urls_json
+        FROM chapter_contents
+        WHERE aid IN (:aids) AND image_count > 0 AND cid > :afterCid
+        ORDER BY cid ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getImageUrlsJsonForNovelsPage(
+        aids: List<Int>,
+        afterCid: Long,
+        limit: Int = CURSOR_WINDOW_SAFE_PAGE_SIZE,
+    ): List<CachedChapterImagesRow>
 
     @Query("SELECT cid, image_urls_json FROM chapter_contents WHERE aid = :aid AND image_count > 0")
     suspend fun getCachedImageChaptersForNovel(aid: Int): List<CachedChapterImagesRow>
 
-    @Query("SELECT cid FROM chapter_contents")
-    suspend fun getAllCachedChapterIds(): List<Int>
+    @Query(
+        """
+        SELECT cid
+        FROM chapter_contents
+        WHERE cid > :afterCid
+        ORDER BY cid ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getCachedChapterIdsPage(
+        afterCid: Long,
+        limit: Int = ID_PAGE_SIZE,
+    ): List<Int>
 
-    @Query("SELECT cid, aid, byte_length, image_urls_json, image_count FROM chapter_contents")
-    suspend fun getAllCachedChapterCacheMeta(): List<CachedChapterCacheMeta>
+    @Query(
+        """
+        SELECT cid, aid, byte_length, image_urls_json, image_count
+        FROM chapter_contents
+        WHERE cid > :afterCid
+        ORDER BY cid ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getCachedChapterCacheMetaPage(
+        afterCid: Long,
+        limit: Int = CURSOR_WINDOW_SAFE_PAGE_SIZE,
+    ): List<CachedChapterCacheMeta>
 
     @Query(
         """
@@ -147,11 +192,83 @@ interface ChapterContentDao {
     suspend fun deleteAllChapterContentsForNovel(aid: Int)
 
     @Query("DELETE FROM chapter_contents WHERE aid IN (:aids)")
-    suspend fun deleteChapterContentsForNovels(aids: List<Int>)
+    suspend fun deleteChapterContentsForNovelsChunk(aids: List<Int>)
+
+    suspend fun getAllNonEmptyImageUrlsJson(): List<String> {
+        val result = ArrayList<String>()
+        var afterCid = Long.MIN_VALUE
+        while (true) {
+            val page = getNonEmptyImageUrlsJsonPage(
+                afterCid = afterCid,
+                limit = CURSOR_WINDOW_SAFE_PAGE_SIZE,
+            )
+            if (page.isEmpty()) break
+            for (row in page) {
+                result.add(row.imageUrlsJson)
+            }
+            if (page.size < CURSOR_WINDOW_SAFE_PAGE_SIZE) break
+            afterCid = page.last().cid.toLong()
+        }
+        return result
+    }
+
+    suspend fun getImageUrlsJsonForNovels(aids: List<Int>): List<String> {
+        if (aids.isEmpty()) return emptyList()
+        val result = ArrayList<String>()
+        aids.distinct().chunked(SQLITE_SAFE_BIND_CHUNK_SIZE).forEach { chunk ->
+            var afterCid = Long.MIN_VALUE
+            while (true) {
+                val page = getImageUrlsJsonForNovelsPage(
+                    aids = chunk,
+                    afterCid = afterCid,
+                    limit = CURSOR_WINDOW_SAFE_PAGE_SIZE,
+                )
+                if (page.isEmpty()) break
+                for (row in page) {
+                    result.add(row.imageUrlsJson)
+                }
+                if (page.size < CURSOR_WINDOW_SAFE_PAGE_SIZE) break
+                afterCid = page.last().cid.toLong()
+            }
+        }
+        return result
+    }
+
+    suspend fun getAllCachedChapterIds(): List<Int> {
+        val result = ArrayList<Int>()
+        var afterCid = Long.MIN_VALUE
+        while (true) {
+            val page = getCachedChapterIdsPage(
+                afterCid = afterCid,
+                limit = ID_PAGE_SIZE,
+            )
+            if (page.isEmpty()) break
+            result.addAll(page)
+            if (page.size < ID_PAGE_SIZE) break
+            afterCid = page.last().toLong()
+        }
+        return result
+    }
+
+    suspend fun getAllCachedChapterCacheMeta(): List<CachedChapterCacheMeta> {
+        val result = ArrayList<CachedChapterCacheMeta>()
+        var afterCid = Long.MIN_VALUE
+        while (true) {
+            val page = getCachedChapterCacheMetaPage(
+                afterCid = afterCid,
+                limit = CURSOR_WINDOW_SAFE_PAGE_SIZE,
+            )
+            if (page.isEmpty()) break
+            result.addAll(page)
+            if (page.size < CURSOR_WINDOW_SAFE_PAGE_SIZE) break
+            afterCid = page.last().cid.toLong()
+        }
+        return result
+    }
 
     suspend fun getCachedChapterCacheMetaByCids(cids: List<Int>): List<CachedChapterCacheMeta> {
         if (cids.isEmpty()) return emptyList()
-        return cids.distinct().chunked(SQLITE_SAFE_BIND_CHUNK_SIZE).flatMap { chunk ->
+        return cids.distinct().chunked(CURSOR_WINDOW_SAFE_PAGE_SIZE).flatMap { chunk ->
             getCachedChapterCacheMetaByCidsChunk(chunk)
         }
     }
@@ -170,6 +287,13 @@ interface ChapterContentDao {
             totalDeleted += deleteChapterContentsByCidsChunk(chunk)
         }
         return totalDeleted
+    }
+
+    suspend fun deleteChapterContentsForNovels(aids: List<Int>) {
+        if (aids.isEmpty()) return
+        aids.distinct().chunked(SQLITE_SAFE_BIND_CHUNK_SIZE).forEach { chunk ->
+            deleteChapterContentsForNovelsChunk(chunk)
+        }
     }
 
     /**
@@ -202,6 +326,8 @@ interface ChapterContentDao {
 
     companion object {
         const val SAFE_SLICE_CHAR_COUNT = 256_000
+        internal const val CURSOR_WINDOW_SAFE_PAGE_SIZE = 250
+        private const val ID_PAGE_SIZE = 2_000
         private const val SQLITE_SAFE_BIND_CHUNK_SIZE = 400
     }
 }

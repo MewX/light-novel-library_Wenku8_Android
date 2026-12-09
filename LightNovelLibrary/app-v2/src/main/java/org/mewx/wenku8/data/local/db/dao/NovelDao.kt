@@ -104,7 +104,14 @@ interface NovelDao {
     suspend fun getAllNovelIds(): List<Int>
 
     @Query("SELECT aid, full_intro FROM novels WHERE aid IN (:aids) AND full_intro != ''")
-    suspend fun getCachedFullIntrosByAids(aids: List<Int>): List<NovelFullIntroProjection>
+    suspend fun getCachedFullIntrosByAidsChunk(aids: List<Int>): List<NovelFullIntroProjection>
+
+    suspend fun getCachedFullIntrosByAids(aids: List<Int>): List<NovelFullIntroProjection> {
+        if (aids.isEmpty()) return emptyList()
+        return aids.distinct().chunked(FULL_INTRO_SAFE_CHUNK_SIZE).flatMap { chunk ->
+            getCachedFullIntrosByAidsChunk(chunk)
+        }
+    }
 
     @Query(
         """
@@ -155,7 +162,14 @@ interface NovelDao {
     suspend fun updateShelfSortOrder(aid: Int, sortOrder: Int)
 
     @Query("UPDATE novels SET shelf_category = :category WHERE aid IN (:aids)")
-    suspend fun updateShelfCategoryForNovels(aids: List<Int>, category: String)
+    suspend fun updateShelfCategoryForNovelsChunk(aids: List<Int>, category: String)
+
+    suspend fun updateShelfCategoryForNovels(aids: List<Int>, category: String) {
+        if (aids.isEmpty()) return
+        aids.distinct().chunked(SQLITE_SAFE_BIND_CHUNK_SIZE).forEach { chunk ->
+            updateShelfCategoryForNovelsChunk(chunk, category)
+        }
+    }
 
     @Query(
         """
@@ -166,7 +180,14 @@ interface NovelDao {
         WHERE aid IN (:aids)
         """,
     )
-    suspend fun removeNovelsFromBookshelf(aids: List<Int>)
+    suspend fun removeNovelsFromBookshelfChunk(aids: List<Int>)
+
+    suspend fun removeNovelsFromBookshelf(aids: List<Int>) {
+        if (aids.isEmpty()) return
+        aids.distinct().chunked(SQLITE_SAFE_BIND_CHUNK_SIZE).forEach { chunk ->
+            removeNovelsFromBookshelfChunk(chunk)
+        }
+    }
 
     @Query("UPDATE novels SET has_unread_update = :hasUnreadUpdate WHERE aid = :aid")
     suspend fun setHasUnreadUpdate(aid: Int, hasUnreadUpdate: Boolean)
@@ -190,7 +211,7 @@ interface NovelDao {
 
     suspend fun getCachedNovelSummariesByAids(aids: List<Int>): List<CachedNovelCacheSummary> {
         if (aids.isEmpty()) return emptyList()
-        return aids.distinct().chunked(400).flatMap { chunk ->
+        return aids.distinct().chunked(SQLITE_SAFE_BIND_CHUNK_SIZE).flatMap { chunk ->
             getCachedNovelSummariesByAidsChunk(chunk)
         }
     }
@@ -257,5 +278,10 @@ interface NovelDao {
             lastAccessedMs = maxOf(existing.lastAccessedMs, incoming.lastAccessedMs),
         )
         upsertNovel(merged)
+    }
+
+    companion object {
+        private const val SQLITE_SAFE_BIND_CHUNK_SIZE = 400
+        private const val FULL_INTRO_SAFE_CHUNK_SIZE = 100
     }
 }

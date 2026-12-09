@@ -433,8 +433,9 @@ class StorageAndCacheRepository(
     /**
      * **Deep Orphan Clean (`深度清理`, Cancellable)**:
      * Runs [runFastCacheClean], then computes the live illustration filename set from
-     * `ChapterContentDao.getAllNonEmptyImageUrlsJson()` (zero `CursorWindow` `2 MB` risk!) and
-     * deletes unreferenced orphan image files inside `saves/imgs/`.
+     * `ChapterContentDao.getAllNonEmptyImageUrlsJson()` (keyset-paginated so every SQLite
+     * `CursorWindow` stays well below `2 MB`) and deletes unreferenced orphan image files inside
+     * `saves/imgs/`.
      */
     suspend fun runDeepOrphanCacheClean(
         onProgress: (DeepCleanProgress) -> Unit = {},
