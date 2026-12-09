@@ -4,8 +4,17 @@ buildscript {
     ext.kotlinVersion = '2.4.21'
     ext.kspVersion = '2.3.14'
     repositories {
-        mavenCentral()
         google()
+        if (System.getenv('CI')?.equalsIgnoreCase('true')) {
+            // GitHub Actions shared runner IPs periodically receive HTTP 429 from repo.maven.apache.org
+            // on cold dependency caches; prefer Google's official Maven Central mirror on CI and keep
+            // mavenCentral() as fallback for newly-published artifacts.
+            maven {
+                name = 'GoogleMavenCentralMirror'
+                url = uri('https://maven-central.storage-download.googleapis.com/maven2')
+            }
+        }
+        mavenCentral()
     }
     dependencies {
         classpath 'com.android.tools.build:gradle:9.5.3'
@@ -21,10 +30,20 @@ buildscript {
     }
 }
 
+def isCiBuildEnv = providers.environmentVariable('CI')
+        .map { it.equalsIgnoreCase('true') }
+        .getOrElse(false)
+
 allprojects {
     repositories {
-        mavenCentral()
         google()
+        if (isCiBuildEnv) {
+            maven {
+                name = 'GoogleMavenCentralMirror'
+                url = uri('https://maven-central.storage-download.googleapis.com/maven2')
+            }
+        }
+        mavenCentral()
     }
 }
 
