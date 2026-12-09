@@ -87,11 +87,13 @@
    * **默认语速**：滑块 `0.5x – 2.5x` + 快捷档位 Chip（`0.75x / 1.0x / 1.25x / 1.5x / 2.0x`），针对国产厂商引擎对极端语速的兼容问题做安全钳制。
    * **音调调节**：滑块 `0.5x – 2.0x` + 一键重置 `1.0x`。
    * **默认定时关闭**：`关闭 / 15 分钟 / 30 分钟 / 60 分钟 / 读完本章停止`。
-   * **音频焦点管理**：来电、语音消息或其他媒体播放时自动暂停。
+   * **锁屏 / 耳机切歌键功能**：支持在「上一句 / 下一句」（默认）与「上一章 / 下一章」之间切换，同步持久化至 DataStore 与 `.wk8backup.zip` 便携备份。
+   * **音频焦点管理**：来电、语音消息或其他媒体播放时自动暂停（会话级持有，瞬态打断期间保持前台服务以便后台恢复）。
 5. **分组三：系统工具与排错指引 (`TtsSystemToolsSection`)**
+   * **系统通知关闭非阻塞提示行**：当 `areNotificationsEnabled() == false` 时提示锁屏/通知栏播控可能受限，一键跳转本应用通知设置页。
    * **下载 / 检查当前引擎语音包**：针对选定引擎触发 `TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA`。
    * **打开系统文字转语音设置**：采用四级安全 Intent 降级跳转。
-   * **国产机防断播提示**：按 `Build.MANUFACTURER` 为小米 / 华为 / 荣耀 / OPPO / vivo 提供简明电池策略设置指引。
+   * **应用电池优化直达与防断播指引**：提供应用电池设置快捷入口，并按 `Build.MANUFACTURER` 为三星 One UI / 小米 / 华为 / 荣耀 / OPPO / vivo 提供简明电池与休眠应用策略指引。
 
 ---
 
@@ -258,12 +260,14 @@ flowchart LR
 * `TtsBackendType` 枚举预留：`SYSTEM`（Phase 1）、`FREE_REMOTE_OR_SELF_HOSTED`（Phase 2）、`PLUGIN_STREAM`（Phase 3）。
 * `SystemTtsBackend` 直连 Android `TextToSpeech`；未来 Phase 2/3 的音频流型后端统一实现 `AudioSynthesizerBackend` → 复用 **Look-ahead 预合成队列（提前合成后 2 句）+ Disk LRU Cache + Media3 `ExoPlayer`**（消除句间网络停顿、回退零重复合成、自带无变调变速）。
 
-### 7.3 Phase 2 规划的免费远程 / 自建语音接入与后台播控（暂不实现）
-* **仅限免费/开源远程路径**：
-  1. **自建开源 OpenAI 兼容端点（`POST /v1/audio/speech`）**：一键兼容用户本地 PC / NAS / 自建容器部署的 **Kokoro-FastAPI**、**GPT-SoVITS**、**CosyVoice**、**IndexTTS**、**F5-TTS**、**Piper HTTP**；
-  2. **官方永久免费层 BYOK**：例如 **Microsoft Azure Speech F0**（每月 50 万 Neural 字符永久免费，密钥使用 Android Keystore 加密存储、不随诊断/备份明文导出）；
-  3. **Legado 兼容声明式 HTTP 模板（安全子集）**：支持 `GET/POST`、Headers、`{{speakText}}` / `{{speakSpeed}}` / `{{voice}}` 模板替换与 JSON 导入导出，**不引入任意 JS `eval` 执行**。
-* **Media3 `MediaSessionService` 前台后台播控**：锁屏控制、通知栏媒体卡片、蓝牙耳机/车机线控、句级高亮与防抢屏跟滚（「回到朗读位置」）、轻小说装饰符清洗与多音字/人名发音替换词典。
+### 7.3 Phase 2 后台播控（Phase 2a 已完成）与免费远程 / 自建语音接入（Phase 2b 规划）
+* **Media3 `MediaSessionService` 前台后台播控（Phase 2a 已完成 · `#265` / `#267`）**：`TtsPlaybackService` + `TtsMedia3Player` (`SimpleBasePlayer`) + `TtsPlaybackCoordinator` + `RoomTtsChapterRepository` + `TtsMediaArtworkLoader`（`720 × 400` 封面模糊氛围背景板 + 居中完整封面排版），实现锁屏控制、通知栏媒体卡片、蓝牙耳机/车机线控、跨章续播与后台进度落盘。
+* **Phase 2b 待办（暂未实现）**：
+  * **进阶阅读器体验**：句级高亮与防抢屏跟滚（「回到朗读位置」）、长按段落起读、轻小说装饰符清洗与多音字/人名发音替换词典。
+  * **仅限免费/开源远程路径**：
+    1. **自建开源 OpenAI 兼容端点（`POST /v1/audio/speech`）**：一键兼容用户本地 PC / NAS / 自建容器部署的 **Kokoro-FastAPI**、**GPT-SoVITS**、**CosyVoice**、**IndexTTS**、**F5-TTS**、**Piper HTTP**；
+    2. **官方永久免费层 BYOK**：例如 **Microsoft Azure Speech F0**（每月 50 万 Neural 字符永久免费，密钥使用 Android Keystore 加密存储、不随诊断/备份明文导出）；
+    3. **Legado 兼容声明式 HTTP 模板（安全子集）**：支持 `GET/POST`、Headers、`{{speakText}}` / `{{speakSpeed}}` / `{{voice}}` 模板替换与 JSON 导入导出，**不引入任意 JS `eval` 执行**。
 
 ### 7.4 `Wenku8UserPreferences` DataStore Schema 规划
 在 `UserPreferencesRepository.kt` 中预留向后兼容的持久化配置字段（均带安全默认值，不破坏现有迁移与 `.wk8backup.zip` 存档兼容性）：
@@ -293,10 +297,11 @@ val ttsMediaSkipAction: TtsMediaSkipAction = TtsMediaSkipAction.SENTENCE, // SEN
 - [x] **基础听书能力与测试**：补齐 `AudioManager` 音频焦点处理、定时关闭（含「读完本章」）、以及 `defaultDebug` & `playstoreDebug` 全量 Robolectric 单元测试与 320dp 窄屏 / E-Ink 适配验证。
 
 ### Phase 2a：后台与息屏听读基础设施（已完成 · `#265` / `#267`）
-- [x] **Media3 `MediaSessionService` (`mediaPlayback`) + `SimpleBasePlayer` 桥接**：仅引入 `media3-common` + `media3-session`（不引入 ExoPlayer），实现锁屏控制、通知栏媒体卡片、蓝牙/耳机线控与 `ACTION_AUDIO_BECOMING_NOISY` 断开自动暂停。
+- [x] **Media3 `MediaSessionService` (`mediaPlayback`) + `SimpleBasePlayer` 桥接**：仅引入 `media3-common` + `media3-session`（不引入 ExoPlayer），注册 `addSession()` 并为首帧启动兜底通知附加 `MediaStyle` + 平台 `MediaSession.Token`，实现锁屏控制、通知栏媒体卡片、蓝牙/耳机线控与 `ACTION_AUDIO_BECOMING_NOISY` 断开自动暂停。
+- [x] **系统媒体卡片书籍封面氛围背景板与排版**：新增 `TtsMediaArtworkLoader` / `TtsMediaArtworkComposer`，复用离线优先 Coil 3 缓存（`MemoryCache` → `DiskCache` → `filesDir/saves/imgs/` → Cloudflare 加速直连）合成 `720 × 400` 柔和模糊背景板 + 居中圆角完整竖版封面，同时适配宽屏媒体卡片（`~2.1:1`）与方图缩略图（`1:1`），同书切句/跨章由 Media3 `CacheBitmapLoader` 零重复复用。
 - [x] **Android 15–17 WIU 与会话级 `AudioFocus`**：启动播放时同步进入 `STATE_BUFFERING` + `mediaPlayback` 前台服务；修复每句重复释放/重申音频焦点触发 `AUDIOFOCUS_REQUEST_FAILED` 的问题；瞬态焦点丢失期间通过 `PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS` 保持前台状态。
 - [x] **脱离 Compose 生命周期的后台播放协调器**：`TtsPlaybackCoordinator` + `RoomTtsChapterRepository` 托管于 `AppContainer`，支持息屏/切后台/进 TTS 设置时持续朗读、自动跳过纯插图章跨章续播、后台实时写入 `reading_progress`、以及基于 `SystemClock.elapsedRealtime()` 的抗休眠漂移定时关闭；返回阅读器自动跨章对齐，退出阅读器回书架/详情页停止播放。
-- [x] **锁屏/耳机切歌键可配置与无权限降级**：默认「上一句 / 下一句」，支持在 TTS 设置中切换「上一章 / 下一章」（含 `.wk8backup.zip` 便携备份同步）；对缺失通知权限、前台服务启动受限、WakeLock 异常均做非崩溃降级并提示；`playstore` 发版需在 Play Console 申报 `FOREGROUND_SERVICE_MEDIA_PLAYBACK`。
+- [x] **锁屏/耳机切歌键可配置与无权限降级**：默认「上一句 / 下一句」，支持在 TTS 设置中切换「上一章 / 下一章」（含 `.wk8backup.zip` 便携备份同步）；对缺失通知权限、前台服务启动受限、WakeLock 异常均做非崩溃降级并提示（含通知设置/电池设置直达与三星 One UI 电池指引）；`playstore` 发版需在 Play Console 申报 `FOREGROUND_SERVICE_MEDIA_PLAYBACK`。
 
 ### Phase 2b：进阶文本处理与免费自建/开源远程语音（规划就绪，后续排期）
 - [ ] 句级高亮跟随 + 手动翻页防抢屏（「回到朗读位置」胶囊）+ 长按段落起读。
