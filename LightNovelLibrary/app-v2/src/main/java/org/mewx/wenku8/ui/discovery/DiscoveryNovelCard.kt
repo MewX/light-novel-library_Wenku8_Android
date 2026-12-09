@@ -79,6 +79,7 @@ import org.mewx.wenku8.domain.model.FeedScrollPosition
 import org.mewx.wenku8.domain.model.PaginatedNovelFeedState
 import org.mewx.wenku8.domain.model.formatCardIntroPreview
 import org.mewx.wenku8.domain.model.normalizeBookStatusText
+import org.mewx.wenku8.ui.components.animateScrollToItemSafely
 import org.mewx.wenku8.ui.detail.BannerAdLoadPhase
 import org.mewx.wenku8.ui.detail.LocalDiscoveryFeedInlineAdPool
 import org.mewx.wenku8.ui.detail.ServerSupportBannerAd
@@ -495,13 +496,13 @@ class DiscoveryFeedScrollStateHolder internal constructor(
         if (state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0) {
             return
         }
-        if (isEinkMode) {
+        if (isEinkMode || state.isScrollInProgress) {
             state.scrollToItem(0, 0)
         } else {
             if (state.firstVisibleItemIndex > 10) {
                 state.scrollToItem(10, 0)
             }
-            state.animateScrollToItem(0, 0)
+            state.animateScrollToItemSafely(0, 0)
         }
     }
 }

@@ -90,6 +90,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -130,6 +131,7 @@ import org.mewx.wenku8.data.repository.CloudBookshelfSyncOutcome
 import org.mewx.wenku8.domain.model.DiscoveryNovelCardItem
 import org.mewx.wenku8.ui.components.ActionTooltipBox
 import org.mewx.wenku8.ui.components.TooltipIconButton
+import org.mewx.wenku8.ui.components.animateScrollToItemSafely
 import org.mewx.wenku8.ui.components.horizontalScrollFadeEdge
 import org.mewx.wenku8.ui.discovery.BookStatusBadge
 import org.mewx.wenku8.ui.discovery.DiscoveryTestTags
@@ -272,18 +274,27 @@ fun BookshelfScreen(
         onActiveFilterKeyChanged?.invoke(nextKey)
     }
 
+    var previousLocalQuery by remember { mutableStateOf(localQuery) }
+    val queryJustCleared = previousLocalQuery.isNotEmpty() && localQuery.isEmpty()
+    SideEffect {
+        previousLocalQuery = localQuery
+    }
+
     var handledReselectTrigger by remember { mutableIntStateOf(reselectScrollToTopTrigger) }
     LaunchedEffect(reselectScrollToTopTrigger) {
         if (reselectScrollToTopTrigger != handledReselectTrigger) {
             handledReselectTrigger = reselectScrollToTopTrigger
+            val hadLocalQuery = localQuery.isNotEmpty() || queryJustCleared
             if (localQuery.isNotEmpty()) {
                 updateLocalQuery("")
             }
-            if (isEinkMode || listState.firstVisibleItemIndex > 12) {
-                listState.scrollToItem(0)
-            } else {
-                listState.animateScrollToItem(0)
+            if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+                return@LaunchedEffect
             }
+            listState.animateScrollToItemSafely(
+                index = 0,
+                preferImmediate = isEinkMode || hadLocalQuery || listState.firstVisibleItemIndex > 12,
+            )
         }
     }
 

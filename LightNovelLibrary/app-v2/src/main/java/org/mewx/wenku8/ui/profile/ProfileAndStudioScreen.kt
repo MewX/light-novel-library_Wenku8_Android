@@ -90,6 +90,7 @@ import org.mewx.wenku8.tts.KnownTtsEngineCatalog
 import org.mewx.wenku8.tts.TtsEngineDiscovery
 import org.mewx.wenku8.ui.components.TooltipIconButton
 import org.mewx.wenku8.ui.navigation.DefaultHomeDestination
+import org.mewx.wenku8.ui.components.animateScrollToItemSafely
 import org.mewx.wenku8.ui.navigation.MainScaffoldTestTags
 import org.mewx.wenku8.ui.theme.AppScreenOrientationMode
 import org.mewx.wenku8.ui.theme.LocalEinkMode
@@ -333,11 +334,13 @@ fun ProfileAndStudioScreen(
     LaunchedEffect(reselectScrollToTopTrigger) {
         if (reselectScrollToTopTrigger != handledReselectTrigger) {
             handledReselectTrigger = reselectScrollToTopTrigger
-            if (isEink) {
-                listState.scrollToItem(0)
-            } else {
-                listState.animateScrollToItem(0)
+            if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+                return@LaunchedEffect
             }
+            listState.animateScrollToItemSafely(
+                index = 0,
+                preferImmediate = isEink,
+            )
         }
     }
 

@@ -158,6 +158,7 @@ import org.mewx.wenku8.reader.engine.VirtualPageResolution
 import org.mewx.wenku8.reader.model.ReaderBackgroundScrimLevel
 import org.mewx.wenku8.reader.model.ReaderPageTurnMode
 import org.mewx.wenku8.reader.model.ReaderPaperPreset
+import org.mewx.wenku8.ui.components.animateScrollToItemSafely
 import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
 import java.io.File
@@ -2992,12 +2993,10 @@ private fun ContinuousScrollReaderDelegate(
         val blockPos = ast.blocks.indexOfFirst { it.blockIndex >= cmd.paragraphIndex }
             .let { if (it >= 0) it else ast.blocks.lastIndex }
         val targetItemIndex = (blockItemOffset + blockPos).coerceAtLeast(0)
-        if (cmd.animated) {
-            runCatching { listState.animateScrollToItem(targetItemIndex) }
-                .onFailure { listState.scrollToItem(targetItemIndex) }
-        } else {
-            listState.scrollToItem(targetItemIndex)
-        }
+        listState.animateScrollToItemSafely(
+            index = targetItemIndex,
+            preferImmediate = !cmd.animated,
+        )
     }
 
     val currentBlockPosAndProgress by remember(ast, listState, blockItemOffset) {

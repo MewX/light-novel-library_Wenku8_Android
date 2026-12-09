@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -19,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.room.Room
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
@@ -1664,6 +1666,66 @@ class BookshelfScreenAndSyncTest {
         composeTestRule.onNodeWithTag(BookshelfTestTags.CLOUD_SYNC_BUTTON).assertIsEnabled()
         composeTestRule.onNodeWithTag(BookshelfTestTags.SMART_UPDATE_TRAILING_BUTTON).assertIsEnabled()
         composeTestRule.onNodeWithTag(BookshelfTestTags.BATCH_SMART_UPDATE).assertIsEnabled()
+    }
+
+    @Test
+    fun reselectTriggerWithSimultaneousQueryClear_scrollsToTopSafelyWithoutCrash(): Unit = runBlocking {
+        val novels = (1..24).map { idx ->
+            NovelEntity(
+                aid = 9000 + idx,
+                title = if (idx % 2 == 0) "精选轻小说 $idx" else "异世界物语 $idx",
+                author = "作者 $idx",
+                inBookshelf = true,
+                shelfSortOrder = idx,
+            )
+        }
+        database.novelDao().upsertNovels(novels)
+
+        val repository = BookshelfRepository(
+            database = database,
+            catalogGateway = FakeBookshelfCatalogGateway(),
+            novelTocSyncRepository = tocSyncRepository,
+            ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+        )
+
+        var query by mutableStateOf("精选")
+        var reselectTrigger by mutableIntStateOf(0)
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                BookshelfScreen(
+                    bookshelfRepository = repository,
+                    appLanguage = Wenku8API.AppLanguage.SC,
+                    viewMode = BookshelfViewMode.DETAIL_LIST,
+                    onViewModeSelected = {},
+                    sortMode = BookshelfSortMode.MANUAL_ORDER,
+                    onSortModeSelected = {},
+                    localQueryOverride = query,
+                    onLocalQueryChanged = { query = it },
+                    reselectScrollToTopTrigger = reselectTrigger,
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Scroll down while filtered so listState is away from top.
+        repeat(3) {
+            composeTestRule.onNodeWithTag(BookshelfTestTags.SCREEN).performTouchInput { swipeUp() }
+            composeTestRule.waitForIdle()
+        }
+
+        // Mirror AdaptiveMainScaffold's tab reselect: clear query and increment reselect trigger together.
+        query = ""
+        reselectTrigger++
+        composeTestRule.waitForIdle()
+
+        // Must recover cleanly to the top of the unfiltered shelf with the first item visible.
+        composeTestRule.onNodeWithTag(BookshelfTestTags.BOOK_CARD_PREFIX + 9001).assertIsDisplayed()
+
+        // Reselecting again while already at top must remain a safe no-op.
+        reselectTrigger++
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(BookshelfTestTags.BOOK_CARD_PREFIX + 9001).assertIsDisplayed()
     }
 
     @Test

@@ -1,11 +1,13 @@
 package org.mewx.wenku8.ui.theme
 
+import android.os.Build
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.SharedTransitionScope.ResizeMode
 import androidx.compose.animation.core.FiniteAnimationSpec
@@ -17,6 +19,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -81,6 +84,38 @@ data class Wenku8SharedTransitionContext(
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 val LocalWenku8SharedTransition = compositionLocalOf<Wenku8SharedTransitionContext?> { null }
+
+/**
+ * Whether Compose `SharedTransitionLayout` Lookahead should wrap top-level app navigation.
+ *
+ * Crashlytics (`#268`) showed 100% of `LazyListState: entered drag with non-zero pending scroll`
+ * crashes occurring on Android 8.1–10 (API <= 29), primarily during ordinary touch drags inside
+ * `SharedTransitionLayout`'s Lookahead scope (`hasLookaheadOccurred = true`). Bypassing
+ * `SharedTransitionLayout` on API <= 29 prevents the Lookahead scroll interaction crash while
+ * keeping standard M3e `AnimatedContent` screen transitions on API <= 29 and full shared-element
+ * cover/searchbox morphing on Android 11+ (API 30+).
+ */
+internal fun shouldEnableSharedTransitionLookahead(
+    sdkInt: Int = Build.VERSION.SDK_INT,
+): Boolean = sdkInt > Build.VERSION_CODES.Q
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun Wenku8OptionalSharedTransitionLayout(
+    modifier: Modifier = Modifier,
+    enableSharedTransition: Boolean = shouldEnableSharedTransitionLookahead(),
+    content: @Composable (SharedTransitionScope?) -> Unit,
+) {
+    if (enableSharedTransition) {
+        SharedTransitionLayout(modifier = modifier) {
+            content(this)
+        }
+    } else {
+        Box(modifier = modifier) {
+            content(null)
+        }
+    }
+}
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable

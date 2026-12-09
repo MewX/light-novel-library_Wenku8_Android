@@ -162,6 +162,7 @@ import org.mewx.wenku8.ui.bookshelf.bookshelf3dCoverPerspectiveMorph
 import org.mewx.wenku8.ui.components.ActionTooltipBox
 import org.mewx.wenku8.ui.components.TooltipIconButton
 import org.mewx.wenku8.ui.components.Wenku8ModalBottomSheet
+import org.mewx.wenku8.ui.components.animateScrollToItemSafely
 import org.mewx.wenku8.ui.discovery.bookStatusLeadingIcon
 import org.mewx.wenku8.ui.discovery.formatBookStatusLabel
 import org.mewx.wenku8.ui.profile.formatByteSize
@@ -663,11 +664,10 @@ fun NovelDetailScreen(
                         volumeIndexInList = volumeIdx,
                     )
                     if (targetIndex >= 0) {
-                        if (isEinkMode) {
-                            detailListState.scrollToItem(targetIndex)
-                        } else {
-                            detailListState.animateScrollToItem(targetIndex)
-                        }
+                        detailListState.animateScrollToItemSafely(
+                            index = targetIndex,
+                            preferImmediate = isEinkMode,
+                        )
                     }
                 }
 

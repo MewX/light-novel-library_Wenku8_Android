@@ -173,6 +173,7 @@ import org.mewx.wenku8.data.remote.parser.WenkuXmlParsers
 import org.mewx.wenku8.data.remote.transport.CloudflareAcceleratedCallFactory
 import org.mewx.wenku8.data.remote.transport.MirrorAttemptTrace
 import org.mewx.wenku8.ui.components.TooltipIconButton
+import org.mewx.wenku8.ui.components.animateScrollToItemSafely
 import org.mewx.wenku8.ui.components.horizontalScrollFadeEdge
 import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.WENKU8_SHARED_SPRING_DAMPING
@@ -1376,11 +1377,11 @@ fun ArtbookLightboxOverlay(
             beforeContentPaddingPx = beforePaddingPx,
         )
         val isSameGallery = lastSyncedFilmstripKey?.first == imageUrls
-        if (!isSameGallery || isEinkMode) {
-            thumbnailListState.scrollToItem(targetIndex, centeredOffset)
-        } else {
-            thumbnailListState.animateScrollToItem(targetIndex, centeredOffset)
-        }
+        thumbnailListState.animateScrollToItemSafely(
+            index = targetIndex,
+            scrollOffset = centeredOffset,
+            preferImmediate = !isSameGallery || isEinkMode,
+        )
         lastSyncedFilmstripKey = syncKey
     }
 

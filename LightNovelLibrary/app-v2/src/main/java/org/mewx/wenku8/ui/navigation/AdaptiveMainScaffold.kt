@@ -9,7 +9,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -184,6 +183,7 @@ import org.mewx.wenku8.ui.search.UnifiedSearchScreen
 import org.mewx.wenku8.ui.theme.AppScreenOrientationMode
 import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.ProvideWenku8SharedTransition
+import org.mewx.wenku8.ui.theme.Wenku8OptionalSharedTransitionLayout
 import org.mewx.wenku8.ui.theme.Wenku8ScreenTransitions
 import org.mewx.wenku8.ui.theme.Wenku8ScreenTransitions.hierarchicalScreenTransform
 import org.mewx.wenku8.ui.theme.Wenku8SharedElementKeys
@@ -1570,7 +1570,7 @@ fun AdaptiveMainScaffold(
             LocalDiscoveryFeedInlineAdPool provides sharedDiscoveryFeedAdPool,
             LocalImageRouteRetryEpoch provides underlyingSceneRouteEpoch,
         ) {
-        SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
+        Wenku8OptionalSharedTransitionLayout(modifier = Modifier.fillMaxSize()) { sharedTransitionScope ->
             AnimatedContent(
                 targetState = activeScene,
                 transitionSpec = {
@@ -1591,7 +1591,7 @@ fun AdaptiveMainScaffold(
             ) { scene ->
                 sceneSaveableStateHolder.SaveableStateProvider(key = scene.saveableKey()) {
                     ProvideWenku8SharedTransition(
-                        sharedTransitionScope = this@SharedTransitionLayout,
+                        sharedTransitionScope = sharedTransitionScope,
                         animatedVisibilityScope = this@AnimatedContent,
                     ) {
                     when (scene) {

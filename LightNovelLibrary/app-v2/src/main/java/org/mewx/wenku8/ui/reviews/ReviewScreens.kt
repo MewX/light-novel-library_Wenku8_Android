@@ -113,6 +113,7 @@ import org.mewx.wenku8.data.repository.UserSessionRepository
 import org.mewx.wenku8.ui.components.ActionTooltipBox
 import org.mewx.wenku8.ui.components.TooltipIconButton
 import org.mewx.wenku8.ui.components.Wenku8ModalBottomSheet
+import org.mewx.wenku8.ui.components.animateScrollToItemSafely
 import org.mewx.wenku8.ui.components.horizontalScrollFadeEdge
 import org.mewx.wenku8.ui.theme.LocalEinkMode
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
@@ -1017,7 +1018,7 @@ fun ReviewThreadScreen(
                 }
 
                 if (reachedFinalPage && activeLoadGeneration == generation && floorItems.isNotEmpty()) {
-                    listState.animateScrollToItem(floorItems.lastIndex)
+                    listState.animateScrollToItemSafely(floorItems.lastIndex)
                 }
             } finally {
                 if (activeLoadGeneration == generation) {
