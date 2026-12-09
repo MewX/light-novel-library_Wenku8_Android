@@ -16,3 +16,9 @@
 -keepclassmembers class <2>$<3> {
     kotlinx.serialization.KSerializer serializer(...);
 }
+
+# Prevent R8 horizontal class merging (PriorityQueue / AsyncTimeout$Watchdog) and field type
+# narrowing (AsyncTimeout.state / IDLE_TIMEOUT_MILLIS) on Okio's timeout queue internals (#268).
+-keep class okio.AsyncTimeout { *; }
+-keep class okio.AsyncTimeout$* { *; }
+-keep class okio.PriorityQueue { *; }
