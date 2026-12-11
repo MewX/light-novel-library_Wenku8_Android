@@ -12,7 +12,7 @@ import kotlin.coroutines.resume
 
 /**
  * 漫画柜的图片地址由网页脚本动态拼出（pVars.manga.filePath + hamreus.com），
- * 纯 HTTP 拿不到。这里用一个隐藏 WebView 执行它的 JS，再把 img 地址抓回来。
+ * 纯 HTTP 拿不到。这里用隐藏 WebView 执行其 JS，轮询抓取 img 地址。
  */
 object ManhuaguiWebView {
 
@@ -42,7 +42,7 @@ object ManhuaguiWebView {
         }
         wv.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
-                view?.postDelayed({ extract(view) }, 2500)
+                view?.postDelayed({ extract(view) }, 3000)
             }
         }
         webView = wv
@@ -62,7 +62,13 @@ object ManhuaguiWebView {
                 val arr = JSONArray(if (json.startsWith("[")) json else "[]")
                 for (i in 0 until arr.length()) {
                     val u = arr.optString(i, "")
-                    if (u.isNotEmpty() && !urls.contains(u)) urls.add(u)
+                    val fixed = if (u.startsWith("//")) "https:" + u else u
+                    if (fixed.isNotEmpty() &&
+                        (fixed.contains("hamreus") || fixed.contains("mhgui")) &&
+                        !urls.contains(fixed)
+                    ) {
+                        urls.add(fixed)
+                    }
                 }
             }
             finish(urls)
@@ -94,11 +100,11 @@ object ManhuaguiWebView {
                 return@post
             }
 
-            var attempts = 1
+            var attempts = 8
             pending = { urls ->
                 if (urls.isEmpty() && attempts > 0) {
                     attempts -= 1
-                    main.postDelayed({ extract(wv) }, 2500)
+                    main.postDelayed({ extract(wv) }, 1500)
                 } else {
                     complete(urls)
                 }
