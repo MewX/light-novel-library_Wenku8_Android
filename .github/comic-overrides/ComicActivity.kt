@@ -26,6 +26,15 @@ class ComicActivity : ComponentActivity() {
         ComicStore.init(this)
         ComicSourceRegistry.init()
 
+        val incomingAid = intent?.getIntExtra("comic_aid", 0) ?: 0
+        if (incomingAid > 0) {
+            val comicId = ComicShelfBridge.comicIdForAid(this, incomingAid)
+            Log.d(TAG, "launched from shelf aid=" + incomingAid + " comic=" + comicId)
+            if (comicId != null) {
+                route.value = ComicRoute.Detail(comicId)
+            }
+        }
+
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 Log.d(TAG, "back pressed, route=" + route.value)
