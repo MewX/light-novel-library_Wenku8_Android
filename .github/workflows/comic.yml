@@ -1,0 +1,61 @@
+name: Comic Build
+
+on:
+  push:
+    paths:
+      - comicpatch.tgz
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Apply comic patch
+        working-directory: ./LightNovelLibrary
+        run: |
+          tar -xzf ../comicpatch.tgz
+          MAN=app-v2/src/main/AndroidManifest.xml
+          if ! grep -q comic.ComicActivity "$MAN"; then
+            awk 'BEGIN{done=0} /<\/application>/ && !done { while ((getline line < "comic-manifest-snippet.xml") > 0) print line; done=1 } { print }' "$MAN" > m.tmp
+            mv m.tmp "$MAN"
+          fi
+          grep -n comic.ComicActivity "$MAN"
+          ls -1 app-v2/src/main/java/org/mewx/wenku8/comic/
+
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Assemble debug APK
+        working-directory: ./LightNovelLibrary
+        run: |
+          chmod +x gradlew
+          ./gradlew -Dorg.gradle.jvmargs="-Xmx3072M -Dkotlin.daemon.jvm.options=-Xmx1536M" --max-workers=2 --stacktrace :app-v2:assembleDefaultDebug
+
+      - name: Upload APK artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: comic-apk
+          path: LightNovelLibrary/app-v2/build/outputs/apk/**/*.apk
+          if-no-files-found: warn
+
+      - name: Publish release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: comic-${{ github.run_number }}
+          name: Comic build ${{ github.run_number }}
+          files: LightNovelLibrary/app-v2/build/outputs/apk/*/debug/*.apk
+          draft: false
+          prerelease: false
