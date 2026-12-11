@@ -1,3 +1,4 @@
+1
 2
 Fetching distribution.
 Downloading https://services.gradle.org/distributions/gradle-9.9.1-bin.zip
@@ -30,20 +31,20 @@ GRADLE: Private API Core missing. Falling back to Public Stub.
 > Task :app-v2:injectCrashlyticsMappingFileIdDefaultDebug
 > Task :app-v2:injectCrashlyticsVersionControlInfoDefaultDebug
 > Task :app-v2:processDefaultDebugGoogleServices
-> Task :app-v2:packageDefaultDebugResources
 > Task :api:parseDebugLocalResources
+> Task :app-v2:packageDefaultDebugResources
 > Task :api:generateDebugRFile
 > Task :api:compileDebugKotlin NO-SOURCE
 > Task :api:compileDebugJavaWithJavac
-> Task :api:bundleLibCompileToJarDebug
 > Task :app-v2:processDefaultDebugNavigationResources
+> Task :api:bundleLibCompileToJarDebug
+> Task :app-v2:parseDefaultDebugLocalResources
+> Task :app-v2:generateDefaultDebugRFile
 > Task :app-v2:javaPreCompileDefaultDebug
 > Task :api:generateDebugAssets UP-TO-DATE
 > Task :api:mergeDebugAssets
 > Task :app-v2:generateDefaultDebugAssets UP-TO-DATE
-> Task :app-v2:parseDefaultDebugLocalResources
 > Task :app-v2:mergeDefaultDebugAssets
-> Task :app-v2:generateDefaultDebugRFile
 > Task :app-v2:compressDefaultDebugAssets
 > Task :app-v2:generateDefaultDebugGlobalSynthetics
 > Task :app-v2:l8DexDesugarLibDefaultDebug
@@ -51,6 +52,7 @@ GRADLE: Private API Core missing. Falling back to Public Stub.
 > Task :app-v2:checkDefaultDebugDuplicateClasses
 > Task :app-v2:desugarDefaultDebugFileDependencies
 > Task :app-v2:kspDefaultDebugKotlin
+
 > Task :app-v2:mergeExtDexDefaultDebug
 WARNING: /home/runner/.gradle/caches/9.9.1/transforms/6222282b4289539f867d42d4dedd977c/transformed/play-services-location-21.3.0-runtime.jar: D8: The companion object Companion could not be found in class com.google.android.gms.internal.location.zze
 
@@ -113,6 +115,6 @@ You can use '--warning-mode all' to show the individual deprecation warnings and
 
 For more on this, please refer to https://docs.gradle.org/9.9.1/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
 
-BUILD SUCCESSFUL in 5m 18s
+BUILD SUCCESSFUL in 4m 8s
 60 actionable tasks: 60 executed
 Configuration cache entry stored.
