@@ -1,0 +1,26 @@
+name: Cleanup Old Workflows
+
+on:
+  push:
+    paths:
+      - .github/workflows/cleanup.yml
+
+permissions:
+  contents: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Remove superseded workflows
+        run: |
+          git config user.name "build-bot"
+          git config user.email "build-bot@users.noreply.github.com"
+          for f in comic.yml build2.yml build3.yml build4.yml build5.yml build6.yml cleanup.yml; do
+            git rm -f ".github/workflows/$f" || true
+          done
+          git commit -m "cleanup: remove superseded build workflows" || true
+          git push || true
+          ls -1 .github/workflows/
