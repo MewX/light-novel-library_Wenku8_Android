@@ -2712,6 +2712,10 @@ fun UnifiedReaderScreen(
                 null
             },
             novelTitle = launchRequest.novelTitle,
+            onInstantPageSwipe = { delta ->
+                sessionTracker.onUserActivity(latestMonotonicClock())
+                stepPageBy(delta)
+            },
             onTapZoneAction = { action ->
                 sessionTracker.onUserActivity(latestMonotonicClock())
                 if (isAppearanceStudioOpen) {

@@ -14,7 +14,6 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.Build
 import android.util.LruCache
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -106,17 +105,22 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.isOutOfBounds
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.pageLeft
+import androidx.compose.ui.semantics.pageRight
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -130,6 +134,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
@@ -1138,6 +1143,9 @@ fun ReaderViewportHost(
     onOpenNetworkDiagnostics: () -> Unit,
     onOpenChapterInBrowser: (url: String) -> Unit = {},
     modifier: Modifier = Modifier,
+    onInstantPageSwipe: (Int) -> Unit = { delta ->
+        onTapZoneAction(if (delta < 0) ReaderTapZoneAction.PREV_PAGE else ReaderTapZoneAction.NEXT_PAGE)
+    },
 ) {
     val isEink = LocalEinkMode.current
     val effectiveMode = if (isEink && pageTurnMode != ReaderPageTurnMode.CONTINUOUS_SCROLL &&
@@ -1149,6 +1157,7 @@ fun ReaderViewportHost(
     }
 
     val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
     val isRtlBunkobon = effectiveMode == ReaderPageTurnMode.VERTICAL_BUNKOBON
     val effectivePagedDualColumn = isDualColumnSpread && effectiveMode != ReaderPageTurnMode.CONTINUOUS_SCROLL
     val effectiveSpineCenterPx = if (effectivePagedDualColumn) dualColumnSpineCenterXPx else null
@@ -1162,7 +1171,9 @@ fun ReaderViewportHost(
         null
     }
     val latestOnTapZoneAction by rememberUpdatedState(onTapZoneAction)
+    val latestOnInstantPageSwipe by rememberUpdatedState(onInstantPageSwipe)
     val latestOnBrightnessDragDelta by rememberUpdatedState(onBrightnessDragDelta)
+    val stepToRight = if (layoutDirection == LayoutDirection.Ltr) 1 else -1
 
     Box(
         modifier = modifier
@@ -1179,13 +1190,72 @@ fun ReaderViewportHost(
                 }
             }
             .testTag(ReaderTestTags.VIEWPORT_CONTAINER)
-            .pointerInput(effectiveMode, isRtlBunkobon, effectivePagedDualColumn, pagerState) {
+            .pointerInput(effectiveMode, isRtlBunkobon, effectivePagedDualColumn, pagerState, layoutDirection) {
                 if (effectiveMode != ReaderPageTurnMode.CONTINUOUS_SCROLL) {
+                    fun dispatchTap(position: Offset) {
+                        latestOnTapZoneAction(
+                            resolveNineZoneTapAction(
+                                tapX = position.x,
+                                tapY = position.y,
+                                viewportWidth = size.width.toFloat(),
+                                viewportHeight = size.height.toFloat(),
+                                isRtlBook = isRtlBunkobon,
+                                isDualColumnSpread = effectivePagedDualColumn,
+                            ),
+                        )
+                    }
+
                     awaitEachGesture {
                         val down = awaitFirstDown(
                             requireUnconsumed = false,
                             pass = PointerEventPass.Initial,
                         )
+                        if (effectiveMode == ReaderPageTurnMode.EINK_INSTANT) {
+                            val touchSlop = viewConfiguration.touchSlop
+                            // Keep Pager's half-page settle threshold for slow drags.
+                            val turnDistance = size.width / 2f + touchSlop
+                            val minFlingVelocity = 400.dp.toPx()
+                            val velocityTracker = VelocityTracker()
+                            velocityTracker.addPosition(down.uptimeMillis, down.position)
+                            var dragging = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                if (event.changes.size != 1) break
+                                val change = event.changes.single()
+                                if (change.id != down.id || change.isConsumed) break
+
+                                val dx = change.position.x - down.position.x
+                                val dy = change.position.y - down.position.y
+                                if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                                    if (abs(dx) <= abs(dy) || !change.pressed) break
+                                    dragging = true
+                                }
+
+                                if (!change.pressed) {
+                                    if (dragging) {
+                                        change.consume()
+                                        val velocityX = velocityTracker.calculateVelocity().x
+                                        val isFling = change.uptimeMillis - change.previousUptimeMillis <= 40 &&
+                                            abs(dx) > touchSlop &&
+                                            abs(velocityX) >= minFlingVelocity &&
+                                            (velocityX < 0f) == (dx < 0f)
+                                        if (abs(dx) >= turnDistance || isFling) {
+                                            latestOnInstantPageSwipe(if (dx < 0f) stepToRight else -stepToRight)
+                                        }
+                                    } else if (
+                                        change.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis &&
+                                        !change.isOutOfBounds(size, extendedTouchPadding)
+                                    ) {
+                                        dispatchTap(change.position)
+                                    }
+                                    break
+                                }
+
+                                if (dragging) change.consume()
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            }
+                            return@awaitEachGesture
+                        }
                         val wasScrollingAtDown = pagerState.isScrollInProgress
                         if (!wasScrollingAtDown) {
                             // Idle viewport: wait on `PointerEventPass.Main` so child clickables
@@ -1193,17 +1263,7 @@ fun ReaderViewportHost(
                             val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                                 waitForUpOrCancellation(pass = PointerEventPass.Main)
                             }
-                            if (up != null) {
-                                val action = resolveNineZoneTapAction(
-                                    tapX = up.position.x,
-                                    tapY = up.position.y,
-                                    viewportWidth = size.width.toFloat(),
-                                    viewportHeight = size.height.toFloat(),
-                                    isRtlBook = isRtlBunkobon,
-                                    isDualColumnSpread = effectivePagedDualColumn,
-                                )
-                                latestOnTapZoneAction(action)
-                            }
+                            if (up != null) dispatchTap(up.position)
                         } else {
                             // Pager is mid-turn (`animateScrollToPage` or settling fling): `HorizontalPager`
                             // consumes `down` immediately on `Main` (`shouldScrollImmediately == true`) and
@@ -1231,17 +1291,7 @@ fun ReaderViewportHost(
                                 }
                                 resultPos
                             }
-                            if (upPos != null) {
-                                val action = resolveNineZoneTapAction(
-                                    tapX = upPos.x,
-                                    tapY = upPos.y,
-                                    viewportWidth = size.width.toFloat(),
-                                    viewportHeight = size.height.toFloat(),
-                                    isRtlBook = isRtlBunkobon,
-                                    isDualColumnSpread = effectivePagedDualColumn,
-                                )
-                                latestOnTapZoneAction(action)
-                            }
+                            if (upPos != null) dispatchTap(upPos)
                         }
                     }
                 }
@@ -1375,10 +1425,6 @@ fun ReaderViewportHost(
             ReaderPageTurnMode.EINK_INSTANT,
             -> {
                 val flingBehavior = when (effectiveMode) {
-                    ReaderPageTurnMode.EINK_INSTANT -> PagerDefaults.flingBehavior(
-                        state = pagerState,
-                        snapAnimationSpec = tween(durationMillis = 0),
-                    )
                     ReaderPageTurnMode.SPRING_SLIDE -> PagerDefaults.flingBehavior(
                         state = pagerState,
                         snapAnimationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
@@ -1386,15 +1432,30 @@ fun ReaderViewportHost(
                     else -> PagerDefaults.flingBehavior(state = pagerState)
                 }
 
+                val instantPageActions = if (effectiveMode == ReaderPageTurnMode.EINK_INSTANT) {
+                    fun turnPage(delta: Int): Boolean {
+                        if (pagerState.currentPage + delta !in 0 until pagerState.pageCount) return false
+                        latestOnInstantPageSwipe(delta)
+                        return true
+                    }
+                    Modifier.semantics {
+                        pageLeft { turnPage(-stepToRight) }
+                        pageRight { turnPage(stepToRight) }
+                    }
+                } else {
+                    Modifier
+                }
                 HorizontalPager(
                     state = pagerState,
                     reverseLayout = isRtlBunkobon,
                     beyondViewportPageCount = 1,
+                    userScrollEnabled = effectiveMode != ReaderPageTurnMode.EINK_INSTANT,
                     flingBehavior = flingBehavior,
                     key = { virtualPageIndex -> snapshot.virtualPagePagerKey(virtualPageIndex) },
                     modifier = Modifier
                         .fillMaxSize()
-                        .testTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER),
+                        .testTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER)
+                        .then(instantPageActions),
                 ) { virtualPageIndex ->
                     val resolution = snapshot.resolveVirtualPage(virtualPageIndex)
                     val isActiveViewportPage = virtualPageIndex == pagerState.currentPage
