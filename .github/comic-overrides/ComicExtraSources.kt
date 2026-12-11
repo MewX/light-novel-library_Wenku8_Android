@@ -29,14 +29,12 @@ private suspend fun httpGet(url: String, referer: String): String? = withContext
 }
 
 /**
- * 漫画柜（manhuagui）。
- * 搜索 / 详情 / 目录可直接解析 HTML（实测：搜索能出作品，详情页含 657 个章节 id）。
- * 章节图片由网页脚本动态加载（章节 HTML 里没有 pVars / 图片数组），
- * 客户端在不执行 JS 的情况下拿不到图片地址，因此 pageUrls 返回空。
+ * 漫画柜（manhuagui）：搜索 / 详情 / 目录解析 HTML；
+ * 章节图片由隐藏 WebView 执行网页 JS 后抓取（见 ManhuaguiWebView）。
  */
 class ManhuaguiSource : ComicSource {
     override val id: String = "manhuagui"
-    override val name: String = "漫画柜（搜索/目录可用，图片需JS）"
+    override val name: String = "漫画柜"
 
     private val base = "https://www.manhuagui.com"
 
@@ -81,7 +79,8 @@ class ManhuaguiSource : ComicSource {
         return ids.mapIndexed { index, cid -> ComicChapter(cid, "第 " + (index + 1) + " 话", index) }
     }
 
-    override suspend fun pageUrls(comicId: String, chapterId: String): List<String> = emptyList()
+    override suspend fun pageUrls(comicId: String, chapterId: String): List<String> =
+        ManhuaguiWebView.fetchImages("$base/comic/$comicId/$chapterId.html")
 }
 
 /** 动漫屋 dm5：页面由脚本渲染。 */
