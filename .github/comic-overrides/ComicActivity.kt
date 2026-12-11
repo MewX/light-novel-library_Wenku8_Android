@@ -8,6 +8,8 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 
 private const val TAG = "ComicNav"
 
@@ -49,6 +51,14 @@ class ComicActivity : ComponentActivity() {
                 }
             }
         })
+
+        // 自检入口（不改界面）：am start ... --es webtest true
+        if (intent?.getBooleanExtra("webtest", false) == true) {
+            lifecycleScope.launch {
+                val urls = ManhuaguiWebView.fetchImages("https://www.manhuagui.com/comic/1128/9771.html")
+                Log.d("WebTest", "images=" + urls.size + " first=" + (urls.firstOrNull() ?: "none"))
+            }
+        }
 
         setContent {
             ComicTheme {
