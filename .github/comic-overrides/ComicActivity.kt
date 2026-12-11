@@ -1,12 +1,15 @@
 package org.mewx.wenku8.comic
 
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
+
+private const val TAG = "ComicNav"
 
 internal sealed interface ComicRoute {
     data object Home : ComicRoute
@@ -25,6 +28,7 @@ class ComicActivity : ComponentActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                Log.d(TAG, "back pressed, route=" + route.value)
                 when (val current = route.value) {
                     is ComicRoute.Home -> {
                         isEnabled = false
@@ -48,26 +52,42 @@ class ComicActivity : ComponentActivity() {
 @Composable
 private fun ComicApp(route: MutableState<ComicRoute>) {
     val source = ComicSourceRegistry.active()
+    Log.d(TAG, "compose route=" + route.value)
 
     when (val current = route.value) {
         is ComicRoute.Home -> ComicHomeScreen(
             source = source,
-            onOpenComic = { route.value = ComicRoute.Detail(it) }
+            onOpenComic = {
+                Log.d(TAG, "row tapped, comic=" + it)
+                route.value = ComicRoute.Detail(it)
+            }
         )
 
         is ComicRoute.Detail -> ComicDetailScreen(
             source = source,
             comicId = current.comicId,
-            onBack = { route.value = ComicRoute.Home },
-            onOpenChapter = { chapterId -> route.value = ComicRoute.Reader(current.comicId, chapterId) }
+            onBack = {
+                Log.d(TAG, "detail back button")
+                route.value = ComicRoute.Home
+            },
+            onOpenChapter = {
+                Log.d(TAG, "chapter tapped, chapter=" + it)
+                route.value = ComicRoute.Reader(current.comicId, it)
+            }
         )
 
         is ComicRoute.Reader -> ComicReaderScreen(
             source = source,
             comicId = current.comicId,
             chapterId = current.chapterId,
-            onBack = { route.value = ComicRoute.Detail(current.comicId) },
-            onOpenChapter = { chapterId -> route.value = ComicRoute.Reader(current.comicId, chapterId) },
+            onBack = {
+                Log.d(TAG, "reader back button")
+                route.value = ComicRoute.Detail(current.comicId)
+            },
+            onOpenChapter = {
+                Log.d(TAG, "reader next/prev chapter=" + it)
+                route.value = ComicRoute.Reader(current.comicId, it)
+            },
             onOpenComic = { route.value = ComicRoute.Detail(it) }
         )
     }
