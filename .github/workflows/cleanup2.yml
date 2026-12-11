@@ -1,0 +1,26 @@
+name: Cleanup2
+
+on:
+  push:
+    paths:
+      - .github/workflows/cleanup2.yml
+
+permissions:
+  contents: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Remove redundant workflows
+        run: |
+          git config user.name "build-bot"
+          git config user.email "build-bot@users.noreply.github.com"
+          for f in build7.yml cleanup2.yml; do
+            git rm -f ".github/workflows/$f" || true
+          done
+          git commit -m "cleanup: keep only build8" || true
+          git push || true
+          ls -1 .github/workflows/
