@@ -1,6 +1,7 @@
 package org.mewx.wenku8.comic
 
 import android.widget.Toast
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,11 +12,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,7 +67,21 @@ fun ComicHomeScreen(source: ComicSource, onOpenComic: (String) -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                ComicSourceRegistry.all.forEach { s ->
+                    TextButton(onClick = {
+                        ComicStore.setActiveSource(s.id)
+                        sourceTick++
+                    }) {
+                        Text(if (s.id == sourceNow.id) "[" + shortSourceName(s.id) + "]" else shortSourceName(s.id))
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -170,4 +187,16 @@ fun ComicHomeScreen(source: ComicSource, onOpenComic: (String) -> Unit) {
             }
         }
     }
+}
+
+private fun shortSourceName(id: String): String = when (id) {
+    "demo" -> "演示"
+    "copymanga" -> "拷贝"
+    "manhuagui" -> "漫画柜"
+    "dm5" -> "动漫屋"
+    "baozimh" -> "包子"
+    "kox" -> "kox"
+    "bilibili" -> "B站"
+    "kuaikan" -> "快看"
+    else -> id
 }
