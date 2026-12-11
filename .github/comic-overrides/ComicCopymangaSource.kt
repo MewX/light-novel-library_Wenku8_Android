@@ -11,14 +11,15 @@ import java.net.URLEncoder
 /**
  * 拷贝漫画（mangacopy / copymanga）数据源。
  *
- * 端点来自其网页版 JS：
+ * 端点在网页版 JS 里逆向得到：
  *  - 搜索 /api/v3/search/comic?q=&limit=&offset=&platform=1
  *  - 详情 /api/v3/comic2/{path_word}?platform=1
  *  - 目录 /api/v3/comic/{path_word}/group/default/chapters
  *  - 图片 /api/v3/comic/{path_word}/chapter2/{uuid}
  *
  * 详情/目录/图片需要登录态（Authorization: Token xxx），且出口 IP 不能被风控，
- * 否则返回 code 210。token 由构建期注入（BuildConfig.COPYMANGA_TOKEN）。
+ * 否则返回 code 210。token 在 App 内输入（ComicStore.copymangaToken），
+ * 也可由构建期注入（BuildConfig.COPYMANGA_TOKEN）作为兜底。
  */
 class ComicCopymangaSource : ComicSource {
     override val id: String = ID
@@ -31,7 +32,11 @@ class ComicCopymangaSource : ComicSource {
     )
 
     private val token: String
-        get() = runCatching { org.mewx.wenku8.BuildConfig.COPYMANGA_TOKEN }.getOrDefault("")
+        get() {
+            val fromPrefs = ComicStore.copymangaToken()
+            if (fromPrefs.isNotBlank()) return fromPrefs
+            return runCatching { org.mewx.wenku8.BuildConfig.COPYMANGA_TOKEN }.getOrDefault("")
+        }
 
     private suspend fun getJson(pathAndQuery: String): JSONObject? = withContext(Dispatchers.IO) {
         for (base in hosts) {
@@ -168,8 +173,9 @@ class ComicCopymangaSource : ComicSource {
         private const val UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
-        fun hasToken(): Boolean = runCatching {
-            org.mewx.wenku8.BuildConfig.COPYMANGA_TOKEN.isNotBlank()
-        }.getOrDefault(false)
+        fun hasToken(): Boolean {
+            if (ComicStore.copymangaToken().isNotBlank()) return true
+            return runCatching { org.mewx.wenku8.BuildConfig.COPYMANGA_TOKEN.isNotBlank() }.getOrDefault(false)
+        }
     }
 }
