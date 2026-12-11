@@ -1,0 +1,107 @@
+name: Comic Build 9
+
+on:
+  push:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Ensure stable signing key and drop redundant workflows
+        run: |
+          set -e
+          mkdir -p .github/keys
+          if [ ! -f .github/keys/dsh.p12 ]; then
+            keytool -genkeypair -keystore .github/keys/dsh.p12 -storetype PKCS12 \
+              -storepass android -keypass android -alias dsh -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=DSH Comic Build, O=DSH, C=CN"
+          fi
+          git config user.name "build-bot"
+          git config user.email "build-bot@users.noreply.github.com"
+          git add -f .github/keys/dsh.p12
+          git rm -f .github/workflows/build7.yml .github/workflows/cleanup2.yml .github/workflows/build8.yml || true
+          git commit -m "chore: stable signing key; keep only build9 workflow" || true
+          git push || true
+          ls -1 .github/workflows/
+
+      - name: Apply patch overrides and rename package
+        working-directory: ./LightNovelLibrary
+        run: |
+          set -o pipefail
+          {
+            tar -xzf ../comicpatch.tgz
+            cp ../.github/comic-overrides/*.kt app-v2/src/main/java/org/mewx/wenku8/comic/
+            MAN=app-v2/src/main/AndroidManifest.xml
+            if ! grep -q comic.ComicActivity "$MAN"; then
+              awk 'BEGIN{done=0} index($0,"</application>") && !done { while ((getline line < "comic-manifest-snippet.xml") > 0) print line; done=1 } { print }' "$MAN" > m.tmp
+              mv m.tmp "$MAN"
+            fi
+            sed -i 's/applicationId "org.mewx.wenku8"/applicationId "org.mewx.wenku8.comic"/' app-v2/build.gradle
+            sed -i 's/"package_name": "org.mewx.wenku8"/"package_name": "org.mewx.wenku8.comic"/' app-v2/google-services.json
+            NAV=app-v2/src/main/java/org/mewx/wenku8/ui/navigation/AdaptiveMainScaffold.kt
+            sed -i 's|^        BookshelfScreen($|        val comicCtx = androidx.compose.ui.platform.LocalContext.current\n        BookshelfScreen(|' "$NAV"
+            sed -i 's|onNovelClicked = onNovelClicked,|onNovelClicked = { card -> if (card.aid >= 700000000) { comicCtx.startActivity(android.content.Intent().apply { setClassName(comicCtx.packageName, "org.mewx.wenku8.comic.ComicActivity"); putExtra("comic_aid", card.aid) }) } else onNovelClicked(card) },|' "$NAV"
+            sed -i 's|onNovelClickedWithOrigin = onNovelClickedWithOrigin,|onNovelClickedWithOrigin = { card, origin -> if (card.aid >= 700000000) { comicCtx.startActivity(android.content.Intent().apply { setClassName(comicCtx.packageName, "org.mewx.wenku8.comic.ComicActivity"); putExtra("comic_aid", card.aid) }) } else onNovelClickedWithOrigin?.invoke(card, origin) },|' "$NAV"
+            grep -c comic_aid "$NAV"
+          } 2>&1 | tee /tmp/build.log
+
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Assemble debug APK
+        working-directory: ./LightNovelLibrary
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          ./gradlew -Dorg.gradle.jvmargs="-Xmx3072M -Dkotlin.daemon.jvm.options=-Xmx1536M" --max-workers=2 --stacktrace :app-v2:assembleDefaultDebug 2>&1 | tee -a /tmp/build.log
+
+      - name: Re-sign with stable key
+        run: |
+          set -e
+          APK=$(find LightNovelLibrary/app-v2/build/outputs/apk -name "*.apk" | head -1)
+          echo "APK: $APK"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          echo "build-tools: $BT"
+          "$BT/apksigner" sign --ks .github/keys/dsh.p12 --ks-pass pass:android --key-pass pass:android --ks-key-alias dsh --out /tmp/app-stable.apk "$APK"
+          "$BT/apksigner" verify --print-certs /tmp/app-stable.apk | head -4
+          ls -l /tmp/app-stable.apk
+
+      - name: Save build log
+        if: always()
+        run: |
+          mkdir -p logs
+          tail -c 12000 /tmp/build.log > logs/last-build.log || echo "no log" > logs/last-build.log
+          git config user.name "build-bot"
+          git config user.email "build-bot@users.noreply.github.com"
+          git add -f logs/last-build.log
+          git commit -m "build log update" || true
+          git push || true
+
+      - name: Upload APK artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: comic-apk9
+          path: /tmp/app-stable.apk
+          if-no-files-found: warn
+
+      - name: Publish release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: comic9-${{ github.run_number }}
+          name: Comic build stable-sign ${{ github.run_number }}
+          files: /tmp/app-stable.apk
+          draft: false
+          prerelease: false
