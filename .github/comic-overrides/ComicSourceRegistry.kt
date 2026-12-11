@@ -9,6 +9,12 @@ object ComicSourceRegistry {
         if (sources.isNotEmpty()) return
         register(ComicDemoSource())
         register(ComicCopymangaSource())
+        register(ManhuaguiSource())
+        register(Dm5Source())
+        register(BaozimhSource())
+        register(KoxSource())
+        register(BilibiliMangaSource())
+        register(KuaikanSource())
     }
 
     fun register(source: ComicSource) {
