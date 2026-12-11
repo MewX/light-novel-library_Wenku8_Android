@@ -1,0 +1,85 @@
+name: Comic Build 7
+
+on:
+  push:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Restore stable debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
+
+      - name: Apply patch overrides and rename package
+        working-directory: ./LightNovelLibrary
+        run: |
+          set -o pipefail
+          {
+            tar -xzf ../comicpatch.tgz
+            cp ../.github/comic-overrides/*.kt app-v2/src/main/java/org/mewx/wenku8/comic/
+            MAN=app-v2/src/main/AndroidManifest.xml
+            if ! grep -q comic.ComicActivity "$MAN"; then
+              awk 'BEGIN{done=0} index($0,"</application>") && !done { while ((getline line < "comic-manifest-snippet.xml") > 0) print line; done=1 } { print }' "$MAN" > m.tmp
+              mv m.tmp "$MAN"
+            fi
+            sed -i 's/applicationId "org.mewx.wenku8"/applicationId "org.mewx.wenku8.comic"/' app-v2/build.gradle
+            sed -i 's/"package_name": "org.mewx.wenku8"/"package_name": "org.mewx.wenku8.comic"/' app-v2/google-services.json
+            NAV=app-v2/src/main/java/org/mewx/wenku8/ui/navigation/AdaptiveMainScaffold.kt
+            sed -i 's|^        BookshelfScreen($|        val comicCtx = androidx.compose.ui.platform.LocalContext.current\n        BookshelfScreen(|' "$NAV"
+            sed -i 's|onNovelClicked = onNovelClicked,|onNovelClicked = { card -> if (card.aid >= 700000000) { comicCtx.startActivity(android.content.Intent().apply { setClassName(comicCtx.packageName, "org.mewx.wenku8.comic.ComicActivity"); putExtra("comic_aid", card.aid) }) } else onNovelClicked(card) },|' "$NAV"
+            grep -n comicCtx "$NAV" | head -5
+            grep -n comic.ComicActivity "$MAN"
+          } 2>&1 | tee /tmp/build.log
+
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Assemble debug APK
+        working-directory: ./LightNovelLibrary
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          ./gradlew -Dorg.gradle.jvmargs="-Xmx3072M -Dkotlin.daemon.jvm.options=-Xmx1536M" --max-workers=2 --stacktrace :app-v2:assembleDefaultDebug 2>&1 | tee -a /tmp/build.log
+
+      - name: Save build log
+        if: always()
+        run: |
+          mkdir -p logs
+          tail -c 12000 /tmp/build.log > logs/last-build.log || echo "no log" > logs/last-build.log
+          git config user.name "build-bot"
+          git config user.email "build-bot@users.noreply.github.com"
+          git add -f logs/last-build.log
+          git commit -m "build log update" || true
+          git push || true
+
+      - name: Upload APK artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: comic-apk7
+          path: LightNovelLibrary/app-v2/build/outputs/apk/**/*.apk
+          if-no-files-found: warn
+
+      - name: Publish release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: comic7-${{ github.run_number }}
+          name: Comic build shelf-click-v2 ${{ github.run_number }}
+          files: LightNovelLibrary/app-v2/build/outputs/apk/*/debug/*.apk
+          draft: false
+          prerelease: false
