@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -36,15 +37,18 @@ fun ComicHomeScreen(source: ComicSource, onOpenComic: (String) -> Unit) {
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var syncing by remember { mutableStateOf(false) }
+    var tokenInput by remember { mutableStateOf(ComicStore.copymangaToken()) }
+    var sourceTick by remember { mutableStateOf(0) }
+    val sourceNow = remember(sourceTick) { ComicSourceRegistry.active() }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(query, source.id) {
+    LaunchedEffect(query, sourceNow.id, sourceTick) {
         loading = true
         error = null
         delay(180)
-        runCatching { source.search(query) }
+        runCatching { sourceNow.search(query) }
             .onSuccess { results = it }
             .onFailure { error = it.message ?: "搜索失败" }
         loading = false
@@ -56,7 +60,7 @@ fun ComicHomeScreen(source: ComicSource, onOpenComic: (String) -> Unit) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
             Text(text = "漫画阅读器", style = MaterialTheme.typography.headlineSmall)
             Text(
-                text = "数据源：" + source.name,
+                text = "数据源：" + sourceNow.name,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -75,7 +79,7 @@ fun ComicHomeScreen(source: ComicSource, onOpenComic: (String) -> Unit) {
                     syncing = true
                     scope.launch {
                         val count = runCatching {
-                            val all = source.search("")
+                            val all = sourceNow.search("")
                             ComicShelfBridge.addToOriginalShelf(
                                 context,
                                 all.map { s ->
@@ -102,6 +106,27 @@ fun ComicHomeScreen(source: ComicSource, onOpenComic: (String) -> Unit) {
             ) {
                 Text(if (syncing) "写入中…" else "写入原版书架（3D 书脊）")
             }
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = tokenInput,
+                    onValueChange = { tokenInput = it },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    label = { Text("拷贝漫画 Token（可留空）") }
+                )
+                Spacer(Modifier.width(8.dp))
+                FilledTonalButton(onClick = {
+                    ComicStore.setCopymangaToken(tokenInput)
+                    ComicStore.setActiveSource(if (tokenInput.isBlank()) "demo" else "copymanga")
+                    sourceTick++
+                    Toast.makeText(
+                        context,
+                        if (tokenInput.isBlank()) "已切回演示源" else "Token 已保存，已切到拷贝漫画",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }) { Text("保存") }
+            }
         }
 
         when {
@@ -127,7 +152,11 @@ fun ComicHomeScreen(source: ComicSource, onOpenComic: (String) -> Unit) {
                 }
                 item { ComicSectionTitle(if (query.isBlank()) "全部作品" else "搜索结果") }
                 if (results.isEmpty()) {
-                    item { ComicEmptyHint("没有找到匹配的作品") }
+                    item {
+                        ComicEmptyHint(
+                            if (sourceNow.id == "copymanga") "没有结果：可能被风控或 token 失效" else "没有找到匹配的作品"
+                        )
+                    }
                 } else {
                     items(results.size) { i ->
                         val comic = results[i]
