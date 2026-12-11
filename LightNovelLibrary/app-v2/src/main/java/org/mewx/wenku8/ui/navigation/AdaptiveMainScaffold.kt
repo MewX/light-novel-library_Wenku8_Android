@@ -415,6 +415,7 @@ fun AdaptiveMainScaffold(
     donorEntitlementRepository: DonorEntitlementRepository? = null,
     donorEntryMode: DonorEntryMode = DonorEntryMode.fromConfigValue(),
     onDonorHideAdsChanged: (Boolean) -> Unit = {},
+    onDonorInAppUpdateChanged: (Boolean) -> Unit = {},
     onDonorCardCollapsedChanged: (Boolean) -> Unit = {},
     serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository? = null,
     appUpdateCoordinator: AppUpdateCoordinator? = null,
@@ -1709,6 +1710,7 @@ fun AdaptiveMainScaffold(
                                                 donorEntitlementRepository = donorEntitlementRepository,
                                                 donorEntryMode = donorEntryMode,
                                                 onDonorHideAdsChanged = onDonorHideAdsChanged,
+                                                onDonorInAppUpdateChanged = onDonorInAppUpdateChanged,
                                                 onDonorCardCollapsedChanged = onDonorCardCollapsedChanged,
                                                 onOpenDonorVerificationSheet = { isDonorVerificationSheetOpen = true },
                                                 serverNoticeAndUpdateRepository = serverNoticeAndUpdateRepository,
@@ -1886,6 +1888,7 @@ fun AdaptiveMainScaffold(
                                                     donorEntitlementRepository = donorEntitlementRepository,
                                                     donorEntryMode = donorEntryMode,
                                                     onDonorHideAdsChanged = onDonorHideAdsChanged,
+                                                    onDonorInAppUpdateChanged = onDonorInAppUpdateChanged,
                                                     onDonorCardCollapsedChanged = onDonorCardCollapsedChanged,
                                                     onOpenDonorVerificationSheet = { isDonorVerificationSheetOpen = true },
                                                     serverNoticeAndUpdateRepository = serverNoticeAndUpdateRepository,
@@ -2293,6 +2296,7 @@ fun AdaptiveMainScaffold(
                 onActivated = { activated ->
                     isDonorVerificationSheetOpen = false
                     onDonorHideAdsChanged(true)
+                    onDonorInAppUpdateChanged(true)
                     onDonorCardCollapsedChanged(false)
                     val msgRes = if (activated.evictedOldestDevice) {
                         R.string.donor_activated_evicted_snackbar
@@ -2584,6 +2588,7 @@ private fun MainDestinationBody(
     donorEntitlementRepository: DonorEntitlementRepository?,
     donorEntryMode: DonorEntryMode,
     onDonorHideAdsChanged: (Boolean) -> Unit,
+    onDonorInAppUpdateChanged: (Boolean) -> Unit,
     onDonorCardCollapsedChanged: (Boolean) -> Unit,
     onOpenDonorVerificationSheet: () -> Unit,
     serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository?,
@@ -2766,6 +2771,7 @@ private fun MainDestinationBody(
             donorEntitlementRepository = donorEntitlementRepository,
             donorEntryMode = donorEntryMode,
             onDonorHideAdsChanged = onDonorHideAdsChanged,
+            onDonorInAppUpdateChanged = onDonorInAppUpdateChanged,
             onDonorCardCollapsedChanged = onDonorCardCollapsedChanged,
             onOpenDonorVerificationSheet = onOpenDonorVerificationSheet,
             serverNoticeAndUpdateRepository = serverNoticeAndUpdateRepository,

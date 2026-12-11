@@ -3,6 +3,7 @@ package org.mewx.wenku8.data.update
 import android.content.Context
 import com.google.android.play.core.appupdate.AppUpdateManagerFactory
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.StateFlow
 import okhttp3.Call
 import org.mewx.wenku8.data.local.preferences.UserPreferencesRepository
 import org.mewx.wenku8.data.remote.diagnostics.RelayRouteController
@@ -24,6 +25,8 @@ object ChannelAppUpdateFactory {
         directGetCallFactory: Call.Factory,
         @Suppress("UNUSED_PARAMETER")
         relayRouteController: RelayRouteController,
+        @Suppress("UNUSED_PARAMETER")
+        inAppDownloadEligibleFlow: StateFlow<Boolean>,
     ): AppUpdateCoordinator = PlayStoreAppUpdateCoordinator(
         appUpdateManager = AppUpdateManagerFactory.create(context.applicationContext),
         userPreferencesRepository = userPreferencesRepository,

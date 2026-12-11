@@ -459,4 +459,51 @@ class DonorComponentsAndEntryTest {
         composeRule.onNodeWithTag(DonorProfileTestTags.ACCOUNT_COMPACT_BADGE).assertIsDisplayed()
         composeRule.onNodeWithContentDescription("1 个太阳 1 颗星星").assertIsDisplayed()
     }
+
+    @Test
+    fun `DonorHonorCard shows compact in-app update switch on direct builds and hides it in neutral mode`() {
+        var hideAds by mutableStateOf(true)
+        var inAppUpdate by mutableStateOf(true)
+        var entryMode by mutableStateOf(DonorEntryMode.VISIBLE)
+        var showInAppUpdate by mutableStateOf(true)
+
+        composeRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.CLASSIC_BLUE) {
+                DonorHonorCard(
+                    state = sampleVerified(serverCount = 4),
+                    hideAdsEnabled = hideAds,
+                    entryMode = entryMode,
+                    onHideAdsChanged = { hideAds = it },
+                    showInAppUpdateOption = showInAppUpdate,
+                    inAppUpdateEnabled = inAppUpdate,
+                    onInAppUpdateChanged = { inAppUpdate = it },
+                    onRefreshLease = { RenewLeaseOutcome.SkippedNotDue },
+                    onLogoutConfirmed = {},
+                )
+            }
+        }
+
+        // Direct build (`VISIBLE` + `showInAppUpdateOption = true`): both switches rendered & toggleable
+        composeRule.onNodeWithTag(DonorProfileTestTags.HIDE_ADS_SWITCH).assertIsDisplayed().assertIsOn()
+        composeRule.onNodeWithTag(DonorProfileTestTags.IN_APP_UPDATE_SWITCH).assertIsDisplayed().assertIsOn()
+        composeRule.onNodeWithText("应用内一键更新").assertIsDisplayed()
+        composeRule.onNodeWithText("新版本支持应用内加速下载与一键安装").assertIsDisplayed()
+
+        composeRule.onNodeWithTag(DonorProfileTestTags.IN_APP_UPDATE_SWITCH).performClick()
+        assertFalse(inAppUpdate)
+        composeRule.onNodeWithTag(DonorProfileTestTags.IN_APP_UPDATE_SWITCH).assertIsOff()
+        composeRule.onNodeWithText("检测到更新时将打开官网浏览器下载").assertIsDisplayed()
+
+        // Play Store / neutral mode never surfaces the direct APK update toggle
+        entryMode = DonorEntryMode.HIDDEN_GESTURE
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(DonorProfileTestTags.HIDE_ADS_SWITCH).assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag(DonorProfileTestTags.IN_APP_UPDATE_SWITCH).fetchSemanticsNodes().size)
+
+        // Explicit `showInAppUpdateOption = false` also hides it in VISIBLE mode
+        entryMode = DonorEntryMode.VISIBLE
+        showInAppUpdate = false
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag(DonorProfileTestTags.IN_APP_UPDATE_SWITCH).fetchSemanticsNodes().size)
+    }
 }

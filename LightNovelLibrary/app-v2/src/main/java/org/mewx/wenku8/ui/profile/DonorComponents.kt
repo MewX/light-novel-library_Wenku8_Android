@@ -49,6 +49,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -126,6 +127,7 @@ object DonorProfileTestTags {
     const val RANK_EMBLEM_ROW = "donor_rank_emblem_row"
     const val SERVER_COUNT_TEXT = "donor_server_count_text"
     const val HIDE_ADS_SWITCH = "donor_hide_ads_switch"
+    const val IN_APP_UPDATE_SWITCH = "donor_in_app_update_switch"
     const val REFRESH_BUTTON = "donor_refresh_button"
     const val REFRESH_FEEDBACK_TEXT = "donor_refresh_feedback_text"
     const val LOGOUT_BUTTON = "donor_logout_button"
@@ -737,6 +739,9 @@ fun DonorHonorCard(
     modifier: Modifier = Modifier,
     isCollapsed: Boolean = false,
     onCollapsedChanged: (Boolean) -> Unit = {},
+    showInAppUpdateOption: Boolean = false,
+    inAppUpdateEnabled: Boolean = true,
+    onInAppUpdateChanged: (Boolean) -> Unit = {},
 ) {
     val isEink = LocalEinkMode.current
     val scope = rememberCoroutineScope()
@@ -883,9 +888,9 @@ fun DonorHonorCard(
                         Modifier
                             .padding(5.dp)
                             .border(0.75.dp, Color.Black, innerBookplateShape)
-                            .padding(14.dp)
+                            .padding(12.dp)
                     } else {
-                        Modifier.padding(18.dp)
+                        Modifier.padding(16.dp)
                     },
                 ),
         ) {
@@ -976,7 +981,7 @@ fun DonorHonorCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             // 2. Hero Server Count + Luminous QQ Vector Emblem Showcase Tray
             Text(
@@ -989,7 +994,7 @@ fun DonorHonorCard(
                 modifier = Modifier.testTag(DonorProfileTestTags.SERVER_COUNT_TEXT),
             )
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             Box(
                 modifier = Modifier
@@ -1000,7 +1005,7 @@ fun DonorHonorCard(
                         color = if (isEink) Color.Black else palette.badgeTrayBorder,
                         shape = RoundedCornerShape(14.dp),
                     )
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
             ) {
                 DonorRankEmblemRow(
                     serverCount = state.serverCount,
@@ -1010,7 +1015,7 @@ fun DonorHonorCard(
                 )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             // 3. Verified Identity & Device Quota Line
             Text(
@@ -1028,12 +1033,12 @@ fun DonorHonorCard(
                 overflow = TextOverflow.Ellipsis,
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // 4. Frosted Control Dock (User-Controlled Ad Switch)
+            // 4. Frosted Control Dock (Compact Optional Supporter Perk Switches)
+            val showDirectUpdateToggle = showInAppUpdateOption && !entryMode.isNeutralCopyOnly
             val dockShape = RoundedCornerShape(14.dp)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(dockShape)
@@ -1043,59 +1048,67 @@ fun DonorHonorCard(
                         color = if (isEink) Color.Black else palette.dockBorder,
                         shape = dockShape,
                     )
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(
+                        horizontal = 14.dp,
+                        vertical = if (showDirectUpdateToggle) 4.dp else 8.dp,
+                    ),
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(
-                            if (entryMode.isNeutralCopyOnly) {
-                                R.string.donor_hidden_hide_banners_switch_title
-                            } else {
-                                R.string.donor_hide_ads_switch_title
-                            },
-                        ),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = primaryTextColor,
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = stringResource(
-                            when {
-                                entryMode.isNeutralCopyOnly && hideAdsEnabled ->
-                                    R.string.donor_hidden_hide_banners_on_desc
-                                entryMode.isNeutralCopyOnly ->
-                                    R.string.donor_hidden_hide_banners_off_desc
-                                hideAdsEnabled -> R.string.donor_hide_ads_on_desc
-                                else -> R.string.donor_hide_ads_off_desc
-                            },
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = secondaryTextColor,
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Switch(
+                DonorControlDockToggleRow(
+                    title = stringResource(
+                        if (entryMode.isNeutralCopyOnly) {
+                            R.string.donor_hidden_hide_banners_switch_title
+                        } else {
+                            R.string.donor_hide_ads_switch_title
+                        },
+                    ),
+                    description = stringResource(
+                        when {
+                            entryMode.isNeutralCopyOnly && hideAdsEnabled ->
+                                R.string.donor_hidden_hide_banners_on_desc
+                            entryMode.isNeutralCopyOnly ->
+                                R.string.donor_hidden_hide_banners_off_desc
+                            hideAdsEnabled -> R.string.donor_hide_ads_on_desc
+                            else -> R.string.donor_hide_ads_off_desc
+                        },
+                    ),
                     checked = hideAdsEnabled,
                     onCheckedChange = onHideAdsChanged,
-                    colors = if (isEink) {
-                        SwitchDefaults.colors()
-                    } else {
-                        SwitchDefaults.colors(
-                            checkedThumbColor = Color(0xFF1F1600),
-                            checkedTrackColor = palette.accentGold,
-                            checkedBorderColor = palette.accentGold,
-                            uncheckedThumbColor = Color(0xFFE2E8F0),
-                            uncheckedTrackColor = Color(0x44FFFFFF),
-                            uncheckedBorderColor = Color(0x66FFFFFF),
-                        )
-                    },
-                    modifier = Modifier.testTag(DonorProfileTestTags.HIDE_ADS_SWITCH),
+                    switchTestTag = DonorProfileTestTags.HIDE_ADS_SWITCH,
+                    primaryTextColor = primaryTextColor,
+                    secondaryTextColor = secondaryTextColor,
+                    accentGold = palette.accentGold,
+                    isEink = isEink,
+                    rowVerticalPadding = if (showDirectUpdateToggle) 6.dp else 2.dp,
                 )
+
+                if (showDirectUpdateToggle) {
+                    HorizontalDivider(
+                        thickness = 0.75.dp,
+                        color = if (isEink) Color.Black.copy(alpha = 0.35f) else palette.dockBorder,
+                    )
+                    DonorControlDockToggleRow(
+                        title = stringResource(R.string.donor_in_app_update_switch_title),
+                        description = stringResource(
+                            if (inAppUpdateEnabled) {
+                                R.string.donor_in_app_update_on_desc
+                            } else {
+                                R.string.donor_in_app_update_off_desc
+                            },
+                        ),
+                        checked = inAppUpdateEnabled,
+                        onCheckedChange = onInAppUpdateChanged,
+                        switchTestTag = DonorProfileTestTags.IN_APP_UPDATE_SWITCH,
+                        primaryTextColor = primaryTextColor,
+                        secondaryTextColor = secondaryTextColor,
+                        accentGold = palette.accentGold,
+                        isEink = isEink,
+                        rowVerticalPadding = 6.dp,
+                    )
+                }
             }
 
             refreshFeedbackResId?.let { resId ->
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.testTag(DonorProfileTestTags.REFRESH_FEEDBACK_TEXT),
@@ -1115,7 +1128,7 @@ fun DonorHonorCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             // 5. Compact Footer Actions
             FlowRow(
@@ -1193,7 +1206,7 @@ fun DonorHonorCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = stringResource(
                     if (entryMode.isNeutralCopyOnly) {
@@ -1239,6 +1252,62 @@ fun DonorHonorCard(
                     Text(text = stringResource(R.string.action_cancel))
                 }
             },
+        )
+    }
+}
+
+@Composable
+private fun DonorControlDockToggleRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    switchTestTag: String,
+    primaryTextColor: Color,
+    secondaryTextColor: Color,
+    accentGold: Color,
+    isEink: Boolean,
+    rowVerticalPadding: Dp,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = rowVerticalPadding),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = primaryTextColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.height(1.dp))
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.sp),
+                color = secondaryTextColor,
+            )
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = if (isEink) {
+                SwitchDefaults.colors()
+            } else {
+                SwitchDefaults.colors(
+                    checkedThumbColor = Color(0xFF1F1600),
+                    checkedTrackColor = accentGold,
+                    checkedBorderColor = accentGold,
+                    uncheckedThumbColor = Color(0xFFE2E8F0),
+                    uncheckedTrackColor = Color(0x44FFFFFF),
+                    uncheckedBorderColor = Color(0x66FFFFFF),
+                )
+            },
+            modifier = Modifier.testTag(switchTestTag),
         )
     }
 }

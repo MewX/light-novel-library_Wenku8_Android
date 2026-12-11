@@ -727,6 +727,9 @@
     <string name="donor_hide_ads_switch_title">隐藏广告横幅</string>
     <string name="donor_hide_ads_on_desc">已关闭全部页面广告横幅，享受纯净阅读</string>
     <string name="donor_hide_ads_off_desc">感谢您继续展示广告支持服务器运行，赞助者身份保持有效</string>
+    <string name="donor_in_app_update_switch_title">应用内一键更新</string>
+    <string name="donor_in_app_update_on_desc">新版本支持应用内加速下载与一键安装</string>
+    <string name="donor_in_app_update_off_desc">检测到更新时将打开官网浏览器下载</string>
     <string name="donor_refresh_action">刷新贡献</string>
     <string name="donor_refresh_success">已同步最新贡献状态</string>
     <string name="donor_refresh_offline_fallback">暂无法连接服务器，将继续使用本机离线凭证</string>

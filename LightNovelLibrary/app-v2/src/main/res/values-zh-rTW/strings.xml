@@ -727,6 +727,9 @@
     <string name="donor_hide_ads_switch_title">隱藏廣告橫幅</string>
     <string name="donor_hide_ads_on_desc">已關閉全部頁面廣告橫幅，享受純淨閱讀</string>
     <string name="donor_hide_ads_off_desc">感謝您繼續顯示廣告支持伺服器運作，贊助者身分保持有效</string>
+    <string name="donor_in_app_update_switch_title">應用程式內一鍵更新</string>
+    <string name="donor_in_app_update_on_desc">新版本支援應用程式內加速下載與一鍵安裝</string>
+    <string name="donor_in_app_update_off_desc">偵測到更新時將開啟官網瀏覽器下載</string>
     <string name="donor_refresh_action">重新整理貢獻</string>
     <string name="donor_refresh_success">已同步最新貢獻狀態</string>
     <string name="donor_refresh_offline_fallback">暫無法連線伺服器，將繼續使用本機離線憑證</string>

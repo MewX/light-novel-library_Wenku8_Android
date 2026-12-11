@@ -219,6 +219,7 @@ fun ProfileAndStudioScreen(
     donorEntitlementRepository: DonorEntitlementRepository? = null,
     donorEntryMode: DonorEntryMode = DonorEntryMode.fromConfigValue(),
     onDonorHideAdsChanged: (Boolean) -> Unit = {},
+    onDonorInAppUpdateChanged: (Boolean) -> Unit = {},
     onDonorCardCollapsedChanged: (Boolean) -> Unit = {},
     onOpenDonorVerificationSheet: () -> Unit = {},
     serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository? = null,
@@ -432,6 +433,9 @@ fun ProfileAndStudioScreen(
                     isCollapsed = preferences.donorCardCollapsed,
                     onCollapsedChanged = onDonorCardCollapsedChanged,
                     onHideAdsChanged = onDonorHideAdsChanged,
+                    showInAppUpdateOption = !isPlayStoreChannel && !donorEntryMode.isNeutralCopyOnly,
+                    inAppUpdateEnabled = preferences.donorInAppUpdateEnabled,
+                    onInAppUpdateChanged = onDonorInAppUpdateChanged,
                     onRefreshLease = { donorEntitlementRepository.renewIfDue(force = true) },
                     onLogoutConfirmed = { donorEntitlementRepository.logoutDevice() },
                 )

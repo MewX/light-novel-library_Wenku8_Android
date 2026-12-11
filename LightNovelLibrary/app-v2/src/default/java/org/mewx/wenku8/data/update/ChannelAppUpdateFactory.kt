@@ -2,6 +2,7 @@ package org.mewx.wenku8.data.update
 
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.StateFlow
 import okhttp3.Call
 import org.mewx.wenku8.data.local.preferences.UserPreferencesRepository
 import org.mewx.wenku8.data.remote.diagnostics.RelayRouteController
@@ -20,6 +21,7 @@ object ChannelAppUpdateFactory {
         applicationScope: CoroutineScope,
         directGetCallFactory: Call.Factory,
         relayRouteController: RelayRouteController,
+        inAppDownloadEligibleFlow: StateFlow<Boolean>,
     ): AppUpdateCoordinator {
         val platformBridge = AndroidDirectApkVerifierAndInstaller(context.applicationContext)
         val downloader = DirectApkDownloader(
@@ -32,6 +34,7 @@ object ChannelAppUpdateFactory {
             apkDownloader = downloader,
             platformBridge = platformBridge,
             routeHelper = RelayRouteControllerDirectHelper(relayRouteController),
+            inAppDownloadEligibleFlow = inAppDownloadEligibleFlow,
             coordinatorScope = applicationScope,
         )
     }

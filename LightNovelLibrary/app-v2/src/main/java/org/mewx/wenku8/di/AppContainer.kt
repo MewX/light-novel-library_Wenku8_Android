@@ -399,6 +399,26 @@ class AppContainer(context: Context) {
         )
     }
 
+    /**
+     * Effective direct-channel in-app APK update eligibility: enabled ONLY when the current
+     * installation holds a verified supporter lease AND the supporter keeps in-app updates on.
+     * Ignored completely by the `playstore` flavor's [ChannelAppUpdateFactory].
+     */
+    val effectiveDirectInAppUpdateEnabled: StateFlow<Boolean> by lazy {
+        combine(
+            donorEntitlementRepository.state,
+            userPreferencesRepository.preferencesFlow
+                .map { it.donorInAppUpdateEnabled }
+                .distinctUntilChanged(),
+        ) { donorState, enabled ->
+            (donorState is DonorEntitlementState.Verified) && enabled
+        }.stateIn(
+            scope = applicationScope,
+            started = SharingStarted.Eagerly,
+            initialValue = false,
+        )
+    }
+
     val serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository by lazy {
         ServerNoticeAndUpdateRepository(
             transport = wenkuTransport,
@@ -414,6 +434,7 @@ class AppContainer(context: Context) {
             applicationScope = applicationScope,
             directGetCallFactory = sharedDirectGetCallFactory,
             relayRouteController = relayRouteController,
+            inAppDownloadEligibleFlow = effectiveDirectInAppUpdateEnabled,
         )
     }
 

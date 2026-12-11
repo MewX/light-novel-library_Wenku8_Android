@@ -289,6 +289,7 @@ data class Wenku8UserPreferences(
     val ttsPauseOnAudioFocusLoss: Boolean = true,
     val ttsMediaSkipAction: TtsMediaSkipAction = TtsMediaSkipAction.SENTENCE,
     val donorHideAdsEnabled: Boolean = true,
+    val donorInAppUpdateEnabled: Boolean = true,
     val donorCardCollapsed: Boolean = false,
 ) {
     val isBuiltinSerifFont: Boolean
@@ -415,6 +416,10 @@ class UserPreferencesRepository(
 
     suspend fun setDonorHideAdsEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.DONOR_HIDE_ADS_ENABLED] = enabled }
+    }
+
+    suspend fun setDonorInAppUpdateEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.DONOR_IN_APP_UPDATE_ENABLED] = enabled }
     }
 
     suspend fun setDonorCardCollapsed(collapsed: Boolean) {
@@ -1034,6 +1039,7 @@ class UserPreferencesRepository(
                 default = TtsMediaSkipAction.SENTENCE,
             ),
             donorHideAdsEnabled = prefs[Keys.DONOR_HIDE_ADS_ENABLED] ?: true,
+            donorInAppUpdateEnabled = prefs[Keys.DONOR_IN_APP_UPDATE_ENABLED] ?: true,
             donorCardCollapsed = prefs[Keys.DONOR_CARD_COLLAPSED] ?: false,
         )
     }
@@ -1104,6 +1110,7 @@ class UserPreferencesRepository(
         val TTS_PAUSE_ON_AUDIO_FOCUS_LOSS = booleanPreferencesKey("tts_pause_on_audio_focus_loss")
         val TTS_MEDIA_SKIP_ACTION = stringPreferencesKey("tts_media_skip_action")
         val DONOR_HIDE_ADS_ENABLED = booleanPreferencesKey("donor_hide_ads_enabled")
+        val DONOR_IN_APP_UPDATE_ENABLED = booleanPreferencesKey("donor_in_app_update_enabled")
         val DONOR_CARD_COLLAPSED = booleanPreferencesKey("donor_card_collapsed")
     }
 

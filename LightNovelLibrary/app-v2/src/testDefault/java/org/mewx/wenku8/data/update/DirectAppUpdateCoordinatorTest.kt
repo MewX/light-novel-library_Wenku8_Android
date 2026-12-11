@@ -561,6 +561,90 @@ class DirectAppUpdateCoordinatorTest {
             assertEquals(ServerNoticeAndUpdateRepository.BLOG_DOWNLOAD_URL, requiredPrompt.downloadPageUrl)
         }
 
+    @Test
+    fun donorEligibilityGatesInAppDownloadAndReactsLiveToToggleAndLogout() =
+        runTest(UnconfinedTestDispatcher()) {
+            val updatesDir = tempFolder.newFolder("donor_gate_updates")
+            val downloadedApk = File(updatesDir, "verified.apk").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val bridge = FakePlatformBridge(updatesDir)
+            var downloadCalls = 0
+            val downloader = DirectApkDownloadGateway { _, _ ->
+                downloadCalls++
+                DirectApkDownloadOutcome.Success(downloadedApk, 114, sampleSha256, 12_567_147L)
+            }
+            val transport = FakeVersionTransport(
+                onGet = { url ->
+                    if (url == ServerNoticeAndUpdateRepository.UPDATE_MANIFEST_URL) {
+                        manifestJson(versionCode = 114, versionName = "2.3.1").toByteArray(StandardCharsets.UTF_8)
+                    } else {
+                        null
+                    }
+                },
+                onHead = { url -> HeadResourceResult(200, 12_567_147L, url) },
+            )
+            val noticeRepo = ServerNoticeAndUpdateRepository(
+                transport = transport,
+                assetRootsProvider = { emptyList() },
+                ioDispatcher = UnconfinedTestDispatcher(),
+            )
+            val prefsRepo = createPrefs(this, "donor_gate_prefs")
+            assertTrue(prefsRepo.preferencesFlow.first().donorInAppUpdateEnabled)
+            prefsRepo.setDonorInAppUpdateEnabled(false)
+            assertFalse(prefsRepo.preferencesFlow.first().donorInAppUpdateEnabled)
+            prefsRepo.setDonorInAppUpdateEnabled(true)
+            assertTrue(prefsRepo.preferencesFlow.first().donorInAppUpdateEnabled)
+
+            val eligibleFlow = MutableStateFlow(false)
+            val coordinator = DirectAppUpdateCoordinator(
+                serverNoticeAndUpdateRepository = noticeRepo,
+                userPreferencesRepository = prefsRepo,
+                apkDownloader = downloader,
+                platformBridge = bridge,
+                inAppDownloadEligibleFlow = eligibleFlow,
+                coordinatorScope = backgroundScope,
+                ioDispatcher = UnconfinedTestDispatcher(),
+                currentVersionCode = 113,
+            )
+
+            // 1. Ineligible (non-donor or toggle OFF): keeps release notes & browser URL, disables in-app download
+            coordinator.checkForUpdate(isUserInitiated = true)
+            val browserOnlyState = coordinator.uiState.value as AppUpdateUiState.UpdateAvailable
+            assertFalse(browserOnlyState.supportsInAppDownload)
+            assertEquals("2.3.1", browserOnlyState.versionName)
+            assertEquals("修复若干问题", browserOnlyState.releaseNotesSc)
+            val browserOnlyPrompt = coordinator.pendingAutoPrompt.value as AppUpdateAutoPrompt.DirectDownloadDialog
+            assertFalse(browserOnlyPrompt.supportsInAppDownload)
+            assertFalse(coordinator.startDirectUpdateDownload())
+            assertEquals(0, downloadCalls)
+
+            // 2. Eligibility turns ON (donor verifies or flips switch ON): upgrades UI & prompt live
+            eligibleFlow.value = true
+            val upgradedState = coordinator.uiState.value as AppUpdateUiState.UpdateAvailable
+            assertTrue(upgradedState.supportsInAppDownload)
+            val upgradedPrompt = coordinator.pendingAutoPrompt.value as AppUpdateAutoPrompt.DirectDownloadDialog
+            assertTrue(upgradedPrompt.supportsInAppDownload)
+
+            // 3. Donor triggers in-app download -> ReadyToInstall
+            assertTrue(coordinator.startDirectUpdateDownload())
+            assertEquals(1, downloadCalls)
+            assertEquals(AppUpdateUiState.ReadyToInstall, coordinator.uiState.value)
+
+            // 4. Eligibility turns OFF (toggle OFF or logout): immediately downgrades out of ReadyToInstall
+            eligibleFlow.value = false
+            val downgradedState = coordinator.uiState.value as AppUpdateUiState.UpdateAvailable
+            assertFalse(downgradedState.supportsInAppDownload)
+            coordinator.completeUpdate()
+            assertTrue(bridge.launchedInstallerFiles.isEmpty())
+
+            // 5. HTTP 426 while ineligible -> RequiredUpgradeDialog(supportsInAppDownload = false), then upgrades live
+            coordinator.onServerUpgradeRequired(minVersionCode = 115, minVersionName = "2.3.2")
+            val reqOff = coordinator.pendingAutoPrompt.value as AppUpdateAutoPrompt.RequiredUpgradeDialog
+            assertFalse(reqOff.supportsInAppDownload)
+            eligibleFlow.value = true
+            val reqOn = coordinator.pendingAutoPrompt.value as AppUpdateAutoPrompt.RequiredUpgradeDialog
+            assertTrue(reqOn.supportsInAppDownload)
+        }
+
     private class FakeVersionTransport(
         private val onGet: (String) -> ByteArray?,
         private val onHead: (String) -> HeadResourceResult? = { null },

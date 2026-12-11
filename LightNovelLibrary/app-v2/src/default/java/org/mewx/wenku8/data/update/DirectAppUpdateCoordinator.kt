@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -83,6 +84,7 @@ class DirectAppUpdateCoordinator(
     private val apkDownloader: DirectApkDownloadGateway? = null,
     private val platformBridge: DirectApkPlatformBridge? = null,
     private val routeHelper: DirectUpdateRouteHelper? = null,
+    private val inAppDownloadEligibleFlow: StateFlow<Boolean> = MutableStateFlow(true),
     private val coordinatorScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val currentVersionCode: Int = BuildConfig.VERSION_CODE,
@@ -126,6 +128,9 @@ class DirectAppUpdateCoordinator(
     @Volatile
     private var routeRetryObserverJob: Job? = null
 
+    @Volatile
+    private var eligibilityObserverJob: Job? = null
+
     private val hasArmedSilentRouteRetry = AtomicBoolean(false)
     private val hasCleanedStaleOnStartup = AtomicBoolean(false)
 
@@ -133,6 +138,11 @@ class DirectAppUpdateCoordinator(
         if (platformBridge != null) {
             coordinatorScope.launch(ioDispatcher) {
                 reconcileDiskState(allowAutoInstallFromPendingMarker = false)
+            }
+        }
+        eligibilityObserverJob = coordinatorScope.launch(ioDispatcher) {
+            inAppDownloadEligibleFlow.drop(1).collect { eligible ->
+                onInAppDownloadEligibilityChanged(eligible)
             }
         }
     }
@@ -235,7 +245,8 @@ class DirectAppUpdateCoordinator(
                 val release = result.releaseInfo
                 cachedReleaseInfo = release
                 // If user already downloaded this exact (or newer) version, keep ReadyToInstall!
-                if (previousReadyApk != null &&
+                if (isInAppDownloadEligible() &&
+                    previousReadyApk != null &&
                     previousReadyApk.isFile &&
                     previousReadyVersion >= result.latestVersionCode
                 ) {
@@ -270,7 +281,11 @@ class DirectAppUpdateCoordinator(
             }
 
             AppVersionCheckResult.NetworkOrParseFailure -> {
-                if (previousReadyApk != null && previousReadyApk.isFile && previousReadyVersion > currentVersionCode) {
+                if (isInAppDownloadEligible() &&
+                    previousReadyApk != null &&
+                    previousReadyApk.isFile &&
+                    previousReadyVersion > currentVersionCode
+                ) {
                     _uiState.value = AppUpdateUiState.ReadyToInstall
                 } else {
                     _uiState.value = AppUpdateUiState.Failed(
@@ -291,6 +306,7 @@ class DirectAppUpdateCoordinator(
     override fun startFlexibleUpdate(launcher: ActivityResultLauncher<IntentSenderRequest>): Boolean = false
 
     override fun startDirectUpdateDownload(): Boolean {
+        if (!isInAppDownloadEligible()) return false
         val downloader = apkDownloader ?: return false
         val bridge = platformBridge ?: return false
         if (_uiState.value is AppUpdateUiState.Downloading) return true
@@ -357,6 +373,7 @@ class DirectAppUpdateCoordinator(
     override suspend fun onUpdateFlowResult(resultCode: Int) = Unit
 
     override fun completeUpdate() {
+        if (!isInAppDownloadEligible()) return
         val bridge = platformBridge ?: return
         var apkFile = readyApkFile
         var apkVersion = readyApkVersionCode
@@ -423,10 +440,11 @@ class DirectAppUpdateCoordinator(
             cached?.versionCode ?: 0,
         )
         val downloadUrl = cached?.releasePageUrl ?: ServerNoticeAndUpdateRepository.BLOG_DOWNLOAD_URL
-        // If we have an APK downloader wired, even when `cached` isn't fetched yet we can fetch
-        // `update.json` on tap inside `startDirectUpdateDownload()` — unless a prior manifest
-        // already proved in-app download isn't supported.
-        val supportsInApp = apkDownloader != null &&
+        // If we have an APK downloader wired and the user is eligible for in-app downloads, even
+        // when `cached` isn't fetched yet we can fetch `update.json` on tap inside
+        // `startDirectUpdateDownload()` — unless a prior manifest already proved it isn't supported.
+        val supportsInApp = isInAppDownloadEligible() &&
+            apkDownloader != null &&
             platformBridge != null &&
             (cached == null || cached.supportsInAppDownload)
 
@@ -472,6 +490,8 @@ class DirectAppUpdateCoordinator(
         activeDownloadJob = null
         routeRetryObserverJob?.cancel()
         routeRetryObserverJob = null
+        eligibilityObserverJob?.cancel()
+        eligibilityObserverJob = null
     }
 
     private suspend fun runDirectDownloadPipeline(
@@ -634,6 +654,13 @@ class DirectAppUpdateCoordinator(
                 )
             }
 
+            if (!isInAppDownloadEligible()) {
+                if (_uiState.value is AppUpdateUiState.ReadyToInstall) {
+                    restoreUpdateAvailableOrIdle()
+                }
+                return@withContext
+            }
+
             if (_uiState.value !is AppUpdateUiState.Downloading) {
                 val cached = bridge.findLatestVerifiedCachedApk(currentVersionCode)
                 if (cached != null) {
@@ -697,8 +724,100 @@ class DirectAppUpdateCoordinator(
         }
     }
 
+    private suspend fun onInAppDownloadEligibilityChanged(eligible: Boolean) {
+        if (!eligible) {
+            val runningJob = activeDownloadJob
+            activeDownloadJob = null
+            runningJob?.cancel()
+
+            when (val currentUi = _uiState.value) {
+                is AppUpdateUiState.Downloading,
+                is AppUpdateUiState.ReadyToInstall,
+                -> restoreUpdateAvailableOrIdle()
+
+                is AppUpdateUiState.UpdateAvailable -> {
+                    if (!currentUi.isPlayStoreManaged && currentUi.supportsInAppDownload) {
+                        _uiState.value = currentUi.copy(supportsInAppDownload = false)
+                    }
+                }
+
+                else -> Unit
+            }
+
+            when (val prompt = _pendingAutoPrompt.value) {
+                is AppUpdateAutoPrompt.DirectDownloadDialog -> {
+                    if (prompt.supportsInAppDownload) {
+                        _pendingAutoPrompt.value = prompt.copy(supportsInAppDownload = false)
+                    }
+                }
+
+                is AppUpdateAutoPrompt.RequiredUpgradeDialog -> {
+                    if (!prompt.isPlayStoreChannel && prompt.supportsInAppDownload) {
+                        _pendingAutoPrompt.value = prompt.copy(supportsInAppDownload = false)
+                    }
+                }
+
+                is AppUpdateAutoPrompt.InstallPermissionRequired -> {
+                    _pendingAutoPrompt.value = null
+                }
+
+                else -> Unit
+            }
+            return
+        }
+
+        // Eligibility turned ON: upgrade any active update UI/prompt and reconcile cached APKs.
+        val cached = cachedReleaseInfo
+        val prompt = _pendingAutoPrompt.value
+        when (prompt) {
+            is AppUpdateAutoPrompt.DirectDownloadDialog -> {
+                val supportsInApp = canPerformInAppDownload(cached)
+                if (prompt.supportsInAppDownload != supportsInApp) {
+                    _pendingAutoPrompt.value = prompt.copy(supportsInAppDownload = supportsInApp)
+                }
+            }
+
+            is AppUpdateAutoPrompt.RequiredUpgradeDialog -> {
+                val supportsInApp = !prompt.isPlayStoreChannel &&
+                    apkDownloader != null &&
+                    platformBridge != null &&
+                    (cached == null || cached.supportsInAppDownload)
+                if (prompt.supportsInAppDownload != supportsInApp) {
+                    _pendingAutoPrompt.value = prompt.copy(supportsInAppDownload = supportsInApp)
+                }
+            }
+
+            else -> Unit
+        }
+
+        val currentUi = _uiState.value
+        if (currentUi is AppUpdateUiState.UpdateAvailable && !currentUi.isPlayStoreManaged) {
+            val supportsInApp = if (cached != null) {
+                canPerformInAppDownload(cached)
+            } else {
+                _pendingAutoPrompt.value is AppUpdateAutoPrompt.RequiredUpgradeDialog &&
+                    apkDownloader != null &&
+                    platformBridge != null
+            }
+            if (currentUi.supportsInAppDownload != supportsInApp) {
+                _uiState.value = currentUi.copy(supportsInAppDownload = supportsInApp)
+            }
+        }
+
+        if (platformBridge != null &&
+            (_uiState.value is AppUpdateUiState.Idle || _uiState.value is AppUpdateUiState.UpdateAvailable)
+        ) {
+            reconcileDiskState(allowAutoInstallFromPendingMarker = false)
+        }
+    }
+
+    private fun isInAppDownloadEligible(): Boolean = inAppDownloadEligibleFlow.value
+
     private fun canPerformInAppDownload(release: AppUpdateReleaseInfo?): Boolean =
-        apkDownloader != null && platformBridge != null && release?.supportsInAppDownload == true
+        isInAppDownloadEligible() &&
+            apkDownloader != null &&
+            platformBridge != null &&
+            release?.supportsInAppDownload == true
 
     private fun fallbackReleasePageUrl(): String =
         cachedReleaseInfo?.releasePageUrl ?: ServerNoticeAndUpdateRepository.BLOG_DOWNLOAD_URL
