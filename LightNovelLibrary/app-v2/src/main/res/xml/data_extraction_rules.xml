@@ -5,11 +5,13 @@
         <exclude domain="file" path="donor_device.key" />
         <exclude domain="file" path="donor_device_fallback.key" />
         <exclude domain="file" path="saves/cert.wk8" />
+        <exclude domain="sharedpref" path="wenku8_tts_secrets_v1.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="donor_entitlement.json" />
         <exclude domain="file" path="donor_device.key" />
         <exclude domain="file" path="donor_device_fallback.key" />
         <exclude domain="file" path="saves/cert.wk8" />
+        <exclude domain="sharedpref" path="wenku8_tts_secrets_v1.xml" />
     </device-transfer>
 </data-extraction-rules>

@@ -62,13 +62,22 @@ import org.mewx.wenku8.data.repository.ServerNoticeAndUpdateRepository
 import org.mewx.wenku8.data.repository.UserSessionRepository
 import org.mewx.wenku8.data.update.AppUpdateCoordinator
 import org.mewx.wenku8.data.update.ChannelAppUpdateFactory
+import org.mewx.wenku8.tts.AndroidKeystoreTtsSecretVault
 import org.mewx.wenku8.tts.AndroidTtsAudioFocusController
 import org.mewx.wenku8.tts.AndroidTtsForegroundServiceBridge
 import org.mewx.wenku8.tts.AndroidTtsWakeLockController
+import org.mewx.wenku8.tts.ExoPlayerAudioSpeechAdapter
+import org.mewx.wenku8.tts.HybridTtsSpeechEngineAdapter
+import org.mewx.wenku8.tts.Media3ExoPlayerFileAudioPlayer
+import org.mewx.wenku8.tts.OkHttpTtsRemoteSynthesizer
 import org.mewx.wenku8.tts.RoomTtsChapterRepository
+import org.mewx.wenku8.tts.TtsAudioDiskLruCache
 import org.mewx.wenku8.tts.TtsPlaybackCoordinator
+import org.mewx.wenku8.tts.TtsRemoteAudioSynthesizer
+import org.mewx.wenku8.tts.TtsSecretStore
 import org.mewx.wenku8.ui.diagnostics.NetworkDiagnosticsViewModel
 import org.mewx.wenku8.ui.reader.AndroidTextToSpeechEngineAdapter
+import org.mewx.wenku8.ui.reader.SpeechEngineAdapter
 import android.os.SystemClock
 import java.io.File
 
@@ -343,6 +352,36 @@ class AppContainer(context: Context) {
         )
     }
 
+    /** Device-bound Android Keystore AES-GCM vault for BYOK / self-hosted TTS API keys (`#201`). */
+    val ttsSecretStore: TtsSecretStore by lazy {
+        AndroidKeystoreTtsSecretVault(appContext)
+    }
+
+    /** Bounded 64 MiB disk LRU cache for pre-synthesized remote TTS utterance audio (`#201`). */
+    val ttsAudioDiskLruCache: TtsAudioDiskLruCache by lazy {
+        TtsAudioDiskLruCache(
+            cacheDir = File(appContext.cacheDir, TtsAudioDiskLruCache.CACHE_SUBDIR),
+        )
+    }
+
+    /** OkHttp remote audio synthesizer (OpenAI-compatible / Azure Speech F0 / safe Legado HTTP). */
+    val ttsRemoteAudioSynthesizer: TtsRemoteAudioSynthesizer by lazy {
+        OkHttpTtsRemoteSynthesizer(
+            callFactory = sharedBaseOkHttpClient,
+            secretStore = ttsSecretStore,
+        )
+    }
+
+    /** Creates a unified local + remote [SpeechEngineAdapter] with look-ahead caching and fallback. */
+    fun createTtsSpeechEngineAdapter(): SpeechEngineAdapter = HybridTtsSpeechEngineAdapter(
+        localAdapter = AndroidTextToSpeechEngineAdapter(appContext),
+        remoteAdapter = ExoPlayerAudioSpeechAdapter(
+            synthesizer = ttsRemoteAudioSynthesizer,
+            diskCache = ttsAudioDiskLruCache,
+            audioPlayer = Media3ExoPlayerFileAudioPlayer(appContext),
+        ),
+    )
+
     @Volatile
     private var initializedTtsPlaybackCoordinator: TtsPlaybackCoordinator? = null
 
@@ -352,7 +391,7 @@ class AppContainer(context: Context) {
      */
     val ttsPlaybackCoordinator: TtsPlaybackCoordinator by lazy {
         TtsPlaybackCoordinator(
-            engineAdapter = AndroidTextToSpeechEngineAdapter(appContext),
+            engineAdapter = createTtsSpeechEngineAdapter(),
             audioFocusController = AndroidTtsAudioFocusController(appContext),
             chapterLoader = ttsChapterRepository,
             wakeLockController = AndroidTtsWakeLockController(appContext),

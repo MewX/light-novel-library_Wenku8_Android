@@ -222,10 +222,12 @@ dependencies {
     // WorkManager for atomic background novel downloads (Phase 4)
     implementation 'androidx.work:work-runtime-ktx:2.12.0'
 
-    // Media3 Session & Common (without ExoPlayer) for background/lock-screen TTS mediaPlayback FGS (#265, #267)
+    // Media3 Common, Session & ExoPlayer for background/lock-screen TTS mediaPlayback FGS (#265, #267)
+    // and Phase 2b/3 remote/self-hosted audio stream playback + disk look-ahead cache (#201).
     def media3Version = '1.11.1'
     implementation "androidx.media3:media3-common:${media3Version}"
     implementation "androidx.media3:media3-session:${media3Version}"
+    implementation "androidx.media3:media3-exoplayer:${media3Version}"
 
     // Firebase Analytics, Crashlytics & Crashlytics NDK (managed by Firebase BoM).
     implementation platform('com.google.firebase:firebase-bom:35.2.0')
