@@ -19,7 +19,8 @@ import kotlin.random.Random
  *  - User-Agent: COPY/3.0.0
  *  - x-auth-timestamp + x-auth-signature = HMAC-SHA256(secret, ts)
  *  - deviceinfo / device / pseudoid 三条设备指纹
- *  - authorization 用 "Token+"（不带真 token 时），写成 "Token" 会被风控
+ *  - authorization 用 "Token+"（不带真 token 时）
+ * 域名用国内可直连的 api.copy2000.online。
  */
 class ComicCopymangaSource : ComicSource {
     override val id: String = ID
@@ -104,9 +105,7 @@ class ComicCopymangaSource : ComicSource {
                 val c = json.optInt("code", -1)
                 if (c == 200) return@withContext json
                 Log.d("ComicCopy", base + " code=" + c + " " + json.optString("message").take(40))
-                if (c == 210) {
-                    throw IllegalStateException("拷贝漫画限流/风控：" + json.optString("message").take(60))
-                }
+                throw IllegalStateException("拷贝漫画：" + json.optString("message").take(80))
             } catch (e: IllegalStateException) {
                 throw e
             } catch (_: Throwable) {
@@ -117,6 +116,7 @@ class ComicCopymangaSource : ComicSource {
     }
 
     override suspend fun search(query: String, page: Int): List<ComicSummary> {
+        if (query.isBlank()) return emptyList()
         val q = URLEncoder.encode(query.trim(), "UTF-8")
         val offset = (page - 1).coerceAtLeast(0) * PAGE_SIZE
         val json = getJson(
@@ -233,7 +233,6 @@ class ComicCopymangaSource : ComicSource {
         private const val PAGE_SIZE = 20
         private val groupCache = HashMap<String, String>()
 
-        // 不填 token 也能用（签名头已包含），所以恒为 true
         fun hasToken(): Boolean = true
     }
 }
