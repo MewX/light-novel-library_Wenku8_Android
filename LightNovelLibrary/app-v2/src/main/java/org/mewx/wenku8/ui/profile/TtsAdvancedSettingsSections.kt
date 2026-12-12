@@ -20,18 +20,21 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DataUsage
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -75,6 +78,7 @@ import org.mewx.wenku8.tts.TtsRemotePresets
 import org.mewx.wenku8.tts.TtsRemoteProfile
 import org.mewx.wenku8.tts.TtsRemoteProfileCodec
 import org.mewx.wenku8.tts.TtsRemoteProviderType
+import org.mewx.wenku8.tts.TtsRemoteUsageTracker
 import org.mewx.wenku8.tts.TtsSecretStore
 import org.mewx.wenku8.tts.TtsSpeechRole
 import org.mewx.wenku8.tts.TtsSynthesisRequest
@@ -86,6 +90,36 @@ import org.mewx.wenku8.ui.theme.einkHairlineBorder
 import org.mewx.wenku8.util.AnalyticsTracker
 import kotlin.math.roundToInt
 
+/** Contextual help sheet topics opened strictly on-demand from `?` buttons or inline links (`#201`). */
+internal enum class TtsHelpTopic {
+    OVERVIEW_COMPARE,
+    REMOTE_AZURE_F0,
+    REMOTE_OPENAI,
+    REMOTE_LEGADO,
+    DUAL_VOICE_GENDER,
+}
+
+@Composable
+private fun TtsSectionHelpButton(
+    contentDescription: String,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier
+            .size(32.dp)
+            .testTag(testTag),
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
+            contentDescription = contentDescription,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
 /**
  * Backend selector card allowing users to choose between local Android system/offline TTS
  * engines and free/self-hosted remote HTTP AI speech synthesis (`#201`).
@@ -95,9 +129,19 @@ import kotlin.math.roundToInt
 internal fun TtsBackendSelectorSection(
     activeBackend: TtsBackendType,
     onSelectBackend: (TtsBackendType) -> Unit,
+    onOpenHelp: () -> Unit = {},
 ) {
     val isRemote = activeBackend == TtsBackendType.FREE_REMOTE_OR_SELF_HOSTED
-    ProfileSegmentedListSection(title = "语音合成方式") {
+    ProfileSegmentedListSection(
+        title = "语音合成方式",
+        headerTrailingContent = {
+            TtsSectionHelpButton(
+                contentDescription = "查看语音合成方式对比说明",
+                testTag = TtsSettingsTestTags.HELP_BACKEND_OVERVIEW_BUTTON,
+                onClick = onOpenHelp,
+            )
+        },
+    ) {
         ProfileSegmentedSettingRow(
             index = 0,
             count = 1,
@@ -154,9 +198,13 @@ internal fun LazyListScope.ttsRemoteProviderConfigItems(
     secretStore: TtsSecretStore,
     secretRevision: Int,
     remoteSynthesizer: TtsRemoteAudioSynthesizer?,
+    usageTracker: TtsRemoteUsageTracker,
+    usageRevision: Int,
     onProfileChanged: (TtsRemoteProfile) -> Unit,
     onApplyCuteFemalePreset: (TtsRemoteProfile) -> Unit,
     onSecretMutated: () -> Unit,
+    onUsageMutated: () -> Unit,
+    onOpenHelpTopic: (TtsHelpTopic) -> Unit,
     onFeedback: (String) -> Unit,
 ) {
     item(key = "tts_remote_provider_presets") {
@@ -164,6 +212,7 @@ internal fun LazyListScope.ttsRemoteProviderConfigItems(
             preferences = preferences,
             onProfileChanged = onProfileChanged,
             onApplyCuteFemalePreset = onApplyCuteFemalePreset,
+            onOpenHelpTopic = onOpenHelpTopic,
             onFeedback = onFeedback,
         )
     }
@@ -181,6 +230,17 @@ internal fun LazyListScope.ttsRemoteProviderConfigItems(
             secretRevision = secretRevision,
             remoteSynthesizer = remoteSynthesizer,
             onSecretMutated = onSecretMutated,
+            onOpenHelpTopic = onOpenHelpTopic,
+            onFeedback = onFeedback,
+        )
+    }
+    item(key = "tts_remote_quota_and_wifi") {
+        TtsRemoteQuotaAndWifiCard(
+            preferences = preferences,
+            usageTracker = usageTracker,
+            usageRevision = usageRevision,
+            onProfileChanged = onProfileChanged,
+            onUsageMutated = onUsageMutated,
             onFeedback = onFeedback,
         )
     }
@@ -192,12 +252,27 @@ private fun TtsRemoteProviderTypeAndPresetsCard(
     preferences: Wenku8UserPreferences,
     onProfileChanged: (TtsRemoteProfile) -> Unit,
     onApplyCuteFemalePreset: (TtsRemoteProfile) -> Unit,
+    onOpenHelpTopic: (TtsHelpTopic) -> Unit,
     onFeedback: (String) -> Unit,
 ) {
     val profile = remember(preferences.ttsRemoteProfileJson) {
         TtsRemoteProfileCodec.decode(preferences.ttsRemoteProfileJson)
     }
-    ProfileSegmentedListSection(title = "远程 / 自建 AI 语音服务") {
+    val contextualHelpTopic = when (profile.providerType) {
+        TtsRemoteProviderType.AZURE_SPEECH_F0 -> TtsHelpTopic.REMOTE_AZURE_F0
+        TtsRemoteProviderType.OPENAI_COMPATIBLE -> TtsHelpTopic.REMOTE_OPENAI
+        TtsRemoteProviderType.LEGADO_HTTP_TEMPLATE -> TtsHelpTopic.REMOTE_LEGADO
+    }
+    ProfileSegmentedListSection(
+        title = "远程 / 自建 AI 语音服务",
+        headerTrailingContent = {
+            TtsSectionHelpButton(
+                contentDescription = "查看当前远程服务配置说明",
+                testTag = TtsSettingsTestTags.HELP_REMOTE_PROVIDER_BUTTON,
+                onClick = { onOpenHelpTopic(contextualHelpTopic) },
+            )
+        },
+    ) {
         ProfileSegmentedSettingRow(
             index = 0,
             count = 1,
@@ -491,6 +566,7 @@ private fun TtsRemoteSecretAndTestCard(
     secretRevision: Int,
     remoteSynthesizer: TtsRemoteAudioSynthesizer?,
     onSecretMutated: () -> Unit,
+    onOpenHelpTopic: (TtsHelpTopic) -> Unit,
     onFeedback: (String) -> Unit,
 ) {
     val profile = remember(preferences.ttsRemoteProfileJson) {
@@ -527,12 +603,28 @@ private fun TtsRemoteSecretAndTestCard(
             },
             bottomContent = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = if (hasSavedSecret) "密钥状态：已加密保存" else "密钥状态：未配置",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (hasSavedSecret) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag(TtsSettingsTestTags.REMOTE_API_KEY_STATUS),
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = if (hasSavedSecret) "密钥状态：已加密保存" else "密钥状态：未配置",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (hasSavedSecret) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag(TtsSettingsTestTags.REMOTE_API_KEY_STATUS),
+                        )
+                        if (profile.providerType == TtsRemoteProviderType.AZURE_SPEECH_F0 && !hasSavedSecret) {
+                            TextButton(
+                                onClick = { onOpenHelpTopic(TtsHelpTopic.REMOTE_AZURE_F0) },
+                                modifier = Modifier.testTag(TtsSettingsTestTags.REMOTE_AZURE_GET_KEY_HELP_BUTTON),
+                            ) {
+                                Text("如何免费获取密钥？")
+                            }
+                        }
+                    }
                     @Suppress("DEPRECATION")
                     OutlinedTextField(
                         value = pendingSecretInput,
@@ -645,6 +737,97 @@ private fun TtsRemoteSecretAndTestCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TtsRemoteQuotaAndWifiCard(
+    preferences: Wenku8UserPreferences,
+    usageTracker: TtsRemoteUsageTracker,
+    usageRevision: Int,
+    onProfileChanged: (TtsRemoteProfile) -> Unit,
+    onUsageMutated: () -> Unit,
+    onFeedback: (String) -> Unit,
+) {
+    val profile = remember(preferences.ttsRemoteProfileJson) {
+        TtsRemoteProfileCodec.decode(preferences.ttsRemoteProfileJson)
+    }
+    val monthlyChars = remember(profile.providerType, usageRevision) {
+        usageTracker.getMonthlyChars(profile.providerType)
+    }
+    val softLimit = profile.monthlyCharSoftLimit.coerceAtLeast(0)
+    val quotaSummary = if (softLimit > 0) {
+        "本月已合成 $monthlyChars / $softLimit 字符（已缓存段落复听不扣额度）"
+    } else {
+        "本月已合成 $monthlyChars 字符（未设置客户端软上限）"
+    }
+
+    ProfileSegmentedListSection(title = "额度保护与网络策略") {
+        ProfileSegmentedSettingRow(
+            index = 0,
+            count = 2,
+            icon = Icons.Outlined.DataUsage,
+            title = "本月免费额度软上限保护",
+            subtitle = "达到软上限后不再发起远程请求，自动回退本机引擎续播（配合 64 MB 磁盘缓存节省重复消耗）",
+            bottomContent = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = quotaSummary,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (softLimit > 0 && monthlyChars >= softLimit) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                        modifier = Modifier.testTag(TtsSettingsTestTags.REMOTE_QUOTA_STATUS_TEXT),
+                    )
+                    val limitOptions = listOf(
+                        0 to "不限",
+                        100_000 to "10 万字符",
+                        TtsRemoteProfile.DEFAULT_AZURE_F0_MONTHLY_SOFT_LIMIT to "45 万字符（F0 推荐）",
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        limitOptions.forEach { (limitValue, label) ->
+                            FilterChip(
+                                selected = softLimit == limitValue,
+                                onClick = {
+                                    onProfileChanged(profile.copy(monthlyCharSoftLimit = limitValue))
+                                },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("${TtsSettingsTestTags.REMOTE_QUOTA_LIMIT_PREFIX}$limitValue"),
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                usageTracker.resetMonth(profile.providerType)
+                                onUsageMutated()
+                                onFeedback("已重置本月本地合成字符统计")
+                            },
+                            modifier = Modifier.testTag(TtsSettingsTestTags.REMOTE_QUOTA_RESET_BUTTON),
+                        ) {
+                            Text("重置本月计数")
+                        }
+                    }
+                }
+            },
+        )
+        ProfileSegmentedSwitchRow(
+            index = 1,
+            count = 2,
+            icon = Icons.Outlined.Wifi,
+            title = "仅 Wi-Fi 使用远程语音",
+            subtitle = "蜂窝移动网络下自动跳过远程请求并回退本机离线引擎，避免消耗流量与额度",
+            checked = profile.wifiOnlyEnabled,
+            onCheckedChange = { enabled ->
+                AnalyticsTracker.logTtsSettingChange("remote_wifi_only", enabled.toString())
+                onProfileChanged(profile.copy(wifiOnlyEnabled = enabled))
+            },
+            switchTestTag = TtsSettingsTestTags.REMOTE_WIFI_ONLY_SWITCH,
+        )
+    }
+}
+
 /**
  * Light-novel dual-voice (narration vs. dialogue) & speaker gender recognition controls (`#201`).
  */
@@ -654,6 +837,7 @@ internal fun TtsDualVoiceAndGenderSection(
     preferences: Wenku8UserPreferences,
     availableVoices: List<TtsVoiceDescriptor>,
     ttsPreferencesActions: TtsPreferencesActions,
+    onOpenHelp: () -> Unit = {},
     onFeedback: (String) -> Unit,
 ) {
     val femaleVoices = remember(availableVoices) {
@@ -668,7 +852,16 @@ internal fun TtsDualVoiceAndGenderSection(
     }
     val rowCount = if (preferences.ttsDualVoiceEnabled) 5 else 2
 
-    ProfileSegmentedListSection(title = "轻小说「旁白 / 对话」与男女声识别") {
+    ProfileSegmentedListSection(
+        title = "轻小说「旁白 / 对话」与男女声识别",
+        headerTrailingContent = {
+            TtsSectionHelpButton(
+                contentDescription = "查看旁白与对话分流及男女声识别说明",
+                testTag = TtsSettingsTestTags.HELP_DUAL_VOICE_BUTTON,
+                onClick = onOpenHelp,
+            )
+        },
+    ) {
         ProfileSegmentedSwitchRow(
             index = 0,
             count = rowCount,
@@ -726,8 +919,8 @@ internal fun TtsDualVoiceAndGenderSection(
                 index = 2,
                 count = rowCount,
                 icon = Icons.Outlined.CheckCircle,
-                title = "自动识别对话男女角色",
-                subtitle = "结合上下文主语（她/少女/学姐 vs 他/少年/大叔）自动区分女声与男声对话",
+                title = "自动识别对话男女角色（实验性）",
+                subtitle = "按上下文主语提示（她/少女/学姐 vs 他/少年/大叔）切换男女声；无主语连说对话默认走女声，若觉得误判干扰可随时关闭",
                 checked = preferences.ttsDialogueGenderDetectionEnabled,
                 onCheckedChange = { enabled ->
                     AnalyticsTracker.logTtsSettingChange("dialogue_gender_detect", enabled.toString())
@@ -1112,6 +1305,180 @@ internal fun TtsPronunciationDictionarySheet(
             }
 
             Spacer(modifier = Modifier.height(4.dp))
+        }
+    }
+}
+
+/**
+ * Non-intrusive progressive-disclosure help sheet opened strictly on demand from `?` buttons
+ * or contextual inline links (`#201`). Contains zero external sideload URLs on Play Store.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TtsHelpGuideSheet(
+    topic: TtsHelpTopic,
+    isPlayStoreChannel: Boolean,
+    onDismiss: () -> Unit,
+) {
+    val (sheetTitle, sheetSubtitle) = when (topic) {
+        TtsHelpTopic.OVERVIEW_COMPARE ->
+            "怎么选最适合自己的语音方案？" to "从零配置到高拟真甜美女声，按网络与习惯任选其一，远程不可用时自动无缝回退本机"
+        TtsHelpTopic.REMOTE_AZURE_F0 ->
+            "Azure Speech F0 免费额度配置指引" to "微软官方免费层（F0），每月 50 万 Neural 字符，不会自动扣费"
+        TtsHelpTopic.REMOTE_OPENAI ->
+            "自建 / OpenAI 兼容语音服务说明" to "支持局域网电脑 / NAS 运行 Kokoro-FastAPI、GPT-SoVITS、CosyVoice 等开源项目"
+        TtsHelpTopic.REMOTE_LEGADO ->
+            "Legado 纯声明式 HTTP 模板说明" to "支持常见占位符直连，出于安全与商店合规刻意不执行 @js: 脚本"
+        TtsHelpTopic.DUAL_VOICE_GENDER ->
+            "旁白 / 对话分流与男女声识别说明" to "所有高阶分流能力均由用户自主开关，随时可一键切回单一朗读音色"
+    }
+
+    Wenku8ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag(TtsSettingsTestTags.HELP_GUIDE_SHEET),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 600.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = sheetTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = sheetSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag(TtsSettingsTestTags.HELP_GUIDE_SHEET_CLOSE),
+                ) {
+                    Icon(Icons.Outlined.Close, contentDescription = "关闭说明")
+                }
+            }
+
+            when (topic) {
+                TtsHelpTopic.OVERVIEW_COMPARE -> {
+                    TtsHelpGuideCard(
+                        title = "1. 本机系统 / 开源离线引擎（最省心 · 零流量）",
+                        body = if (isPlayStoreChannel) {
+                            "直接使用手机已安装的 Google 语音或可在 Google Play 商店搜索获取的开源离线神经网络引擎（如 VoxSherpa，内置 Kokoro-82M 甜美中文女声）。安装后无需配置密钥，离线飞机模式也可流畅听书。"
+                        } else {
+                            "直接使用系统自带引擎，或安装开源离线神经网络引擎（如 VoxSherpa / SherpaTTS，内置 Kokoro-82M 甜美中文女声）。无需注册账号、完全离线运行、零流量消耗。"
+                        },
+                    )
+                    TtsHelpGuideCard(
+                        title = "2. Azure Speech F0 免费额度（最适合轻小说甜美女声）",
+                        body = "微软 Azure 语音服务提供永久免费 F0 层（每月 50 万 Neural 字符，约等于免费听 5–6 卷轻小说），支持晓伊甜美少女、晓晓旁白、云希男声及欢快/温柔情感风格；本应用默认附带 45 万字符软上限与 64 MB 本地缓存保护。",
+                    )
+                    TtsHelpGuideCard(
+                        title = "3. 自建 AI 语音 / Legado HTTP 模板（进阶玩家 · 无限额度）",
+                        body = "若你在电脑或 NAS 上运行了 Kokoro-FastAPI、GPT-SoVITS、CosyVoice、IndexTTS 等开源接口，填写局域网地址即可无限次零费用听书；断网或服务离线时，本应用会自动热切回本机引擎续播当前句。",
+                    )
+                }
+
+                TtsHelpTopic.REMOTE_AZURE_F0 -> {
+                    TtsHelpGuideCard(
+                        title = "步骤 1 · 创建免费 F0 语音资源",
+                        body = "登录 Microsoft Azure 门户，搜索并创建「语音（Speech）」资源。区域推荐选择东亚（eastasia）或日本东部（japaneast），定价层务必选择「免费 F0（Free F0）」——该档位达 50 万字符/月后只会返回 429 限频，不会产生费用。",
+                    )
+                    TtsHelpGuideCard(
+                        title = "步骤 2 · 复制密钥与区域代码",
+                        body = "打开创建好的语音资源 →「密钥和终结点（Keys and Endpoint）」，复制「密钥 1」粘贴到本页密钥框并点击「加密保存密钥」，在区域栏填入对应的短代码（例如 eastasia）。",
+                    )
+                    TtsHelpGuideCard(
+                        title = "步骤 3 · 省额度与超额熔断保护",
+                        body = "本页默认开启 45 万字符月度软上限、64 MB 磁盘缓存（复听已缓存句零消耗）以及仅预取后 2 句策略；若遇 429 限频或 401/403 鉴权失败，客户端会在第 1 次失败时立即熔断并切换本机引擎，不浪费重试。",
+                    )
+                }
+
+                TtsHelpTopic.REMOTE_OPENAI -> {
+                    TtsHelpGuideCard(
+                        title = "兼容接口格式",
+                        body = "遵循标准 POST /v1/audio/speech（JSON 请求体含 model / input / voice / speed / response_format），可直接对接 Kokoro-FastAPI、GPT-SoVITS、CosyVoice、IndexTTS、Piper HTTP 及官方 OpenAI TTS。",
+                    )
+                    TtsHelpGuideCard(
+                        title = "局域网地址常见避坑（重要）",
+                        body = "127.0.0.1 或 localhost 仅指手机本机！若你的语音服务部署在同一 Wi-Fi 下的电脑、服务器或 NAS 上，请将 URL 改为电脑的局域网 IP（例如 http://192.168.1.20:8880/v1/audio/speech），并确保电脑防火墙放行对应端口。",
+                    )
+                    TtsHelpGuideCard(
+                        title = "鉴权与网络省流",
+                        body = "局域网无密码自建服务可将密钥留空；若配置了访问令牌，保存后会自动附带 Authorization: Bearer 请求头。建议同时开启「仅 Wi-Fi 使用远程语音」，出门在外自动切回本机离线朗读。",
+                    )
+                }
+
+                TtsHelpTopic.REMOTE_LEGADO -> {
+                    TtsHelpGuideCard(
+                        title = "支持的安全占位符",
+                        body = "模板 URL 与 POST Body 支持：{{speakText}}（原文）、{{speakTextUrlEncoded}}（URL 编码）、{{speakTextJsonEscaped}}（JSON 转义，适合 JSON 请求体）、{{speakSpeed}}（0–100 语速映射）与 {{voice}}（自定义音色参数）。",
+                    )
+                    TtsHelpGuideCard(
+                        title = "为什么刻意拒绝 @js: / <js> 脚本？",
+                        body = "为避免不可信规则夹带恶意脚本窃取信息，并满足应用商店禁止动态下发可执行代码的安全策略，本应用仅接受纯声明式 HTTP URL / Header / Body 模板；检测到 JavaScript 片段时会自动拦截并给出提示。",
+                    )
+                }
+
+                TtsHelpTopic.DUAL_VOICE_GENDER -> {
+                    TtsHelpGuideCard(
+                        title = "「旁白 / 对话」分流如何工作？",
+                        body = "开启后，系统会自动切分轻小说中的「…」/『…』/“…”对话片段，并与旁白分别使用不同音色（或轻微提升女声对话音调）。夹在旁白中的 4 字以内短词引号（如「圣剑」、「完全潜行」）会自动留在旁白中，避免语气突兀跳变。",
+                    )
+                    TtsHelpGuideCard(
+                        title = "「自动识别对话男女角色（实验性）」的边界",
+                        body = "该能力纯本地零联网运行，基于句首/句尾附近的主语线索（如她/少女/学姐 vs 他/少年/大叔）区分女声与男声对话。遇到多轮连续无主语对话时会自动保持默认女声，无法做到 100% 精准。该开关默认关闭，可按个人听感随时开启或关闭。",
+                    )
+                }
+            }
+
+            Text(
+                text = "说明：第三方引擎与远程服务均由用户自主选择接入。您的 API 密钥仅使用 Android Keystore AES-GCM 加密保存在本机，不会写入备份或上传至任何第三方服务器。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TtsHelpGuideCard(
+    title: String,
+    body: String,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .einkHairlineBorder(MaterialTheme.shapes.medium),
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(12.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
         }
     }
 }

@@ -92,6 +92,7 @@ import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.tts.AndroidKeystoreTtsSecretVault
 import org.mewx.wenku8.tts.KnownTtsEngineCatalog
 import org.mewx.wenku8.tts.LightNovelUtteranceSegmenter
+import org.mewx.wenku8.tts.SharedPreferencesTtsRemoteUsageTracker
 import org.mewx.wenku8.tts.TtsBackendType
 import org.mewx.wenku8.tts.TtsDiagnosticReason
 import org.mewx.wenku8.tts.TtsEngineCategory
@@ -104,6 +105,7 @@ import org.mewx.wenku8.tts.TtsMediaSkipAction
 import org.mewx.wenku8.tts.TtsPermissionHelper
 import org.mewx.wenku8.tts.TtsPronunciationRuleCodec
 import org.mewx.wenku8.tts.TtsRemoteAudioSynthesizer
+import org.mewx.wenku8.tts.TtsRemoteUsageTracker
 import org.mewx.wenku8.tts.TtsSecretStore
 import org.mewx.wenku8.tts.TtsSettingsJumpTier
 import org.mewx.wenku8.tts.TtsSystemIntents
@@ -165,11 +167,21 @@ object TtsSettingsTestTags {
     const val ENGINE_ROW_PREFIX = "tts_settings_engine_row_"
     const val BACKEND_SYSTEM_CHIP = "tts_settings_backend_system_chip"
     const val BACKEND_REMOTE_CHIP = "tts_settings_backend_remote_chip"
+    const val HELP_BACKEND_OVERVIEW_BUTTON = "tts_settings_help_backend_overview_button"
+    const val HELP_REMOTE_PROVIDER_BUTTON = "tts_settings_help_remote_provider_button"
+    const val HELP_DUAL_VOICE_BUTTON = "tts_settings_help_dual_voice_button"
+    const val REMOTE_AZURE_GET_KEY_HELP_BUTTON = "tts_settings_remote_azure_get_key_help_button"
+    const val HELP_GUIDE_SHEET = "tts_settings_help_guide_sheet"
+    const val HELP_GUIDE_SHEET_CLOSE = "tts_settings_help_guide_sheet_close"
     const val REMOTE_PROVIDER_OPENAI_CHIP = "tts_settings_remote_provider_openai_chip"
     const val REMOTE_PROVIDER_AZURE_CHIP = "tts_settings_remote_provider_azure_chip"
     const val REMOTE_PROVIDER_LEGADO_CHIP = "tts_settings_remote_provider_legado_chip"
     const val REMOTE_PRESET_KOKORO_BUTTON = "tts_settings_remote_preset_kokoro"
     const val REMOTE_PRESET_AZURE_XIAOYI_BUTTON = "tts_settings_remote_preset_azure_xiaoyi"
+    const val REMOTE_QUOTA_STATUS_TEXT = "tts_settings_remote_quota_status_text"
+    const val REMOTE_QUOTA_LIMIT_PREFIX = "tts_settings_remote_quota_limit_"
+    const val REMOTE_QUOTA_RESET_BUTTON = "tts_settings_remote_quota_reset_button"
+    const val REMOTE_WIFI_ONLY_SWITCH = "tts_settings_remote_wifi_only_switch"
     const val REMOTE_API_KEY_FIELD = "tts_settings_remote_api_key_field"
     const val REMOTE_API_KEY_SAVE_BUTTON = "tts_settings_remote_api_key_save"
     const val REMOTE_API_KEY_CLEAR_BUTTON = "tts_settings_remote_api_key_clear"
@@ -243,6 +255,7 @@ internal fun TtsSettingsBody(
     manufacturerOverride: String? = null,
     secretStore: TtsSecretStore? = null,
     remoteSynthesizer: TtsRemoteAudioSynthesizer? = null,
+    usageTracker: TtsRemoteUsageTracker? = null,
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
@@ -258,6 +271,11 @@ internal fun TtsSettingsBody(
         remoteSynthesizer
             ?: (appContext as? Wenku8V2Application)?.appContainer?.ttsRemoteAudioSynthesizer
     }
+    val resolvedUsageTracker = remember(usageTracker) {
+        usageTracker
+            ?: (appContext as? Wenku8V2Application)?.appContainer?.ttsRemoteUsageTracker
+            ?: SharedPreferencesTtsRemoteUsageTracker(appContext)
+    }
     val adapter = remember(speechEngineAdapterFactory) {
         speechEngineAdapterFactory?.invoke(appContext)
             ?: (appContext as? Wenku8V2Application)?.appContainer?.createTtsSpeechEngineAdapter()
@@ -269,6 +287,8 @@ internal fun TtsSettingsBody(
 
     var refreshEpoch by remember { mutableIntStateOf(0) }
     var secretRevision by remember { mutableIntStateOf(0) }
+    var usageRevision by remember { mutableIntStateOf(0) }
+    var activeHelpTopic by remember { mutableStateOf<TtsHelpTopic?>(null) }
     var installedEngines by remember {
         mutableStateOf(
             installedEnginesProvider?.invoke(appContext) ?: emptyList(),
@@ -618,6 +638,7 @@ internal fun TtsSettingsBody(
                     stopPreview()
                     ttsPreferencesActions.onBackendTypeChanged(backend)
                 },
+                onOpenHelp = { activeHelpTopic = TtsHelpTopic.OVERVIEW_COMPARE },
             )
         }
 
@@ -628,6 +649,8 @@ internal fun TtsSettingsBody(
                 secretStore = resolvedSecretStore,
                 secretRevision = secretRevision,
                 remoteSynthesizer = resolvedRemoteSynthesizer,
+                usageTracker = resolvedUsageTracker,
+                usageRevision = usageRevision,
                 onProfileChanged = { updatedProfile ->
                     stopPreview()
                     ttsPreferencesActions.onRemoteProfileChanged(updatedProfile)
@@ -639,6 +662,8 @@ internal fun TtsSettingsBody(
                     ttsPreferencesActions.onDialogueGenderDetectionChanged(true)
                 },
                 onSecretMutated = { secretRevision++ },
+                onUsageMutated = { usageRevision++ },
+                onOpenHelpTopic = { activeHelpTopic = it },
                 onFeedback = { showTransientFeedback(it) },
             )
         } else {
@@ -930,6 +955,7 @@ internal fun TtsSettingsBody(
                 preferences = preferences,
                 availableVoices = allVoices,
                 ttsPreferencesActions = ttsPreferencesActions,
+                onOpenHelp = { activeHelpTopic = TtsHelpTopic.DUAL_VOICE_GENDER },
                 onFeedback = { showTransientFeedback(it) },
             )
         }
@@ -1311,6 +1337,14 @@ internal fun TtsSettingsBody(
             },
             onDismiss = { isDictionarySheetOpen = false },
             onFeedback = { showTransientFeedback(it) },
+        )
+    }
+
+    activeHelpTopic?.let { topic ->
+        TtsHelpGuideSheet(
+            topic = topic,
+            isPlayStoreChannel = isPlayStoreChannel,
+            onDismiss = { activeHelpTopic = null },
         )
     }
 }

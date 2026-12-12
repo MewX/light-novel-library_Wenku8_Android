@@ -23,6 +23,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
+import org.mewx.wenku8.tts.InMemoryTtsRemoteUsageTracker
 import org.mewx.wenku8.tts.InMemoryTtsSecretStore
 import org.mewx.wenku8.tts.KnownTtsEngineCatalog
 import org.mewx.wenku8.tts.TtsBackendType
@@ -623,6 +624,210 @@ class TtsSettingsScreenTest {
         composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
             .performScrollToNode(hasTestTag(TtsSettingsTestTags.REMOTE_TEST_RESULT_TEXT))
         composeTestRule.onNodeWithText("连接成功", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun ttsSettings_helpGuideSheetsAndContextualAzureLinkWorkCleanlyAcrossProviders() {
+        val fakeAdapter = SettingsFakeSpeechAdapter(
+            initResult = TtsInitResult(
+                success = true,
+                activeEnginePackage = KnownTtsEngineCatalog.GOOGLE_TTS_PACKAGE,
+                activeEngineLabel = "Google 语音识别与合成",
+            ),
+        )
+        val secretStore = InMemoryTtsSecretStore()
+        var prefs by mutableStateOf(Wenku8UserPreferences())
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                TtsSettingsBody(
+                    preferences = prefs,
+                    horizontalPadding = 16.dp,
+                    isPlayStoreChannel = true,
+                    ttsPreferencesActions = TtsPreferencesActions(
+                        onBackendTypeChanged = { prefs = prefs.copy(ttsBackendType = it) },
+                        onDualVoiceChanged = { prefs = prefs.copy(ttsDualVoiceEnabled = it) },
+                        onDialogueGenderDetectionChanged = { prefs = prefs.copy(ttsDialogueGenderDetectionEnabled = it) },
+                        onRemoteProfileChanged = {
+                            prefs = prefs.copy(ttsRemoteProfileJson = TtsRemoteProfileCodec.encode(it))
+                        },
+                    ),
+                    speechEngineAdapterFactory = { fakeAdapter },
+                    installedEnginesProvider = { emptyList() },
+                    secretStore = secretStore,
+                    usageTracker = InMemoryTtsRemoteUsageTracker { "2026-12" },
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Backend overview `?` sheet opens cleanly with Play-compliant copy (no GitHub/APK URLs) and closes.
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.HELP_BACKEND_OVERVIEW_BUTTON))
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.HELP_BACKEND_OVERVIEW_BUTTON).performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule.onAllNodesWithTag(TtsSettingsTestTags.HELP_GUIDE_SHEET)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithText("怎么选最适合自己的语音方案？").assertIsDisplayed()
+        composeTestRule.onNodeWithText("可在 Google Play 商店搜索获取", substring = true).assertExists()
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.HELP_GUIDE_SHEET_CLOSE).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(0, composeTestRule.onAllNodesWithTag(TtsSettingsTestTags.HELP_GUIDE_SHEET).fetchSemanticsNodes().size)
+
+        // 2. Dual-voice `?` sheet explains opt-in experimental gender detection honestly.
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.HELP_DUAL_VOICE_BUTTON))
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.HELP_DUAL_VOICE_BUTTON).performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule.onAllNodesWithTag(TtsSettingsTestTags.HELP_GUIDE_SHEET)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithText("旁白 / 对话分流与男女声识别说明").assertIsDisplayed()
+        composeTestRule.onNodeWithText("默认关闭", substring = true).assertExists()
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.HELP_GUIDE_SHEET_CLOSE).performClick()
+        composeTestRule.waitForIdle()
+
+        // 3. Switch to Remote -> Azure F0: contextual "如何免费获取密钥？" link appears ONLY before key is saved!
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.BACKEND_REMOTE_CHIP))
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.BACKEND_REMOTE_CHIP).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.REMOTE_PROVIDER_AZURE_CHIP))
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.REMOTE_PROVIDER_AZURE_CHIP).performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.REMOTE_AZURE_GET_KEY_HELP_BUTTON))
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.REMOTE_AZURE_GET_KEY_HELP_BUTTON).performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule.onAllNodesWithTag(TtsSettingsTestTags.HELP_GUIDE_SHEET)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithText("Azure Speech F0 免费额度配置指引").assertIsDisplayed()
+        composeTestRule.onNodeWithText("步骤 1 · 创建免费 F0 语音资源", substring = true).assertExists()
+        composeTestRule.onNodeWithText("不会自动扣费", substring = true).assertExists()
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.HELP_GUIDE_SHEET_CLOSE).performClick()
+        composeTestRule.waitForIdle()
+
+        // Save key -> contextual link disappears cleanly!
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.REMOTE_API_KEY_FIELD))
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.REMOTE_API_KEY_FIELD).performTextInput("az-demo-key")
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.REMOTE_API_KEY_SAVE_BUTTON))
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.REMOTE_API_KEY_SAVE_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(
+            0,
+            composeTestRule.onAllNodesWithTag(TtsSettingsTestTags.REMOTE_AZURE_GET_KEY_HELP_BUTTON)
+                .fetchSemanticsNodes().size,
+        )
+
+        // 4. Switch to OpenAI -> `?` dynamically shows LAN IP 192.168 guidance.
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.REMOTE_PROVIDER_OPENAI_CHIP))
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.REMOTE_PROVIDER_OPENAI_CHIP).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.HELP_REMOTE_PROVIDER_BUTTON).performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule.onAllNodesWithTag(TtsSettingsTestTags.HELP_GUIDE_SHEET)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithText("局域网地址常见避坑", substring = true).assertExists()
+        composeTestRule.onNodeWithText("192.168", substring = true).assertExists()
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.HELP_GUIDE_SHEET_CLOSE).performClick()
+        composeTestRule.waitForIdle()
+
+        // 5. Switch to Legado -> `?` dynamically shows placeholder table & zero-@js security rationale.
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.REMOTE_PROVIDER_LEGADO_CHIP))
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.REMOTE_PROVIDER_LEGADO_CHIP).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.HELP_REMOTE_PROVIDER_BUTTON).performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule.onAllNodesWithTag(TtsSettingsTestTags.HELP_GUIDE_SHEET)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithText("支持的安全占位符").assertExists()
+        composeTestRule.onNodeWithText("为什么刻意拒绝 @js: / <js> 脚本？").assertExists()
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.HELP_GUIDE_SHEET_CLOSE).performClick()
+        composeTestRule.waitForIdle()
+    }
+
+    @Test
+    fun ttsSettings_remoteQuotaSoftLimitResetAndWifiOnlyControlsPersistCleanly() {
+        val fakeAdapter = SettingsFakeSpeechAdapter(
+            initResult = TtsInitResult(
+                success = true,
+                activeEnginePackage = "org.mewx.wenku8.tts.remote_http",
+                activeEngineLabel = "Azure 免费额度 · 晓伊甜美少女 + 云希",
+            ),
+        )
+        val usageTracker = InMemoryTtsRemoteUsageTracker { "2026-12" }.apply {
+            recordSynthesizedChars(TtsRemoteProviderType.AZURE_SPEECH_F0, 12_345)
+        }
+        var prefs by mutableStateOf(
+            Wenku8UserPreferences(
+                ttsBackendType = TtsBackendType.FREE_REMOTE_OR_SELF_HOSTED,
+                ttsRemoteProfileJson = TtsRemoteProfileCodec.encode(
+                    org.mewx.wenku8.tts.TtsRemotePresets.azureF0CuteXiaoyiPreset(),
+                ),
+            ),
+        )
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                TtsSettingsBody(
+                    preferences = prefs,
+                    horizontalPadding = 16.dp,
+                    isPlayStoreChannel = false,
+                    ttsPreferencesActions = TtsPreferencesActions(
+                        onRemoteProfileChanged = {
+                            prefs = prefs.copy(ttsRemoteProfileJson = TtsRemoteProfileCodec.encode(it))
+                        },
+                    ),
+                    speechEngineAdapterFactory = { fakeAdapter },
+                    installedEnginesProvider = { emptyList() },
+                    secretStore = InMemoryTtsSecretStore(),
+                    usageTracker = usageTracker,
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Shows live monthly usage against default 450,000 soft limit!
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.REMOTE_QUOTA_STATUS_TEXT))
+        composeTestRule.onNodeWithText("12345 / 450000", substring = true).assertIsDisplayed()
+
+        // 2. Switching soft limit to 100,000 and then 0 (unlimited) updates remote profile cleanly.
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag("${TtsSettingsTestTags.REMOTE_QUOTA_LIMIT_PREFIX}100000"))
+        composeTestRule.onNodeWithTag("${TtsSettingsTestTags.REMOTE_QUOTA_LIMIT_PREFIX}100000").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(100_000, TtsRemoteProfileCodec.decode(prefs.ttsRemoteProfileJson).monthlyCharSoftLimit)
+
+        composeTestRule.onNodeWithTag("${TtsSettingsTestTags.REMOTE_QUOTA_LIMIT_PREFIX}0").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(0, TtsRemoteProfileCodec.decode(prefs.ttsRemoteProfileJson).monthlyCharSoftLimit)
+        composeTestRule.onNodeWithText("未设置客户端软上限", substring = true).assertExists()
+
+        // 3. Reset monthly counter clears usageTracker and refreshes status text.
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.REMOTE_QUOTA_RESET_BUTTON))
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.REMOTE_QUOTA_RESET_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(0, usageTracker.getMonthlyChars(TtsRemoteProviderType.AZURE_SPEECH_F0))
+        composeTestRule.onNodeWithText("本月已合成 0 字符", substring = true).assertExists()
+
+        // 4. Toggling Wi-Fi-only switch persists cleanly in remote profile.
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.REMOTE_WIFI_ONLY_SWITCH))
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.REMOTE_WIFI_ONLY_SWITCH).performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(TtsRemoteProfileCodec.decode(prefs.ttsRemoteProfileJson).wifiOnlyEnabled)
     }
 }
 

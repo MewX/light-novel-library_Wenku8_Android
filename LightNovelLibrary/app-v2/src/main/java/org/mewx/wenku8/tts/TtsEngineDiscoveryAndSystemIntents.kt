@@ -502,7 +502,7 @@ object TtsSystemIntents {
                     TtsGuidanceItem(
                         id = "play_vox_sherpa",
                         title = "VoxSherpa（开源离线 Kokoro 甜美女声）",
-                        subtitle = "已上架 Google Play 的免费开源离线神经网络语音，内置 Kokoro-82M 甜美中文女声与自然男声，安装后返回本页自动识别。",
+                        subtitle = "可在 Google Play 商店搜索获取的开源离线神经网络语音，内置 Kokoro-82M 甜美中文女声与自然男声，安装后返回本页自动识别。",
                         badge = "轻小说推荐",
                         actionLabel = "商店搜索",
                         action = TtsGuidanceAction.OpenPlayStoreSearch("VoxSherpa TTS"),
