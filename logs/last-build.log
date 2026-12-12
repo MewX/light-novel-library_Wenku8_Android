@@ -1,4 +1,5 @@
-kedWithOrigin = { card, origin -> if (card.aid >= 700000000) { comicCtx.startActivity(android.content.Intent().apply { setClassName(comicCtx.packageName, "org.mewx.wenku8.comic.ComicActivity"); putExtra("comic_aid", card.aid) }) } else onNovelClickedWithOrigin?.invoke(card, origin) },
+1
+2
 Fetching distribution.
 Downloading https://services.gradle.org/distributions/gradle-9.9.1-bin.zip
 ............10%.............20%.............30%.............40%.............50%.............60%.............70%............80%.............90%.............100%
@@ -16,16 +17,16 @@ For more details see https://docs.gradle.org/9.9.1/release-notes.html
 Starting a Gradle Daemon (subsequent builds will be faster)
 Calculating task graph as no cached configuration is available for tasks: :app-v2:assembleDefaultDebug
 GRADLE: Private API Core missing. Falling back to Public Stub.
-> Task :api:preBuild UP-TO-DATE
 > Task :app-v2:preBuild UP-TO-DATE
-> Task :api:preDebugBuild UP-TO-DATE
+> Task :api:preBuild UP-TO-DATE
 > Task :app-v2:preDefaultDebugBuild UP-TO-DATE
+> Task :api:preDebugBuild UP-TO-DATE
 > Task :app-v2:mergeDefaultDebugNativeDebugMetadata NO-SOURCE
-> Task :api:generateDebugResources
 > Task :api:processDebugNavigationResources
+> Task :api:generateDebugResources
 > Task :api:javaPreCompileDebug
-> Task :app-v2:generateDefaultDebugBuildConfig
 > Task :api:packageDebugResources
+> Task :app-v2:generateDefaultDebugBuildConfig
 > Task :app-v2:generateDefaultDebugResources
 > Task :app-v2:injectCrashlyticsMappingFileIdDefaultDebug
 > Task :app-v2:injectCrashlyticsVersionControlInfoDefaultDebug
@@ -35,14 +36,14 @@ GRADLE: Private API Core missing. Falling back to Public Stub.
 > Task :api:generateDebugRFile
 > Task :api:compileDebugKotlin NO-SOURCE
 > Task :api:compileDebugJavaWithJavac
-> Task :api:bundleLibCompileToJarDebug
 > Task :app-v2:processDefaultDebugNavigationResources
+> Task :api:bundleLibCompileToJarDebug
+> Task :app-v2:parseDefaultDebugLocalResources
+> Task :app-v2:generateDefaultDebugRFile
 > Task :app-v2:javaPreCompileDefaultDebug
 > Task :api:generateDebugAssets UP-TO-DATE
 > Task :api:mergeDebugAssets
 > Task :app-v2:generateDefaultDebugAssets UP-TO-DATE
-> Task :app-v2:parseDefaultDebugLocalResources
-> Task :app-v2:generateDefaultDebugRFile
 > Task :app-v2:mergeDefaultDebugAssets
 > Task :app-v2:compressDefaultDebugAssets
 > Task :app-v2:generateDefaultDebugGlobalSynthetics
@@ -114,6 +115,6 @@ You can use '--warning-mode all' to show the individual deprecation warnings and
 
 For more on this, please refer to https://docs.gradle.org/9.9.1/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
 
-BUILD SUCCESSFUL in 3m 52s
+BUILD SUCCESSFUL in 3m 48s
 60 actionable tasks: 60 executed
 Configuration cache entry stored.
