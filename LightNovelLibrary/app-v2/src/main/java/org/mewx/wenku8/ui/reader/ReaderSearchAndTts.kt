@@ -696,6 +696,15 @@ interface SpeechEngineAdapter {
 
     fun activeEnginePackage(): String = ""
 
+    /**
+     * Returns `true` when the latest utterance error is non-retryable (e.g. HTTP 401/403/429,
+     * local monthly quota soft limit reached, or Wi-Fi-only restriction) so `ReaderTtsController`
+     * circuit-breaks immediately without burning an extra retry request.
+     */
+    fun isLastErrorFastCircuitBreak(): Boolean = false
+
+    fun lastErrorMessage(): String? = null
+
     fun stop()
 
     fun shutdown()
@@ -1819,7 +1828,11 @@ class ReaderTtsController(
         if (!state.isSessionOpen || !state.isSpeaking) return
 
         consecutiveUtteranceErrors++
-        if (!retriedCurrentUtterance && consecutiveUtteranceErrors < CIRCUIT_BREAKER_ERROR_THRESHOLD) {
+        val fastCircuitBreak = engineAdapter.isLastErrorFastCircuitBreak()
+        if (!fastCircuitBreak &&
+            !retriedCurrentUtterance &&
+            consecutiveUtteranceErrors < CIRCUIT_BREAKER_ERROR_THRESHOLD
+        ) {
             retriedCurrentUtterance = true
             speakCurrentUtteranceNow()
             return

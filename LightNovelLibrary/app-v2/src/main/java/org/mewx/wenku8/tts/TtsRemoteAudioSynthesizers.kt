@@ -1,6 +1,8 @@
 package org.mewx.wenku8.tts
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -48,6 +50,7 @@ import java.io.File
 import java.io.IOException
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.time.YearMonth
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -93,6 +96,7 @@ object TtsRemotePresets {
         azureDialogueFemaleVoice = "zh-CN-XiaoyiNeural",
         azureDialogueMaleVoice = "zh-CN-YunxiNeural",
         azureStyle = "cheerful",
+        monthlyCharSoftLimit = TtsRemoteProfile.DEFAULT_AZURE_F0_MONTHLY_SOFT_LIMIT,
     )
 
     fun azureF0TraditionalHsiaoChenPreset(): TtsRemoteProfile = TtsRemoteProfile(
@@ -103,6 +107,7 @@ object TtsRemotePresets {
         azureDialogueFemaleVoice = "zh-TW-HsiaoChenNeural",
         azureDialogueMaleVoice = "zh-TW-YunJheNeural",
         azureStyle = "general",
+        monthlyCharSoftLimit = TtsRemoteProfile.DEFAULT_AZURE_F0_MONTHLY_SOFT_LIMIT,
     )
 
     fun curatedVoicesFor(
@@ -405,6 +410,114 @@ data class TtsSynthesisRequest(
     val profile: TtsRemoteProfile,
 )
 
+/**
+ * Local monthly synthesized-character counter per remote TTS provider (`#201`).
+ *
+ * Counts strictly live remote HTTP synthesis successes (disk LRU cache hits consume zero quota).
+ */
+interface TtsRemoteUsageTracker {
+    fun currentYearMonth(): String
+
+    fun getMonthlyChars(
+        providerType: TtsRemoteProviderType,
+        yearMonth: String = currentYearMonth(),
+    ): Int
+
+    fun recordSynthesizedChars(
+        providerType: TtsRemoteProviderType,
+        charCount: Int,
+        yearMonth: String = currentYearMonth(),
+    ): Int
+
+    fun resetMonth(
+        providerType: TtsRemoteProviderType,
+        yearMonth: String = currentYearMonth(),
+    )
+}
+
+/** Deterministic in-memory usage tracker for JVM & Robolectric unit tests. */
+class InMemoryTtsRemoteUsageTracker(
+    private val yearMonthProvider: () -> String = { YearMonth.now().toString() },
+) : TtsRemoteUsageTracker {
+    private val counts = ConcurrentHashMap<String, Int>()
+
+    override fun currentYearMonth(): String = yearMonthProvider()
+
+    override fun getMonthlyChars(providerType: TtsRemoteProviderType, yearMonth: String): Int =
+        counts["${providerType.name}_$yearMonth"] ?: 0
+
+    override fun recordSynthesizedChars(
+        providerType: TtsRemoteProviderType,
+        charCount: Int,
+        yearMonth: String,
+    ): Int {
+        if (charCount <= 0) return getMonthlyChars(providerType, yearMonth)
+        val key = "${providerType.name}_$yearMonth"
+        return counts.merge(key, charCount) { a, b -> (a.toLong() + b.toLong()).coerceAtMost(Int.MAX_VALUE.toLong()).toInt() }
+            ?: charCount
+    }
+
+    override fun resetMonth(providerType: TtsRemoteProviderType, yearMonth: String) {
+        counts.remove("${providerType.name}_$yearMonth")
+    }
+}
+
+/** Private SharedPreferences-backed monthly character usage tracker persisted across restarts. */
+class SharedPreferencesTtsRemoteUsageTracker(
+    context: Context,
+    private val yearMonthProvider: () -> String = { YearMonth.now().toString() },
+) : TtsRemoteUsageTracker {
+    private val prefs by lazy {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+    private val lock = Any()
+
+    override fun currentYearMonth(): String = yearMonthProvider()
+
+    override fun getMonthlyChars(providerType: TtsRemoteProviderType, yearMonth: String): Int =
+        synchronized(lock) {
+            prefs.getInt(storageKey(providerType, yearMonth), 0).coerceAtLeast(0)
+        }
+
+    override fun recordSynthesizedChars(
+        providerType: TtsRemoteProviderType,
+        charCount: Int,
+        yearMonth: String,
+    ): Int = synchronized(lock) {
+        val key = storageKey(providerType, yearMonth)
+        val existing = prefs.getInt(key, 0).coerceAtLeast(0)
+        if (charCount <= 0) return@synchronized existing
+        val updated = (existing.toLong() + charCount.toLong()).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        prefs.edit().putInt(key, updated).apply()
+        updated
+    }
+
+    override fun resetMonth(providerType: TtsRemoteProviderType, yearMonth: String) {
+        synchronized(lock) {
+            prefs.edit().remove(storageKey(providerType, yearMonth)).apply()
+        }
+    }
+
+    private fun storageKey(providerType: TtsRemoteProviderType, yearMonth: String): String =
+        "usage_${providerType.name}_$yearMonth"
+
+    companion object {
+        const val PREFS_NAME = "wenku8_tts_remote_usage_v1"
+    }
+}
+
+/** Lightweight Wi-Fi transport probe for the optional Wi-Fi-only remote TTS guardrail. */
+object AndroidTtsWifiChecker {
+    fun isWifiConnected(context: Context): Boolean = runCatching {
+        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return true
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }.getOrDefault(true)
+}
+
 /** Structured result of one remote HTTP audio synthesis request. */
 sealed interface TtsSynthesisResult {
     data class Success(
@@ -417,12 +530,19 @@ sealed interface TtsSynthesisResult {
         val reason: String,
         val httpCode: Int? = null,
         val isAuthOrConfigError: Boolean = false,
+        val isFastCircuitBreak: Boolean = isAuthOrConfigError || httpCode == 429,
     ) : TtsSynthesisResult
 }
 
 /** Async HTTP audio synthesis boundary for OpenAI-compatible, Azure F0, and Legado templates. */
 interface TtsRemoteAudioSynthesizer {
     fun validateProfile(profile: TtsRemoteProfile): String?
+
+    /**
+     * Checks runtime client-side guardrails (Wi-Fi-only restriction and local monthly soft limit)
+     * before dispatching any HTTP request. Returns an actionable message if blocked, or `null`.
+     */
+    fun checkRuntimeGuardrails(profile: TtsRemoteProfile, pendingChars: Int = 1): String? = null
 
     suspend fun synthesize(request: TtsSynthesisRequest): TtsSynthesisResult
 }
@@ -436,6 +556,8 @@ interface TtsRemoteAudioSynthesizer {
 class OkHttpTtsRemoteSynthesizer(
     callFactory: Call.Factory,
     private val secretStore: TtsSecretStore,
+    private val usageTracker: TtsRemoteUsageTracker = InMemoryTtsRemoteUsageTracker(),
+    private val isWifiConnectedProvider: () -> Boolean = { true },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : TtsRemoteAudioSynthesizer {
 
@@ -477,29 +599,60 @@ class OkHttpTtsRemoteSynthesizer(
         TtsRemoteProviderType.LEGADO_HTTP_TEMPLATE -> LegadoHttpTtsImporter.validateSafeTemplate(profile)
     }
 
+    override fun checkRuntimeGuardrails(profile: TtsRemoteProfile, pendingChars: Int): String? {
+        if (profile.wifiOnlyEnabled && !isWifiConnectedProvider()) {
+            return "已开启「仅 Wi-Fi 使用远程语音」，当前非 Wi-Fi 网络"
+        }
+        val softLimit = profile.monthlyCharSoftLimit
+        if (softLimit > 0) {
+            val used = usageTracker.getMonthlyChars(profile.providerType)
+            if (used + pendingChars.coerceAtLeast(0) > softLimit) {
+                return "本月远程语音已达软上限（已用 $used / 上限 $softLimit 字符），已停止远程调用以防超额"
+            }
+        }
+        return null
+    }
+
     override suspend fun synthesize(request: TtsSynthesisRequest): TtsSynthesisResult {
         val configError = validateProfile(request.profile)
         if (configError != null) {
-            return TtsSynthesisResult.Failure(reason = configError, isAuthOrConfigError = true)
+            return TtsSynthesisResult.Failure(
+                reason = configError,
+                isAuthOrConfigError = true,
+                isFastCircuitBreak = true,
+            )
         }
         val cleanText = request.text.trim()
         if (cleanText.isEmpty()) {
             return TtsSynthesisResult.Failure(reason = "待合成文本为空", isAuthOrConfigError = false)
         }
+        val guardrailError = checkRuntimeGuardrails(request.profile, pendingChars = cleanText.length)
+        if (guardrailError != null) {
+            return TtsSynthesisResult.Failure(
+                reason = guardrailError,
+                isAuthOrConfigError = false,
+                isFastCircuitBreak = true,
+            )
+        }
         val httpRequest = buildHttpRequest(request, cleanText)
             ?: return TtsSynthesisResult.Failure(
                 reason = "远程语音请求构造失败，请检查地址与参数",
                 isAuthOrConfigError = true,
+                isFastCircuitBreak = true,
             )
 
         return withContext(ioDispatcher) {
             try {
-                executeCancellable(httpRequest)
+                val res = executeCancellable(httpRequest)
+                if (res is TtsSynthesisResult.Success) {
+                    usageTracker.recordSynthesizedChars(request.profile.providerType, cleanText.length)
+                }
+                res
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
                 TtsSynthesisResult.Failure(
-                    reason = "远程语音网络请求失败：${t.message ?: t::class.simpleName}",
+                    reason = formatNetworkFailureReason(httpRequest.url.host, t.message ?: t::class.simpleName),
                 )
             }
         }
@@ -657,7 +810,10 @@ class OkHttpTtsRemoteSynthesizer(
                         if (!cont.isActive) return
                         cont.resume(
                             TtsSynthesisResult.Failure(
-                                reason = "远程语音请求失败：${e.message ?: e::class.simpleName}",
+                                reason = formatNetworkFailureReason(
+                                    host = httpRequest.url.host,
+                                    detail = e.message ?: e::class.simpleName,
+                                ),
                             ),
                         )
                     }
@@ -667,9 +823,10 @@ class OkHttpTtsRemoteSynthesizer(
                             if (!cont.isActive) return
                             if (!resp.isSuccessful) {
                                 val isAuth = resp.code == 401 || resp.code == 403
+                                val isQuota = resp.code == 429
                                 val hint = when (resp.code) {
-                                    401, 403 -> "鉴权失败（HTTP ${resp.code}），请检查 API 密钥或区域配置"
-                                    429 -> "请求过于频繁或免费额度已用尽（HTTP 429）"
+                                    401, 403 -> "鉴权失败（HTTP ${resp.code}），请核对密钥及 Azure 区域代码是否一致"
+                                    429 -> "免费额度已用尽或触发限频（HTTP 429），已自动停止远程请求以防超额"
                                     else -> "远程语音服务返回异常状态（HTTP ${resp.code}）"
                                 }
                                 cont.resume(
@@ -677,6 +834,7 @@ class OkHttpTtsRemoteSynthesizer(
                                         reason = hint,
                                         httpCode = resp.code,
                                         isAuthOrConfigError = isAuth,
+                                        isFastCircuitBreak = isAuth || isQuota,
                                     ),
                                 )
                                 return
@@ -721,6 +879,18 @@ class OkHttpTtsRemoteSynthesizer(
 
         internal fun sanitizeAzureRegion(raw: String): String =
             raw.trim().lowercase(Locale.ROOT).filter { it in 'a'..'z' || it in '0'..'9' || it == '-' }
+
+        internal fun formatNetworkFailureReason(host: String, detail: String?): String {
+            val cleanDetail = detail?.take(80).orEmpty().ifBlank { "网络不可达" }
+            val isLoopback = host.equals("127.0.0.1", ignoreCase = true) ||
+                host.equals("localhost", ignoreCase = true) ||
+                host == "::1"
+            return if (isLoopback) {
+                "无法连接本机地址 $host（$cleanDetail）。若语音服务部署在电脑或 NAS 上，请将地址改为局域网 IP（如 192.168.x.x）并确保处于同一 Wi-Fi"
+            } else {
+                "远程语音网络请求失败（$cleanDetail）"
+            }
+        }
 
         internal fun resolveAudioExtension(contentType: String): String = when {
             contentType.contains("wav") || contentType.contains("wave") -> "wav"
@@ -1029,6 +1199,16 @@ class ExoPlayerAudioSpeechAdapter(
     @Volatile
     private var onErrorCb: (String) -> Unit = {}
 
+    @Volatile
+    private var lastErrorFastCircuitBreak: Boolean = false
+
+    @Volatile
+    private var lastFailureReasonMessage: String? = null
+
+    override fun isLastErrorFastCircuitBreak(): Boolean = lastErrorFastCircuitBreak
+
+    override fun lastErrorMessage(): String? = lastFailureReasonMessage
+
     private fun ensureScope(): CoroutineScope {
         val current = scope
         return if (current.coroutineContext[Job]?.isActive == true) {
@@ -1079,7 +1259,10 @@ class ExoPlayerAudioSpeechAdapter(
         onErrorCb = onUtteranceError
 
         val validationError = synthesizer.validateProfile(config.remoteProfile)
+            ?: synthesizer.checkRuntimeGuardrails(config.remoteProfile)
         if (validationError != null) {
+            lastFailureReasonMessage = validationError
+            lastErrorFastCircuitBreak = true
             onInitialized(
                 TtsInitResult(
                     success = false,
@@ -1091,6 +1274,8 @@ class ExoPlayerAudioSpeechAdapter(
             )
             return
         }
+        lastFailureReasonMessage = null
+        lastErrorFastCircuitBreak = false
 
         val voices = TtsRemotePresets.curatedVoicesFor(config.remoteProfile, appLanguage)
         onInitialized(
@@ -1201,6 +1386,7 @@ class ExoPlayerAudioSpeechAdapter(
     ) {
         if (upcoming.isEmpty()) return
         if (synthesizer.validateProfile(config.remoteProfile) != null) return
+        if (synthesizer.checkRuntimeGuardrails(config.remoteProfile) != null) return
         val activeScope = ensureScope()
         upcoming.take(MAX_LOOKAHEAD_UTTERANCES).forEach { item ->
             val cleanText = item.spokenText.trim()
@@ -1260,9 +1446,15 @@ class ExoPlayerAudioSpeechAdapter(
             activeScope.async {
                 when (val result = synthesizer.synthesize(request)) {
                     is TtsSynthesisResult.Success -> {
+                        lastErrorFastCircuitBreak = false
+                        lastFailureReasonMessage = null
                         diskCache.put(cacheKey, result.fileExtension, result.audioBytes)
                     }
-                    is TtsSynthesisResult.Failure -> null
+                    is TtsSynthesisResult.Failure -> {
+                        lastErrorFastCircuitBreak = result.isFastCircuitBreak
+                        lastFailureReasonMessage = result.reason
+                        null
+                    }
                 }
             }
         }
@@ -1437,11 +1629,16 @@ class HybridTtsSpeechEngineAdapter(
             excludedEnginePackages = excludedEnginePackages,
             onInitialized = { localResult ->
                 if (wantsRemote && remoteCircuitBroken && localResult.success) {
+                    val cause = remoteAdapter.lastErrorMessage()
+                    val notice = if (!cause.isNullOrBlank()) {
+                        "远程语音已保护性暂停（$cause），已自动回退至本机引擎 ${localResult.activeEngineLabel}"
+                    } else {
+                        "远程语音连续请求失败，已自动回退至本机引擎 ${localResult.activeEngineLabel}"
+                    }
                     onInitialized(
                         localResult.copy(
                             isFallbackActive = true,
-                            fallbackNoticeMessage =
-                                "远程语音连续请求失败，已自动回退至本机引擎 ${localResult.activeEngineLabel}",
+                            fallbackNoticeMessage = notice,
                         ),
                     )
                 } else {
@@ -1488,6 +1685,10 @@ class HybridTtsSpeechEngineAdapter(
     ) {
         activeDelegate.prefetchUpcomingUtterances(upcoming, appLanguage, config)
     }
+
+    override fun isLastErrorFastCircuitBreak(): Boolean = activeDelegate.isLastErrorFastCircuitBreak()
+
+    override fun lastErrorMessage(): String? = activeDelegate.lastErrorMessage()
 
     override fun stop() {
         localAdapter.stop()

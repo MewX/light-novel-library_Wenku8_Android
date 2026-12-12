@@ -92,6 +92,9 @@ data class TtsRemoteProfile(
     val legadoBodyTemplate: String = "",
     val legadoContentType: String = "audio/mpeg",
     val legadoVoice: String = "",
+    // Client-side quota & data-saving guardrails (non-secret; 0 = unlimited)
+    val monthlyCharSoftLimit: Int = 0,
+    val wifiOnlyEnabled: Boolean = false,
 ) {
     val activeDefaultVoice: String
         get() = when (providerType) {
@@ -99,6 +102,11 @@ data class TtsRemoteProfile(
             TtsRemoteProviderType.AZURE_SPEECH_F0 -> azureVoiceName
             TtsRemoteProviderType.LEGADO_HTTP_TEMPLATE -> legadoVoice
         }
+
+    companion object {
+        /** Leaves a 50k-character safety buffer under Microsoft Azure Speech F0's 500k/month free cap. */
+        const val DEFAULT_AZURE_F0_MONTHLY_SOFT_LIMIT = 450_000
+    }
 }
 
 /** Semantic category badge for discovered Android TTS engines. */

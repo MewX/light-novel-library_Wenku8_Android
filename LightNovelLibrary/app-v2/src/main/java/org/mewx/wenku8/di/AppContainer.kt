@@ -66,14 +66,17 @@ import org.mewx.wenku8.tts.AndroidKeystoreTtsSecretVault
 import org.mewx.wenku8.tts.AndroidTtsAudioFocusController
 import org.mewx.wenku8.tts.AndroidTtsForegroundServiceBridge
 import org.mewx.wenku8.tts.AndroidTtsWakeLockController
+import org.mewx.wenku8.tts.AndroidTtsWifiChecker
 import org.mewx.wenku8.tts.ExoPlayerAudioSpeechAdapter
 import org.mewx.wenku8.tts.HybridTtsSpeechEngineAdapter
 import org.mewx.wenku8.tts.Media3ExoPlayerFileAudioPlayer
 import org.mewx.wenku8.tts.OkHttpTtsRemoteSynthesizer
 import org.mewx.wenku8.tts.RoomTtsChapterRepository
+import org.mewx.wenku8.tts.SharedPreferencesTtsRemoteUsageTracker
 import org.mewx.wenku8.tts.TtsAudioDiskLruCache
 import org.mewx.wenku8.tts.TtsPlaybackCoordinator
 import org.mewx.wenku8.tts.TtsRemoteAudioSynthesizer
+import org.mewx.wenku8.tts.TtsRemoteUsageTracker
 import org.mewx.wenku8.tts.TtsSecretStore
 import org.mewx.wenku8.ui.diagnostics.NetworkDiagnosticsViewModel
 import org.mewx.wenku8.ui.reader.AndroidTextToSpeechEngineAdapter
@@ -364,11 +367,18 @@ class AppContainer(context: Context) {
         )
     }
 
+    /** Local monthly character usage counter per remote TTS provider (`#201` quota guardrail). */
+    val ttsRemoteUsageTracker: TtsRemoteUsageTracker by lazy {
+        SharedPreferencesTtsRemoteUsageTracker(appContext)
+    }
+
     /** OkHttp remote audio synthesizer (OpenAI-compatible / Azure Speech F0 / safe Legado HTTP). */
     val ttsRemoteAudioSynthesizer: TtsRemoteAudioSynthesizer by lazy {
         OkHttpTtsRemoteSynthesizer(
             callFactory = sharedBaseOkHttpClient,
             secretStore = ttsSecretStore,
+            usageTracker = ttsRemoteUsageTracker,
+            isWifiConnectedProvider = { AndroidTtsWifiChecker.isWifiConnected(appContext) },
         )
     }
 

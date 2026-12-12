@@ -529,4 +529,248 @@ class TtsRemoteAudioAndCacheTest {
         controller.close()
         missingKeyRemote.shutdown()
     }
+
+    @Test
+    fun http429TriggersSingleStrikeFastCircuitBreakWithZeroWastedRetry() = runBlocking {
+        MockWebServer().use { server ->
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            server.enqueue(MockResponse.Builder().code(429).body("Too Many Requests").build())
+
+            val usageTracker = InMemoryTtsRemoteUsageTracker { "2026-12" }
+            val synthesizer = OkHttpTtsRemoteSynthesizer(
+                callFactory = OkHttpClient(),
+                secretStore = InMemoryTtsSecretStore(),
+                usageTracker = usageTracker,
+                ioDispatcher = Dispatchers.IO,
+            )
+            val profile = TtsRemotePresets.kokoroCuteFemalePreset().copy(
+                openAiBaseUrl = "http://127.0.0.1:${server.port}/v1/audio/speech",
+            )
+            val remoteAdapter = ExoPlayerAudioSpeechAdapter(
+                synthesizer = synthesizer,
+                diskCache = TtsAudioDiskLruCache(tempFolder.newFolder("fast_break_429")),
+                audioPlayer = object : TtsFileAudioPlayer {
+                    override fun playFile(
+                        file: File,
+                        utteranceId: String,
+                        playbackSpeed: Float,
+                        playbackPitch: Float,
+                        onStarted: (String) -> Unit,
+                        onCompleted: (String) -> Unit,
+                        onError: (String, String?) -> Unit,
+                    ) = Unit
+                    override fun stop() = Unit
+                    override fun release() = Unit
+                },
+                ioDispatcher = Dispatchers.IO,
+            )
+
+            val localSpoken = CopyOnWriteArrayList<String>()
+            val fakeLocal = object : SpeechEngineAdapter {
+                override fun activeEnginePackage(): String = KnownTtsEngineCatalog.GOOGLE_TTS_PACKAGE
+                override fun initialize(
+                    appLanguage: Wenku8API.AppLanguage,
+                    onInitialized: (Boolean) -> Unit,
+                    onUtteranceStarted: (String) -> Unit,
+                    onUtteranceDone: (String) -> Unit,
+                    onUtteranceError: (String) -> Unit,
+                ) = onInitialized(true)
+
+                override fun initializeConfigured(
+                    appLanguage: Wenku8API.AppLanguage,
+                    config: TtsPlaybackConfig,
+                    excludedEnginePackages: Set<String>,
+                    onInitialized: (TtsInitResult) -> Unit,
+                    onUtteranceStarted: (String) -> Unit,
+                    onUtteranceDone: (String) -> Unit,
+                    onUtteranceError: (String) -> Unit,
+                ) {
+                    onInitialized(
+                        TtsInitResult(
+                            success = true,
+                            activeEnginePackage = KnownTtsEngineCatalog.GOOGLE_TTS_PACKAGE,
+                            activeEngineLabel = "Google 语音识别与合成",
+                        ),
+                    )
+                }
+
+                override fun setSpeechRate(rate: Float) = Unit
+                override fun speakFlush(text: String, utteranceId: String): Boolean {
+                    localSpoken.add(text)
+                    return true
+                }
+                override fun stop() = Unit
+                override fun shutdown() = Unit
+            }
+
+            val hybrid = HybridTtsSpeechEngineAdapter(fakeLocal, remoteAdapter)
+            val controller = ReaderTtsController(
+                scope = this,
+                engineAdapter = hybrid,
+                audioFocusController = NoOpTtsAudioFocusController,
+                initialConfig = TtsPlaybackConfig(
+                    backendType = TtsBackendType.FREE_REMOTE_OR_SELF_HOSTED,
+                    autoFallbackEnabled = true,
+                    remoteProfile = profile,
+                ),
+            )
+            val text = "触发四二九限频时应立即熔断不重试。"
+            val ast = ChapterAst(
+                aid = 1002,
+                vid = 1,
+                cid = 3,
+                volumeTitle = "第一卷",
+                chapterTitle = "第一章",
+                blocks = listOf(
+                    ChapterBlock.ParagraphBlock(
+                        blockIndex = 0,
+                        text = text,
+                        formattedText = "\u3000\u3000$text",
+                        indentLength = 2,
+                        isDialogue = false,
+                    ),
+                ),
+                isDedicatedIllustrationChapter = false,
+                illustrationBlocks = emptyList(),
+                totalCharacters = text.length,
+            )
+            controller.startChapter(ast, startFromBlockIndex = 0, appLanguage = Wenku8API.AppLanguage.SC)
+
+            var waitCycles = 0
+            while (localSpoken.isEmpty() && waitCycles++ < 80) delay(25)
+
+            assertEquals(
+                "HTTP 429 MUST fast-circuit-break on strike 1 without sending a 2nd wasted request",
+                1,
+                server.requestCount,
+            )
+            assertEquals(0, usageTracker.getMonthlyChars(TtsRemoteProviderType.OPENAI_COMPATIBLE))
+            val state = controller.uiState.value
+            assertTrue(state.isSpeaking)
+            assertTrue(state.isFallbackActive)
+            assertEquals(KnownTtsEngineCatalog.GOOGLE_TTS_PACKAGE, state.activeEnginePackage)
+            assertTrue(state.fallbackNoticeMessage.orEmpty().contains("429"))
+
+            controller.close()
+        }
+    }
+
+    @Test
+    fun monthlyQuotaSoftLimitAndWifiOnlyGuardrailBlockHttpCallsAndCacheHitsConsumeZeroQuota() = runBlocking {
+        val fakeAudio = byteArrayOf(0x49, 0x44, 0x33, 0x03, 0x00, 0x01, 0x02, 0x03)
+        MockWebServer().use { server ->
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .addHeader("Content-Type", "audio/mpeg")
+                    .body(Buffer().write(fakeAudio))
+                    .build(),
+            )
+
+            // 1. SharedPreferences usage tracker persists per-month counts cleanly.
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            var activeMonth = "2026-12"
+            val usageTracker = SharedPreferencesTtsRemoteUsageTracker(context) { activeMonth }
+            usageTracker.resetMonth(TtsRemoteProviderType.OPENAI_COMPATIBLE, "2026-12")
+            usageTracker.resetMonth(TtsRemoteProviderType.OPENAI_COMPATIBLE, "2027-01")
+
+            var wifiConnected = true
+            val synthesizer = OkHttpTtsRemoteSynthesizer(
+                callFactory = OkHttpClient(),
+                secretStore = InMemoryTtsSecretStore(),
+                usageTracker = usageTracker,
+                isWifiConnectedProvider = { wifiConnected },
+                ioDispatcher = Dispatchers.IO,
+            )
+            val profile = TtsRemotePresets.kokoroCuteFemalePreset().copy(
+                openAiBaseUrl = "http://127.0.0.1:${server.port}/v1/audio/speech",
+                monthlyCharSoftLimit = 10,
+                wifiOnlyEnabled = true,
+            )
+
+            // 2. Wi-Fi OFF -> blocked immediately with zero HTTP calls.
+            wifiConnected = false
+            val wifiBlocked = synthesizer.synthesize(
+                TtsSynthesisRequest("六字测试句子", "zf_xiaoyi", 1.0f, 1.0f, TtsSpeechRole.NARRATION, Wenku8API.AppLanguage.SC, profile),
+            )
+            assertTrue(wifiBlocked is TtsSynthesisResult.Failure)
+            assertTrue((wifiBlocked as TtsSynthesisResult.Failure).isFastCircuitBreak)
+            assertTrue(wifiBlocked.reason.contains("Wi-Fi"))
+            assertEquals(0, server.requestCount)
+
+            // 3. Wi-Fi ON -> 6-char utterance succeeds and records 6 chars; disk-cache replay consumes 0 extra quota!
+            wifiConnected = true
+            val diskCache = TtsAudioDiskLruCache(tempFolder.newFolder("quota_cache"))
+            val completed = CopyOnWriteArrayList<String>()
+            val remoteAdapter = ExoPlayerAudioSpeechAdapter(
+                synthesizer = synthesizer,
+                diskCache = diskCache,
+                audioPlayer = object : TtsFileAudioPlayer {
+                    override fun playFile(
+                        file: File,
+                        utteranceId: String,
+                        playbackSpeed: Float,
+                        playbackPitch: Float,
+                        onStarted: (String) -> Unit,
+                        onCompleted: (String) -> Unit,
+                        onError: (String, String?) -> Unit,
+                    ) {
+                        onStarted(utteranceId)
+                        onCompleted(utteranceId)
+                    }
+                    override fun stop() = Unit
+                    override fun release() = Unit
+                },
+                ioDispatcher = Dispatchers.IO,
+            )
+            val config = TtsPlaybackConfig(
+                backendType = TtsBackendType.FREE_REMOTE_OR_SELF_HOSTED,
+                remoteProfile = profile,
+            )
+            remoteAdapter.initializeConfigured(
+                appLanguage = Wenku8API.AppLanguage.SC,
+                config = config,
+                onInitialized = {},
+                onUtteranceStarted = {},
+                onUtteranceDone = { completed.add(it) },
+                onUtteranceError = {},
+            )
+            val item6 = TtsUtteranceItem(0, 0, "六字测试句子", "六字测试句子", 0, 6, TtsSpeechRole.NARRATION)
+            assertTrue(remoteAdapter.speakUtterance(item6, "q_1", null, 1.0f, 1.0f))
+            var waitCycles = 0
+            while (!completed.contains("q_1") && waitCycles++ < 50) delay(20)
+            assertEquals(1, server.requestCount)
+            assertEquals(6, usageTracker.getMonthlyChars(TtsRemoteProviderType.OPENAI_COMPATIBLE, "2026-12"))
+
+            // Replay exact same utterance -> hits disk LRU cache -> 0 new HTTP requests, quota stays 6!
+            assertTrue(remoteAdapter.speakUtterance(item6, "q_2", null, 1.0f, 1.0f))
+            waitCycles = 0
+            while (!completed.contains("q_2") && waitCycles++ < 50) delay(20)
+            assertEquals(1, server.requestCount)
+            assertEquals(6, usageTracker.getMonthlyChars(TtsRemoteProviderType.OPENAI_COMPATIBLE, "2026-12"))
+
+            // 4. Next 6-char new utterance (`6 + 6 = 12 > 10`) is blocked locally BEFORE hitting HTTP!
+            val overLimit = synthesizer.synthesize(
+                TtsSynthesisRequest("新六字超额句", "zf_xiaoyi", 1.0f, 1.0f, TtsSpeechRole.NARRATION, Wenku8API.AppLanguage.SC, profile),
+            )
+            assertTrue(overLimit is TtsSynthesisResult.Failure)
+            assertTrue((overLimit as TtsSynthesisResult.Failure).isFastCircuitBreak)
+            assertTrue(overLimit.reason.contains("软上限"))
+            assertEquals(1, server.requestCount)
+
+            // 5. Next month starts cleanly at 0.
+            activeMonth = "2027-01"
+            assertEquals(0, usageTracker.getMonthlyChars(TtsRemoteProviderType.OPENAI_COMPATIBLE))
+
+            // 6. Contextual loopback failure formatter hints LAN IP cleanly.
+            val loopbackHint = OkHttpTtsRemoteSynthesizer.formatNetworkFailureReason("127.0.0.1", "Connection refused")
+            assertTrue(loopbackHint.contains("局域网 IP"))
+            assertTrue(loopbackHint.contains("192.168"))
+            val cloudHint = OkHttpTtsRemoteSynthesizer.formatNetworkFailureReason("eastasia.tts.speech.microsoft.com", "timeout")
+            assertFalse(cloudHint.contains("192.168"))
+
+            remoteAdapter.shutdown()
+        }
+    }
 }
