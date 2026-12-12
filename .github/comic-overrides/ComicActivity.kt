@@ -51,16 +51,6 @@ class ComicActivity : ComponentActivity() {
             }
         })
 
-        // 自检入口（不改界面）：am start ... --es webtest true
-        if (intent?.getBooleanExtra("webtest", false) == true) {
-            Thread {
-                val urls = kotlinx.coroutines.runBlocking {
-                    ManhuaguiWebView.fetchImages("https://www.manhuagui.com/comic/1128/9771.html")
-                }
-                Log.d("WebTest", "images=" + urls.size + " first=" + (urls.firstOrNull() ?: "none"))
-            }.start()
-        }
-
         setContent {
             ComicTheme {
                 ComicApp(route)
