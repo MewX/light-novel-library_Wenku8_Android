@@ -87,8 +87,12 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.mewx.wenku8.Wenku8V2Application
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
+import org.mewx.wenku8.tts.AndroidKeystoreTtsSecretVault
 import org.mewx.wenku8.tts.KnownTtsEngineCatalog
+import org.mewx.wenku8.tts.LightNovelUtteranceSegmenter
+import org.mewx.wenku8.tts.TtsBackendType
 import org.mewx.wenku8.tts.TtsDiagnosticReason
 import org.mewx.wenku8.tts.TtsEngineCategory
 import org.mewx.wenku8.tts.TtsEngineDescriptor
@@ -98,14 +102,20 @@ import org.mewx.wenku8.tts.TtsGuidanceItem
 import org.mewx.wenku8.tts.TtsInitResult
 import org.mewx.wenku8.tts.TtsMediaSkipAction
 import org.mewx.wenku8.tts.TtsPermissionHelper
+import org.mewx.wenku8.tts.TtsPronunciationRuleCodec
+import org.mewx.wenku8.tts.TtsRemoteAudioSynthesizer
+import org.mewx.wenku8.tts.TtsSecretStore
 import org.mewx.wenku8.tts.TtsSettingsJumpTier
 import org.mewx.wenku8.tts.TtsSystemIntents
 import org.mewx.wenku8.tts.TtsVoiceDescriptor
+import org.mewx.wenku8.tts.TtsVoiceGender
+import org.mewx.wenku8.tts.TtsVoiceGenderClassifier
 import org.mewx.wenku8.tts.toTtsPlaybackConfig
 import org.mewx.wenku8.ui.components.Wenku8ModalBottomSheet
 import org.mewx.wenku8.ui.reader.AndroidTextToSpeechEngineAdapter
 import org.mewx.wenku8.ui.reader.ReaderTtsUiState
 import org.mewx.wenku8.ui.reader.SpeechEngineAdapter
+import org.mewx.wenku8.ui.reader.TtsUtteranceItem
 import org.mewx.wenku8.ui.theme.einkHairlineBorder
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -153,11 +163,40 @@ object TtsSettingsTestTags {
     const val MORE_ENGINES_SHEET_STATUS = "tts_settings_more_engines_sheet_status"
     const val ENGINE_AUTO_ROW = "tts_settings_engine_auto_row"
     const val ENGINE_ROW_PREFIX = "tts_settings_engine_row_"
+    const val BACKEND_SYSTEM_CHIP = "tts_settings_backend_system_chip"
+    const val BACKEND_REMOTE_CHIP = "tts_settings_backend_remote_chip"
+    const val REMOTE_PROVIDER_OPENAI_CHIP = "tts_settings_remote_provider_openai_chip"
+    const val REMOTE_PROVIDER_AZURE_CHIP = "tts_settings_remote_provider_azure_chip"
+    const val REMOTE_PROVIDER_LEGADO_CHIP = "tts_settings_remote_provider_legado_chip"
+    const val REMOTE_PRESET_KOKORO_BUTTON = "tts_settings_remote_preset_kokoro"
+    const val REMOTE_PRESET_AZURE_XIAOYI_BUTTON = "tts_settings_remote_preset_azure_xiaoyi"
+    const val REMOTE_API_KEY_FIELD = "tts_settings_remote_api_key_field"
+    const val REMOTE_API_KEY_SAVE_BUTTON = "tts_settings_remote_api_key_save"
+    const val REMOTE_API_KEY_CLEAR_BUTTON = "tts_settings_remote_api_key_clear"
+    const val REMOTE_API_KEY_STATUS = "tts_settings_remote_api_key_status"
+    const val REMOTE_LEGADO_JSON_FIELD = "tts_settings_remote_legado_json_field"
+    const val REMOTE_LEGADO_IMPORT_BUTTON = "tts_settings_remote_legado_import_button"
+    const val REMOTE_TEST_CONNECTION_BUTTON = "tts_settings_remote_test_connection_button"
+    const val REMOTE_TEST_RESULT_TEXT = "tts_settings_remote_test_result_text"
     const val VOICE_CHINESE_ONLY_CHIP = "tts_settings_voice_chinese_only_chip"
     const val VOICE_OFFLINE_ONLY_CHIP = "tts_settings_voice_offline_only_chip"
+    const val VOICE_GENDER_ALL_CHIP = "tts_settings_voice_gender_all_chip"
+    const val VOICE_GENDER_FEMALE_CHIP = "tts_settings_voice_gender_female_chip"
+    const val VOICE_GENDER_MALE_CHIP = "tts_settings_voice_gender_male_chip"
     const val VOICE_AUTO_ROW = "tts_settings_voice_auto_row"
     const val VOICE_ROW_PREFIX = "tts_settings_voice_row_"
     const val VOICE_PREVIEW_PREFIX = "tts_settings_voice_preview_"
+    const val DUAL_VOICE_SWITCH = "tts_settings_dual_voice_switch"
+    const val CUTE_FEMALE_RECOMMEND_BUTTON = "tts_settings_cute_female_recommend_button"
+    const val DIALOGUE_GENDER_DETECT_SWITCH = "tts_settings_dialogue_gender_detect_switch"
+    const val FEMALE_PITCH_BOOST_SLIDER = "tts_settings_female_pitch_boost_slider"
+    const val TEXT_CLEANING_SWITCH = "tts_settings_text_cleaning_switch"
+    const val PRONUNCIATION_DICT_ROW = "tts_settings_pronunciation_dict_row"
+    const val PRONUNCIATION_DICT_SHEET = "tts_settings_pronunciation_dict_sheet"
+    const val PRONUNCIATION_LOAD_PRESETS_BUTTON = "tts_settings_pronunciation_load_presets"
+    const val PRONUNCIATION_ADD_PATTERN_FIELD = "tts_settings_pronunciation_add_pattern"
+    const val PRONUNCIATION_ADD_REPLACEMENT_FIELD = "tts_settings_pronunciation_add_replacement"
+    const val PRONUNCIATION_ADD_SUBMIT_BUTTON = "tts_settings_pronunciation_add_submit"
     const val AUTO_FALLBACK_SWITCH = "tts_settings_auto_fallback_switch"
     const val SPEECH_RATE_SLIDER = "tts_settings_speech_rate_slider"
     const val PITCH_SLIDER = "tts_settings_pitch_slider"
@@ -202,20 +241,34 @@ internal fun TtsSettingsBody(
     onOpenNotificationSettings: ((Context) -> Boolean)? = null,
     onOpenAppDetailsSettings: ((Context) -> Boolean)? = null,
     manufacturerOverride: String? = null,
+    secretStore: TtsSecretStore? = null,
+    remoteSynthesizer: TtsRemoteAudioSynthesizer? = null,
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
+    val resolvedSecretStore = remember(secretStore) {
+        secretStore
+            ?: (appContext as? Wenku8V2Application)?.appContainer?.ttsSecretStore
+            ?: AndroidKeystoreTtsSecretVault(appContext)
+    }
+    val resolvedRemoteSynthesizer = remember(remoteSynthesizer) {
+        remoteSynthesizer
+            ?: (appContext as? Wenku8V2Application)?.appContainer?.ttsRemoteAudioSynthesizer
+    }
     val adapter = remember(speechEngineAdapterFactory) {
-        speechEngineAdapterFactory?.invoke(appContext) ?: AndroidTextToSpeechEngineAdapter(appContext)
+        speechEngineAdapterFactory?.invoke(appContext)
+            ?: (appContext as? Wenku8V2Application)?.appContainer?.createTtsSpeechEngineAdapter()
+            ?: AndroidTextToSpeechEngineAdapter(appContext)
     }
     DisposableEffect(adapter) {
         onDispose { adapter.shutdown() }
     }
 
     var refreshEpoch by remember { mutableIntStateOf(0) }
+    var secretRevision by remember { mutableIntStateOf(0) }
     var installedEngines by remember {
         mutableStateOf(
             installedEnginesProvider?.invoke(appContext) ?: emptyList(),
@@ -226,18 +279,26 @@ internal fun TtsSettingsBody(
     var isPreviewSpeaking by remember { mutableStateOf(false) }
     var previewingVoiceName by remember { mutableStateOf<String?>(null) }
     var actionFeedbackMessage by remember { mutableStateOf<String?>(null) }
+    var pendingPreviewQueue by remember { mutableStateOf<List<TtsUtteranceItem>>(emptyList()) }
+    var activePreviewQueueIdx by remember { mutableIntStateOf(0) }
 
-    val defaultSample = remember(preferences.appLanguage) {
-        KnownTtsEngineCatalog.defaultLightNovelSampleText(preferences.appLanguage)
+    val defaultSample = remember(preferences.appLanguage, preferences.ttsDualVoiceEnabled) {
+        if (preferences.ttsDualVoiceEnabled) {
+            KnownTtsEngineCatalog.defaultDualVoiceSampleText(preferences.appLanguage)
+        } else {
+            KnownTtsEngineCatalog.defaultLightNovelSampleText(preferences.appLanguage)
+        }
     }
-    var customSampleText by rememberSaveable(preferences.appLanguage) {
+    var customSampleText by rememberSaveable(preferences.appLanguage, preferences.ttsDualVoiceEnabled) {
         mutableStateOf(defaultSample)
     }
     var isEditingPreviewText by rememberSaveable { mutableStateOf(false) }
     var filterChineseOnly by rememberSaveable { mutableStateOf(true) }
     var filterOfflineOnly by rememberSaveable { mutableStateOf(false) }
+    var filterGenderName by rememberSaveable { mutableStateOf("ALL") }
     var showAllVoices by rememberSaveable { mutableStateOf(false) }
     var isMoreEnginesSheetOpen by rememberSaveable { mutableStateOf(false) }
+    var isDictionarySheetOpen by rememberSaveable { mutableStateOf(false) }
     var lastLaunchedGuidanceId by remember { mutableStateOf<String?>(null) }
     var sheetStatusFeedback by remember { mutableStateOf<String?>(null) }
     var previewUtteranceSeq by remember { mutableIntStateOf(0) }
@@ -262,17 +323,63 @@ internal fun TtsSettingsBody(
 
     val effectiveConfig = remember(preferences) { preferences.toTtsPlaybackConfig() }
 
+    fun speakPreviewQueueItem(index: Int, queue: List<TtsUtteranceItem>) {
+        val item = queue.getOrNull(index)
+        if (item == null) {
+            isPreviewSpeaking = false
+            previewingVoiceName = null
+            pendingPreviewQueue = emptyList()
+            return
+        }
+        val voices = initResult?.availableVoices.orEmpty()
+        val resolvedVoice = TtsVoiceGenderClassifier.resolveVoiceNameForRole(
+            role = item.speechRole,
+            availableVoices = voices,
+            config = effectiveConfig,
+            appLanguage = preferences.appLanguage,
+            isNetworkAvailable = true,
+        )
+        val resolvedPitch = TtsVoiceGenderClassifier.resolvePitchForRole(
+            role = item.speechRole,
+            config = effectiveConfig,
+            resolvedVoiceName = resolvedVoice,
+            activeNarratorVoiceName = initResult?.activeVoiceName.orEmpty().ifBlank { preferences.ttsPreferredVoiceName },
+        )
+        previewUtteranceSeq += 1
+        val utteranceId = "wk8_tts_preview_$previewUtteranceSeq"
+        val started = adapter.speakUtterance(
+            item = item,
+            utteranceId = utteranceId,
+            voiceNameOverride = resolvedVoice,
+            pitchOverride = resolvedPitch,
+            speechRate = preferences.ttsSpeechRate,
+        )
+        if (started) {
+            activePreviewQueueIdx = index
+            isPreviewSpeaking = true
+            previewingVoiceName = null
+        } else {
+            isPreviewSpeaking = false
+            pendingPreviewQueue = emptyList()
+            showTransientFeedback("启动试听失败，请检查所选语音引擎状态")
+        }
+    }
+
     LaunchedEffect(
         refreshEpoch,
+        secretRevision,
         preferences.appLanguage,
+        preferences.ttsBackendType,
         preferences.ttsPreferredEnginePackage,
         preferences.ttsFallbackEnginePackage,
         preferences.ttsAutoFallbackEnabled,
         preferences.ttsPreferredVoiceName,
+        preferences.ttsRemoteProfileJson,
     ) {
         isProbing = true
         isPreviewSpeaking = false
         previewingVoiceName = null
+        pendingPreviewQueue = emptyList()
         installedEngines = if (installedEnginesProvider != null) {
             installedEnginesProvider.invoke(appContext)
         } else {
@@ -299,14 +406,22 @@ internal fun TtsSettingsBody(
             },
             onUtteranceDone = {
                 coroutineScope.launch {
-                    isPreviewSpeaking = false
-                    previewingVoiceName = null
+                    val queue = pendingPreviewQueue
+                    val nextIdx = activePreviewQueueIdx + 1
+                    if (queue.isNotEmpty() && nextIdx < queue.size) {
+                        speakPreviewQueueItem(nextIdx, queue)
+                    } else {
+                        isPreviewSpeaking = false
+                        previewingVoiceName = null
+                        pendingPreviewQueue = emptyList()
+                    }
                 }
             },
             onUtteranceError = {
                 coroutineScope.launch {
                     isPreviewSpeaking = false
                     previewingVoiceName = null
+                    pendingPreviewQueue = emptyList()
                     showTransientFeedback("试听播放失败，请尝试切换其他音色或引擎")
                 }
             },
@@ -330,6 +445,32 @@ internal fun TtsSettingsBody(
         onBeforePreviewSpeak()
         val textToSpeak = customSampleText.trim().ifBlank { defaultSample }
         actionFeedbackMessage = null
+
+        if (voiceOverride == null && preferences.ttsDualVoiceEnabled) {
+            val segmented = LightNovelUtteranceSegmenter.segmentParagraph(
+                raw = textToSpeak,
+                blockIndex = 0,
+                bookAid = 0,
+                config = effectiveConfig,
+            ).mapIndexed { idx, seg ->
+                TtsUtteranceItem(
+                    utteranceIndex = idx,
+                    blockIndex = seg.blockIndex,
+                    text = seg.displayText,
+                    spokenText = seg.spokenText,
+                    startChar = seg.startChar,
+                    endChar = seg.endChar,
+                    speechRole = seg.speechRole,
+                )
+            }
+            if (segmented.isNotEmpty()) {
+                pendingPreviewQueue = segmented
+                speakPreviewQueueItem(0, segmented)
+                return
+            }
+        }
+
+        pendingPreviewQueue = emptyList()
         adapter.setSpeechRate(preferences.ttsSpeechRate)
         adapter.setPitch(preferences.ttsPitch)
         previewUtteranceSeq += 1
@@ -350,6 +491,7 @@ internal fun TtsSettingsBody(
     }
 
     fun stopPreview() {
+        pendingPreviewQueue = emptyList()
         adapter.stop()
         isPreviewSpeaking = false
         previewingVoiceName = null
@@ -397,10 +539,15 @@ internal fun TtsSettingsBody(
     }
 
     val allVoices = initResult?.availableVoices.orEmpty()
-    val filteredVoices = remember(allVoices, filterChineseOnly, filterOfflineOnly) {
+    val filteredVoices = remember(allVoices, filterChineseOnly, filterOfflineOnly, filterGenderName) {
         allVoices.filter { voice ->
             (!filterChineseOnly || voice.isChinese) &&
-                (!filterOfflineOnly || !voice.isNetworkRequired)
+                (!filterOfflineOnly || !voice.isNetworkRequired) &&
+                when (filterGenderName) {
+                    "FEMALE" -> voice.gender == TtsVoiceGender.FEMALE
+                    "MALE" -> voice.gender == TtsVoiceGender.MALE
+                    else -> true
+                }
         }
     }
     val visibleVoices = if (showAllVoices) filteredVoices else filteredVoices.take(8)
@@ -463,7 +610,38 @@ internal fun TtsSettingsBody(
             }
         }
 
-        // 3. Engine Selection & Fallback Section
+        // 2.5 Synthesis Backend Selector (System/Offline vs Free Remote/Self-Hosted AI TTS)
+        item(key = "tts_section_backend_selector") {
+            TtsBackendSelectorSection(
+                activeBackend = preferences.ttsBackendType,
+                onSelectBackend = { backend ->
+                    stopPreview()
+                    ttsPreferencesActions.onBackendTypeChanged(backend)
+                },
+            )
+        }
+
+        // 3. Remote Provider Config OR Local Installed Engine Picker
+        if (preferences.ttsBackendType == TtsBackendType.FREE_REMOTE_OR_SELF_HOSTED) {
+            ttsRemoteProviderConfigItems(
+                preferences = preferences,
+                secretStore = resolvedSecretStore,
+                secretRevision = secretRevision,
+                remoteSynthesizer = resolvedRemoteSynthesizer,
+                onProfileChanged = { updatedProfile ->
+                    stopPreview()
+                    ttsPreferencesActions.onRemoteProfileChanged(updatedProfile)
+                },
+                onApplyCuteFemalePreset = { preset ->
+                    stopPreview()
+                    ttsPreferencesActions.onRemoteProfileChanged(preset)
+                    ttsPreferencesActions.onDualVoiceChanged(true)
+                    ttsPreferencesActions.onDialogueGenderDetectionChanged(true)
+                },
+                onSecretMutated = { secretRevision++ },
+                onFeedback = { showTransientFeedback(it) },
+            )
+        } else {
         item(key = "tts_section_engines") {
             ProfileSegmentedListSection(title = "语音引擎与失效回退") {
                 val engineRowCount = installedEngines.size + 1
@@ -534,6 +712,7 @@ internal fun TtsSettingsBody(
                     )
                 }
             }
+        }
         }
 
         // 4. Fallback Controls (Auto-Fallback Toggle + Backup Engine Selector)
@@ -629,6 +808,24 @@ internal fun TtsSettingsBody(
                                     label = { Text("仅离线可用") },
                                     modifier = Modifier.testTag(TtsSettingsTestTags.VOICE_OFFLINE_ONLY_CHIP),
                                 )
+                                FilterChip(
+                                    selected = filterGenderName == "ALL",
+                                    onClick = { filterGenderName = "ALL" },
+                                    label = { Text("全部性别") },
+                                    modifier = Modifier.testTag(TtsSettingsTestTags.VOICE_GENDER_ALL_CHIP),
+                                )
+                                FilterChip(
+                                    selected = filterGenderName == "FEMALE",
+                                    onClick = { filterGenderName = "FEMALE" },
+                                    label = { Text("女声") },
+                                    modifier = Modifier.testTag(TtsSettingsTestTags.VOICE_GENDER_FEMALE_CHIP),
+                                )
+                                FilterChip(
+                                    selected = filterGenderName == "MALE",
+                                    onClick = { filterGenderName = "MALE" },
+                                    label = { Text("男声") },
+                                    modifier = Modifier.testTag(TtsSettingsTestTags.VOICE_GENDER_MALE_CHIP),
+                                )
                             }
                         },
                     )
@@ -666,7 +863,11 @@ internal fun TtsSettingsBody(
                             count = rowCount,
                             icon = Icons.AutoMirrored.Outlined.VolumeUp,
                             title = voice.displayLabel,
-                            subtitle = voice.name,
+                            subtitle = if (voice.isCuteFemaleStyle) {
+                                "轻小说推荐 · 甜美女声 · ${voice.name}"
+                            } else {
+                                voice.name
+                            },
                             highlighted = isSelected,
                             onClick = {
                                 ttsPreferencesActions.onPreferredVoiceChanged(voice.name)
@@ -721,6 +922,25 @@ internal fun TtsSettingsBody(
                     }
                 }
             }
+        }
+
+        // 5.5 Light-Novel Dual-Voice (Narration / Dialogue) & Gender Recognition Section
+        item(key = "tts_section_dual_voice") {
+            TtsDualVoiceAndGenderSection(
+                preferences = preferences,
+                availableVoices = allVoices,
+                ttsPreferencesActions = ttsPreferencesActions,
+                onFeedback = { showTransientFeedback(it) },
+            )
+        }
+
+        // 5.6 Light-Novel Text Cleaning & Pronunciation Replacement Dictionary
+        item(key = "tts_section_text_cleaning") {
+            TtsTextCleaningAndDictionarySection(
+                preferences = preferences,
+                onTextCleaningChanged = ttsPreferencesActions.onTextCleaningChanged,
+                onOpenDictionarySheet = { isDictionarySheetOpen = true },
+            )
         }
 
         // 6. Playback Parameters & Sleep Timer Section
@@ -1062,8 +1282,8 @@ internal fun TtsSettingsBody(
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(horizontal = horizontalPadding, vertical = 12.dp),
+                .align(Alignment.TopCenter)
+                .padding(horizontal = horizontalPadding, vertical = 8.dp),
         )
     }
 
@@ -1077,6 +1297,20 @@ internal fun TtsSettingsBody(
             statusFeedback = sheetStatusFeedback,
             onActionClicked = { item -> handleGuidanceAction(item.id, item.action) },
             onDismiss = { isMoreEnginesSheetOpen = false },
+        )
+    }
+
+    if (isDictionarySheetOpen) {
+        val currentRules = remember(preferences.ttsPronunciationRulesJson) {
+            TtsPronunciationRuleCodec.decode(preferences.ttsPronunciationRulesJson)
+        }
+        TtsPronunciationDictionarySheet(
+            rules = currentRules,
+            onRulesChanged = { updated ->
+                ttsPreferencesActions.onPronunciationRulesChanged(updated)
+            },
+            onDismiss = { isDictionarySheetOpen = false },
+            onFeedback = { showTransientFeedback(it) },
         )
     }
 }

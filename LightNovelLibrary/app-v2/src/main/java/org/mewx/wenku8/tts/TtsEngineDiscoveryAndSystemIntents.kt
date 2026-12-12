@@ -496,11 +496,25 @@ object TtsSystemIntents {
                 )
             }
 
+            val hasVoxSherpaPlay = installedEngines.any { it.packageName.contains("voxsherpa", ignoreCase = true) }
+            if (!hasVoxSherpaPlay) {
+                items.add(
+                    TtsGuidanceItem(
+                        id = "play_vox_sherpa",
+                        title = "VoxSherpa（开源离线 Kokoro 甜美女声）",
+                        subtitle = "已上架 Google Play 的免费开源离线神经网络语音，内置 Kokoro-82M 甜美中文女声与自然男声，安装后返回本页自动识别。",
+                        badge = "轻小说推荐",
+                        actionLabel = "商店搜索",
+                        action = TtsGuidanceAction.OpenPlayStoreSearch("VoxSherpa TTS"),
+                    ),
+                )
+            }
+
             items.add(
                 TtsGuidanceItem(
                     id = "play_search_more_tts",
                     title = "在 Play 商店探索更多免费中文 TTS 引擎",
-                    subtitle = "可搜索 VoxSherpa 等上架 Google Play 的免费或开源离线语音引擎，安装后返回本页自动识别。",
+                    subtitle = "可搜索更多上架 Google Play 的免费或开源离线语音引擎，安装后返回本页自动识别。",
                     badge = "更多引擎",
                     actionLabel = "商店搜索",
                     action = TtsGuidanceAction.OpenPlayStoreSearch("Text to Speech Chinese"),

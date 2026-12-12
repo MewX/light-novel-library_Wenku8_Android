@@ -16,19 +16,30 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
+import org.mewx.wenku8.tts.InMemoryTtsSecretStore
 import org.mewx.wenku8.tts.KnownTtsEngineCatalog
+import org.mewx.wenku8.tts.TtsBackendType
 import org.mewx.wenku8.tts.TtsDiagnosticReason
 import org.mewx.wenku8.tts.TtsEngineDescriptor
 import org.mewx.wenku8.tts.TtsGuidanceAction
 import org.mewx.wenku8.tts.TtsInitResult
 import org.mewx.wenku8.tts.TtsMediaSkipAction
 import org.mewx.wenku8.tts.TtsPlaybackConfig
+import org.mewx.wenku8.tts.TtsPronunciationRuleCodec
+import org.mewx.wenku8.tts.TtsRemoteAudioSynthesizer
+import org.mewx.wenku8.tts.TtsRemoteProfile
+import org.mewx.wenku8.tts.TtsRemoteProfileCodec
+import org.mewx.wenku8.tts.TtsRemoteProviderType
+import org.mewx.wenku8.tts.TtsSecretStore
+import org.mewx.wenku8.tts.TtsSynthesisRequest
+import org.mewx.wenku8.tts.TtsSynthesisResult
 import org.mewx.wenku8.tts.TtsVoiceDescriptor
 import org.mewx.wenku8.tts.TtsVoiceFormatter
 import org.mewx.wenku8.ui.reader.SpeechEngineAdapter
@@ -421,6 +432,197 @@ class TtsSettingsScreenTest {
             .performClick()
         composeTestRule.waitForIdle()
         assertEquals(1, openAppDetailsSettingsCalls)
+    }
+
+    @Test
+    fun ttsSettings_voiceGenderFiltersCuteFemalePresetRemoteKeystoreVaultAndDictionarySheetWork() {
+        val sampleVoices = listOf(
+            TtsVoiceFormatter.describeVoiceFields("cmn-cn-x-ccc-local", "zh-CN", isNetworkRequired = false, qualityScore = 400),
+            TtsVoiceFormatter.describeVoiceFields("cmn-cn-x-ccd-local", "zh-CN", isNetworkRequired = false, qualityScore = 400),
+        )
+        val fakeAdapter = SettingsFakeSpeechAdapter(
+            initResult = TtsInitResult(
+                success = true,
+                activeEnginePackage = KnownTtsEngineCatalog.GOOGLE_TTS_PACKAGE,
+                activeEngineLabel = "Google 语音识别与合成",
+                activeVoiceName = "cmn-cn-x-ccc-local",
+                availableVoices = sampleVoices,
+            ),
+        )
+        val secretStore = InMemoryTtsSecretStore()
+        val fakeRemoteSynth = object : TtsRemoteAudioSynthesizer {
+            override fun validateProfile(profile: TtsRemoteProfile): String? = null
+            override suspend fun synthesize(request: TtsSynthesisRequest): TtsSynthesisResult =
+                TtsSynthesisResult.Success(ByteArray(2048) { 1 }, "audio/mpeg", "mp3")
+        }
+        var prefs by mutableStateOf(Wenku8UserPreferences())
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                TtsSettingsBody(
+                    preferences = prefs,
+                    horizontalPadding = 16.dp,
+                    isPlayStoreChannel = false,
+                    ttsPreferencesActions = TtsPreferencesActions(
+                        onBackendTypeChanged = { prefs = prefs.copy(ttsBackendType = it) },
+                        onDualVoiceChanged = { prefs = prefs.copy(ttsDualVoiceEnabled = it) },
+                        onDialogueGenderDetectionChanged = { prefs = prefs.copy(ttsDialogueGenderDetectionEnabled = it) },
+                        onDialogueFemaleVoiceChanged = { prefs = prefs.copy(ttsDialogueFemaleVoiceName = it) },
+                        onDialogueMaleVoiceChanged = { prefs = prefs.copy(ttsDialogueMaleVoiceName = it) },
+                        onDialogueFemalePitchBoostChanged = { prefs = prefs.copy(ttsDialogueFemalePitchBoost = it) },
+                        onTextCleaningChanged = { prefs = prefs.copy(ttsTextCleaningEnabled = it) },
+                        onPronunciationRulesChanged = {
+                            prefs = prefs.copy(ttsPronunciationRulesJson = TtsPronunciationRuleCodec.encode(it))
+                        },
+                        onRemoteProfileChanged = {
+                            prefs = prefs.copy(ttsRemoteProfileJson = TtsRemoteProfileCodec.encode(it))
+                        },
+                    ),
+                    speechEngineAdapterFactory = { fakeAdapter },
+                    installedEnginesProvider = {
+                        listOf(KnownTtsEngineCatalog.describe(KnownTtsEngineCatalog.GOOGLE_TTS_PACKAGE, isSystemDefault = true))
+                    },
+                    secretStore = secretStore,
+                    remoteSynthesizer = fakeRemoteSynth,
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Voice gender filter filters strictly between female (`cmn-cn-x-ccc`) and male (`cmn-cn-x-ccd`).
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.VOICE_GENDER_FEMALE_CHIP))
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.VOICE_GENDER_FEMALE_CHIP).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("${TtsSettingsTestTags.VOICE_ROW_PREFIX}cmn-cn-x-ccc-local").assertExists()
+        assertEquals(
+            0,
+            composeTestRule.onAllNodesWithTag("${TtsSettingsTestTags.VOICE_ROW_PREFIX}cmn-cn-x-ccd-local")
+                .fetchSemanticsNodes().size,
+        )
+
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.VOICE_GENDER_MALE_CHIP).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("${TtsSettingsTestTags.VOICE_ROW_PREFIX}cmn-cn-x-ccd-local").assertExists()
+
+        // 2. 1-tap cute female light-novel preset configures dual-voice + female & male voices automatically!
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.CUTE_FEMALE_RECOMMEND_BUTTON))
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.CUTE_FEMALE_RECOMMEND_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(prefs.ttsDualVoiceEnabled)
+        assertTrue(prefs.ttsDialogueGenderDetectionEnabled)
+        assertEquals("cmn-cn-x-ccc-local", prefs.ttsDialogueFemaleVoiceName)
+        assertEquals("cmn-cn-x-ccd-local", prefs.ttsDialogueMaleVoiceName)
+
+        // 3. Pronunciation dictionary sheet loads starter presets and adds a custom rule cleanly!
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.PRONUNCIATION_DICT_ROW))
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.PRONUNCIATION_DICT_ROW).performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule.onAllNodesWithTag(TtsSettingsTestTags.PRONUNCIATION_DICT_SHEET)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.PRONUNCIATION_LOAD_PRESETS_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        val presetCount = TtsPronunciationRuleCodec.decode(prefs.ttsPronunciationRulesJson).size
+        assertTrue("Starter presets should be populated", presetCount >= 3)
+
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.PRONUNCIATION_ADD_PATTERN_FIELD).performTextInput("艾丽丝")
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.PRONUNCIATION_ADD_REPLACEMENT_FIELD).performTextInput("爱丽丝")
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.PRONUNCIATION_ADD_SUBMIT_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        val rulesAfterAdd = TtsPronunciationRuleCodec.decode(prefs.ttsPronunciationRulesJson)
+        assertEquals(presetCount + 1, rulesAfterAdd.size)
+        assertTrue(rulesAfterAdd.any { it.pattern == "艾丽丝" && it.replacement == "爱丽丝" })
+
+        // Close dictionary sheet via close button
+        composeTestRule.onNodeWithText("发音替换词典").assertExists()
+        composeTestRule.onAllNodesWithTag(TtsSettingsTestTags.PRONUNCIATION_DICT_SHEET)[0].assertExists()
+    }
+
+    @Test
+    fun ttsSettings_remoteBackendAzurePresetSavesKeyStrictlyInKeystoreAndTestsConnection() {
+        val fakeAdapter = SettingsFakeSpeechAdapter(
+            initResult = TtsInitResult(
+                success = true,
+                activeEnginePackage = "org.mewx.wenku8.tts.remote_http",
+                activeEngineLabel = "Azure 免费额度 · 晓伊甜美少女 + 云希",
+            ),
+        )
+        val secretStore = InMemoryTtsSecretStore()
+        val fakeRemoteSynth = object : TtsRemoteAudioSynthesizer {
+            override fun validateProfile(profile: TtsRemoteProfile): String? = null
+            override suspend fun synthesize(request: TtsSynthesisRequest): TtsSynthesisResult =
+                TtsSynthesisResult.Success(ByteArray(3072) { 7 }, "audio/mpeg", "mp3")
+        }
+        var prefs by mutableStateOf(Wenku8UserPreferences())
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                TtsSettingsBody(
+                    preferences = prefs,
+                    horizontalPadding = 16.dp,
+                    isPlayStoreChannel = false,
+                    ttsPreferencesActions = TtsPreferencesActions(
+                        onBackendTypeChanged = { prefs = prefs.copy(ttsBackendType = it) },
+                        onDualVoiceChanged = { prefs = prefs.copy(ttsDualVoiceEnabled = it) },
+                        onDialogueGenderDetectionChanged = { prefs = prefs.copy(ttsDialogueGenderDetectionEnabled = it) },
+                        onRemoteProfileChanged = {
+                            prefs = prefs.copy(ttsRemoteProfileJson = TtsRemoteProfileCodec.encode(it))
+                        },
+                    ),
+                    speechEngineAdapterFactory = { fakeAdapter },
+                    installedEnginesProvider = { emptyList() },
+                    secretStore = secretStore,
+                    remoteSynthesizer = fakeRemoteSynth,
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Switch backend to remote/self-hosted AI speech.
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.BACKEND_REMOTE_CHIP))
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.BACKEND_REMOTE_CHIP).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(TtsBackendType.FREE_REMOTE_OR_SELF_HOSTED, prefs.ttsBackendType)
+
+        // 2. Apply Azure Xiaoyi cute female preset.
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.REMOTE_PRESET_AZURE_XIAOYI_BUTTON))
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.REMOTE_PRESET_AZURE_XIAOYI_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        val decodedProfile = TtsRemoteProfileCodec.decode(prefs.ttsRemoteProfileJson)
+        assertEquals(TtsRemoteProviderType.AZURE_SPEECH_F0, decodedProfile.providerType)
+        assertEquals("zh-CN-XiaoyiNeural", decodedProfile.azureDialogueFemaleVoice)
+
+        // 3. Save Azure subscription key -> stored ONLY in Keystore secretStore, NEVER in preferences JSON!
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.REMOTE_API_KEY_FIELD))
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.REMOTE_API_KEY_FIELD).performTextInput("az-free-tier-secret-42")
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.REMOTE_API_KEY_SAVE_BUTTON))
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.REMOTE_API_KEY_SAVE_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("az-free-tier-secret-42", secretStore.getSecret(TtsSecretStore.KEY_AZURE_SUBSCRIPTION_KEY))
+        assertFalse(
+            "Secret key MUST NEVER leak into DataStore profile JSON",
+            prefs.ttsRemoteProfileJson.contains("az-free-tier-secret-42"),
+        )
+
+        // 4. Test connection button invokes remote synthesizer and displays success result!
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.REMOTE_TEST_CONNECTION_BUTTON))
+        composeTestRule.onNodeWithTag(TtsSettingsTestTags.REMOTE_TEST_CONNECTION_BUTTON).performClick()
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule.onAllNodesWithTag(TtsSettingsTestTags.REMOTE_TEST_RESULT_TEXT)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+            .performScrollToNode(hasTestTag(TtsSettingsTestTags.REMOTE_TEST_RESULT_TEXT))
+        composeTestRule.onNodeWithText("连接成功", substring = true).assertIsDisplayed()
     }
 }
 

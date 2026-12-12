@@ -169,6 +169,11 @@ class TtsDiscoveryAndFallbackTest {
         )
         assertTrue(
             withGooglePlay.any {
+                it.id == "play_vox_sherpa" && it.action is TtsGuidanceAction.OpenPlayStoreSearch
+            },
+        )
+        assertTrue(
+            withGooglePlay.any {
                 it.action is TtsGuidanceAction.OpenPlayStoreSearch
             },
         )
