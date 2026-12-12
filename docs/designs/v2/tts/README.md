@@ -260,17 +260,21 @@ flowchart LR
 * `TtsBackendType` 枚举预留：`SYSTEM`（Phase 1）、`FREE_REMOTE_OR_SELF_HOSTED`（Phase 2）、`PLUGIN_STREAM`（Phase 3）。
 * `SystemTtsBackend` 直连 Android `TextToSpeech`；未来 Phase 2/3 的音频流型后端统一实现 `AudioSynthesizerBackend` → 复用 **Look-ahead 预合成队列（提前合成后 2 句）+ Disk LRU Cache + Media3 `ExoPlayer`**（消除句间网络停顿、回退零重复合成、自带无变调变速）。
 
-### 7.3 Phase 2 后台播控（Phase 2a 已完成）与免费远程 / 自建语音接入（Phase 2b 规划）
+### 7.3 Phase 2 后台播控（Phase 2a 已完成）与进阶文本/远程语音/双音色（Phase 2b & Phase 3 应用内已完成）
 * **Media3 `MediaSessionService` 前台后台播控（Phase 2a 已完成 · `#265` / `#267`）**：`TtsPlaybackService` + `TtsMedia3Player` (`SimpleBasePlayer`) + `TtsPlaybackCoordinator` + `RoomTtsChapterRepository` + `TtsMediaArtworkLoader`（`720 × 400` 封面模糊氛围背景板 + 居中完整封面排版），实现锁屏控制、通知栏媒体卡片、蓝牙耳机/车机线控、跨章续播与后台进度落盘。
-* **Phase 2b 待办（暂未实现）**：
-  * **进阶阅读器体验**：句级高亮与防抢屏跟滚（「回到朗读位置」）、长按段落起读、轻小说装饰符清洗与多音字/人名发音替换词典。
-  * **仅限免费/开源远程路径**：
-    1. **自建开源 OpenAI 兼容端点（`POST /v1/audio/speech`）**：一键兼容用户本地 PC / NAS / 自建容器部署的 **Kokoro-FastAPI**、**GPT-SoVITS**、**CosyVoice**、**IndexTTS**、**F5-TTS**、**Piper HTTP**；
-    2. **官方永久免费层 BYOK**：例如 **Microsoft Azure Speech F0**（每月 50 万 Neural 字符永久免费，密钥使用 Android Keystore 加密存储、不随诊断/备份明文导出）；
-    3. **Legado 兼容声明式 HTTP 模板（安全子集）**：支持 `GET/POST`、Headers、`{{speakText}}` / `{{speakSpeed}}` / `{{voice}}` 模板替换与 JSON 导入导出，**不引入任意 JS `eval` 执行**。
+* **Phase 2b & Phase 3 应用内听书能力（已完成 · `#201`）**：
+  * **阅读器进阶交互**：支持全部 6 种翻页模式（含竖排文库与上下卷轴）的子段落**句级高亮**；手动翻页/拖动/滚动触发**防抢页脱钩**并展示 **「回到朗读位置」** 悬浮胶囊；文本段落长按弹出轻量快捷菜单（**「从此处开始朗读」** / **「加入发音替换词典」** / **「复制本段」**，兼顾防误触与 E-Ink 慢滑翻页保护）。
+  * **轻小说文本清洗与发音替换词典**：`TtsTextProcessingPipeline` 过滤 `———` / `***` / `◇` 装饰分隔线并规范化标点；`TtsPronunciationRuleCodec` 支持全局与按书作用域的普通/正则发音替换词典，内置轻小说常用纠音预设并支持 JSON 导入导出。
+  * **音色男女声识别与甜美女声双音色**：`TtsVoiceGenderClassifier` 覆盖 Google 中文音色、Azure Neural、Kokoro-82M、`Voice.features` 及国产/MultiTTS 关键词，支持音色性别筛选与「一键配置轻小说甜美女声搭配」；`LightNovelUtteranceSegmenter` 解析日轻 `「…」`/`『…』`/`“…”` 对话并推断男女角色归属，支持旁白/女声/男声自动分流与甜美女声语调微调（`+0% ~ +30%`）。
+  * **免费/开源远程与自建 AI 语音 + Look-ahead 缓存**：
+    1. **自建开源 OpenAI 兼容端点（`POST /v1/audio/speech`）**：内置 **Kokoro-FastAPI 甜美女声双音色**与 **GPT-SoVITS / CosyVoice** 一键预设；
+    2. **官方永久免费层 BYOK**：**Microsoft Azure Speech F0**（每月 50 万 Neural 字符永久免费，内置简中晓伊 / 繁中曉臻甜美预设与 XML 安全 SSML）；
+    3. **Legado 兼容声明式 HTTP 模板（严格非 JS 安全子集）**：`LegadoHttpTtsImporter` 主动拦截 `@js:` / `<js>` / `java.`，仅支持 `{{speakText}}` / `{{speakTextUrlEncoded}}` / `{{speakTextJsonEscaped}}` / `{{speakSpeed}}` / `{{voice}}`；
+    4. **密钥安全与容错缓存**：所有 API/订阅密钥均经 `AndroidKeystoreTtsSecretVault`（Android Keystore AES-GCM 256-bit）仅本机加密保存，排除出 Android Auto Backup 与 `.wk8backup.zip`；`ExoPlayerAudioSpeechAdapter` + `TtsAudioDiskLruCache`（64 MiB）预合成后 2 句并由 `HybridTtsSpeechEngineAdapter` 在配置缺失或连续 HTTP 失败时自动回退至本机引擎。
+  * **全链路零 PII 统计埋点**：在 `AnalyticsTracker` 中补齐阅读器内设置 vs 总设置入口区分、面板打开来源、翻页/排版偏好以及 TTS 会话生命周期、后端类型、引擎回退与报错分布统计，为后续是否自研独立离线插件提供真实数据依据。
 
-### 7.4 `Wenku8UserPreferences` DataStore Schema 规划
-在 `UserPreferencesRepository.kt` 中预留向后兼容的持久化配置字段（均带安全默认值，不破坏现有迁移与 `.wk8backup.zip` 存档兼容性）：
+### 7.4 `Wenku8UserPreferences` DataStore Schema（已落库并同步 `.wk8backup.zip`）
+在 `UserPreferencesRepository.kt` 中持久化的非敏感 TTS 配置字段（API 密钥绝不进入 DataStore 或备份包）：
 ```kotlin
 val ttsBackendType: TtsBackendType = TtsBackendType.SYSTEM,
 val ttsPreferredEnginePackage: String = "",        // "" = 自动选择最佳可用中文引擎
@@ -283,6 +287,14 @@ val ttsDefaultSleepTimerMinutes: Int = 0,          // 0=关闭, -1=读完本章,
 val ttsFollowReadingPage: Boolean = true,
 val ttsPauseOnAudioFocusLoss: Boolean = true,
 val ttsMediaSkipAction: TtsMediaSkipAction = TtsMediaSkipAction.SENTENCE, // SENTENCE | CHAPTER
+val ttsTextCleaningEnabled: Boolean = true,
+val ttsPronunciationRulesJson: String = "",
+val ttsDualVoiceEnabled: Boolean = false,
+val ttsDialogueGenderDetectionEnabled: Boolean = true,
+val ttsDialogueFemaleVoiceName: String = "",
+val ttsDialogueMaleVoiceName: String = "",
+val ttsDialogueFemalePitchBoost: Float = 0.08f,    // 0.0f..0.30f
+val ttsRemoteProfileJson: String = "",             // 仅含端点/模型/音色等非敏感字段，严禁写入密钥
 ```
 
 ---
@@ -303,11 +315,13 @@ val ttsMediaSkipAction: TtsMediaSkipAction = TtsMediaSkipAction.SENTENCE, // SEN
 - [x] **脱离 Compose 生命周期的后台播放协调器**：`TtsPlaybackCoordinator` + `RoomTtsChapterRepository` 托管于 `AppContainer`，支持息屏/切后台/进 TTS 设置时持续朗读、自动跳过纯插图章跨章续播、后台实时写入 `reading_progress`、以及基于 `SystemClock.elapsedRealtime()` 的抗休眠漂移定时关闭；返回阅读器自动跨章对齐，退出阅读器回书架/详情页停止播放。
 - [x] **锁屏/耳机切歌键可配置与无权限降级**：默认「上一句 / 下一句」，支持在 TTS 设置中切换「上一章 / 下一章」（含 `.wk8backup.zip` 便携备份同步）；对缺失通知权限、前台服务启动受限、WakeLock 异常均做非崩溃降级并提示（含通知设置/电池设置直达与三星 One UI 电池指引）；`playstore` 发版需在 Play Console 申报 `FOREGROUND_SERVICE_MEDIA_PLAYBACK`。
 
-### Phase 2b：进阶文本处理与免费自建/开源远程语音（规划就绪，后续排期）
-- [ ] 句级高亮跟随 + 手动翻页防抢屏（「回到朗读位置」胶囊）+ 长按段落起读。
-- [ ] 轻小说文本清洗管线 + 多音字/外来语人名发音替换词典。
-- [ ] 免费远程/自建语音后端（自建开源 OpenAI 兼容 `/v1/audio/speech` + Azure F0 免费额度模板 + Legado 兼容声明式 HTTP 模板）+ Look-ahead 预合成缓存 + `ExoPlayer`。
+### Phase 2b：进阶文本处理、阅读器听书体验与免费远程 / 自建 AI 语音（已完成 · `#201`）
+- [x] **句级高亮与防抢页回锚**：全 6 种翻页模式（含竖排文库 & 上下卷轴）均支持子段落句级高亮；用户手动翻页、拖拽、进度条跳转或卷轴浏览时立即解除自动跟滚并在悬浮条上方展示 **「回到朗读位置」** 胶囊，点击一键精准回锚。
+- [x] **长按段落快捷操作菜单（防误触方案）**：长按任意文本段落弹出 M3e 快捷菜单（**「从此处开始朗读」** / **「加入发音替换词典」** / **「复制本段」**），不干扰九宫格点击、插图长按大图与 E-Ink 慢滑翻页手势。
+- [x] **轻小说文本清洗管线与发音替换词典**：自动跳过装饰分隔线、规范标点，支持全局与单书维度普通/正则纠音规则、轻小说预设及 JSON 导入导出，同步写入 `.wk8backup.zip` 便携偏好。
+- [x] **免费远程 / 自建 AI 语音 + Look-ahead 缓存 + `ExoPlayer`**：实现 OpenAI 兼容（Kokoro-FastAPI / GPT-SoVITS / CosyVoice）、Azure Speech F0 免费额度（XML 安全 SSML）、严格无 JS 的 Legado 声明式 HTTP 模板、`AndroidKeystoreTtsSecretVault` 硬件级密钥加密、`TtsAudioDiskLruCache`（64 MiB）2 句预取缓存、以及 `HybridTtsSpeechEngineAdapter` 失败自动回退本机引擎。
 
-### Phase 3：轻小说专属差异化 + 官方独立离线 AI 插件（远期规划）
-- [ ] 日轻「旁白 / 对话」引号解析与双音色分流朗读。
-- [ ] 独立开源伴侣插件 `org.mewx.wenku8.plugin.tts`（`sherpa-onnx` + `matcha-icefall-zh-en` / `kokoro-int8-multi-lang-v1_1` + 双契约发现协议）。
+### Phase 3：轻小说双音色与男女声识别（应用内已完成） + 独立离线插件（数据驱动暂缓）
+- [x] **音色男女声分类、甜美女声推荐与「旁白 / 对话」双音色分流**：`TtsVoiceGenderClassifier` 识别 Google 中文 / Azure Neural / Kokoro / `Voice.features` / OEM 音色性别与甜美风格；设置页提供性别筛选、一键甜美女声轻小说搭配、对话男女角色自动识别、女声对话语调微调（`+0% ~ +30%`）以及多段双音色实时试听；Play 商店与直装渠道均突出 **VoxSherpa**（Kokoro-82M / Piper 开源离线甜美女声）合规引导。
+- [x] **阅读器、设置入口与 TTS 全链路零 PII 埋点**：补齐 `settings_section_open`、`reader_panel_open`、`reader_setting_change`、`reader_action` 及 TTS 生命周期/引擎回退/报错 GA4 埋点。
+- [ ] **（数据驱动暂缓）独立开源伴侣插件 `org.mewx.wenku8.plugin.tts`**：鉴于开源生态已有高质量免费离线引擎（**VoxSherpa** [Play 商店 / GitHub]、**SherpaTTS**、**TTS Server**）且应用内已支持 Kokoro / Azure F0 免费远程方案，现阶段无需提前承担独立 NDK (`sherpa-onnx` 4 ABI) 插件 APK 与双商店审核维护成本；待 GA4 线上埋点验证离线插件确有强刚需后再行评估启动（`<queries>` 中的 `org.mewx.wenku8.action.TTS_PLUGIN_V1` 增强发现契约已保持前向预留）。
