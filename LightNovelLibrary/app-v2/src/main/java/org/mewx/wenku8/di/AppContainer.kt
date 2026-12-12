@@ -653,6 +653,7 @@ class AppContainer(context: Context) {
                         prefs.readerFontSizeSp.toString(),
                         prefs.ttsBackendType.name.lowercase(),
                         prefs.ttsMediaSkipAction.name.lowercase(),
+                        prefs.ttsDualVoiceEnabled.toString(),
                     )
                 }
                 .distinctUntilChanged()
@@ -667,6 +668,7 @@ class AppContainer(context: Context) {
                     val fontSizeSp = snapshot[7].toIntOrNull()
                     val ttsBackend = snapshot[8]
                     val ttsMediaSkip = snapshot[9]
+                    val ttsDualVoice = snapshot[10].toBoolean()
 
                     org.mewx.wenku8.util.CrashReporter.setKey(
                         org.mewx.wenku8.util.CrashReporter.Keys.LANGUAGE,
@@ -699,6 +701,7 @@ class AppContainer(context: Context) {
                         readerFontSizeSp = fontSizeSp,
                         ttsBackendType = ttsBackend,
                         ttsMediaSkipAction = ttsMediaSkip,
+                        ttsDualVoiceEnabled = ttsDualVoice,
                     )
                 }
         }

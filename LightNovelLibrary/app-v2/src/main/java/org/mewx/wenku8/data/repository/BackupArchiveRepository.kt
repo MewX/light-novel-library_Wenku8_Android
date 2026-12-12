@@ -900,6 +900,13 @@ class BackupArchiveRepository(
             put("ttsFollowReadingPage", prefs.ttsFollowReadingPage)
             put("ttsPauseOnAudioFocusLoss", prefs.ttsPauseOnAudioFocusLoss)
             put("ttsMediaSkipAction", prefs.ttsMediaSkipAction.name)
+            put("ttsTextCleaningEnabled", prefs.ttsTextCleaningEnabled)
+            put("ttsPronunciationRulesJson", prefs.ttsPronunciationRulesJson)
+            put("ttsDualVoiceEnabled", prefs.ttsDualVoiceEnabled)
+            put("ttsDialogueGenderDetectionEnabled", prefs.ttsDialogueGenderDetectionEnabled)
+            put("ttsDialogueFemalePitchBoost", prefs.ttsDialogueFemalePitchBoost.toDouble())
+            // Non-secret remote endpoint template only; API keys remain strictly inside Android Keystore.
+            put("ttsRemoteProfileJson", prefs.ttsRemoteProfileJson)
         }.toString(2)
     }
 
@@ -1040,6 +1047,33 @@ class BackupArchiveRepository(
                     obj.optString("ttsMediaSkipAction", fallbackPrefs.ttsMediaSkipAction.name),
                 )
             }.getOrDefault(fallbackPrefs.ttsMediaSkipAction),
+            ttsTextCleaningEnabled = obj.optBoolean(
+                "ttsTextCleaningEnabled",
+                fallbackPrefs.ttsTextCleaningEnabled,
+            ),
+            ttsPronunciationRulesJson = obj.optString(
+                "ttsPronunciationRulesJson",
+                fallbackPrefs.ttsPronunciationRulesJson,
+            ),
+            ttsDualVoiceEnabled = obj.optBoolean(
+                "ttsDualVoiceEnabled",
+                fallbackPrefs.ttsDualVoiceEnabled,
+            ),
+            ttsDialogueGenderDetectionEnabled = obj.optBoolean(
+                "ttsDialogueGenderDetectionEnabled",
+                fallbackPrefs.ttsDialogueGenderDetectionEnabled,
+            ),
+            ttsDialogueFemalePitchBoost = obj.optDouble(
+                "ttsDialogueFemalePitchBoost",
+                fallbackPrefs.ttsDialogueFemalePitchBoost.toDouble(),
+            ).toFloat().coerceIn(
+                Wenku8UserPreferences.MIN_TTS_DIALOGUE_FEMALE_PITCH_BOOST,
+                Wenku8UserPreferences.MAX_TTS_DIALOGUE_FEMALE_PITCH_BOOST,
+            ),
+            ttsRemoteProfileJson = obj.optString(
+                "ttsRemoteProfileJson",
+                fallbackPrefs.ttsRemoteProfileJson,
+            ),
         )
     }
 

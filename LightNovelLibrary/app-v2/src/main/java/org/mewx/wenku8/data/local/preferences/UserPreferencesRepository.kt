@@ -288,6 +288,14 @@ data class Wenku8UserPreferences(
     val ttsFollowReadingPage: Boolean = true,
     val ttsPauseOnAudioFocusLoss: Boolean = true,
     val ttsMediaSkipAction: TtsMediaSkipAction = TtsMediaSkipAction.SENTENCE,
+    val ttsTextCleaningEnabled: Boolean = true,
+    val ttsPronunciationRulesJson: String = "",
+    val ttsDualVoiceEnabled: Boolean = false,
+    val ttsDialogueGenderDetectionEnabled: Boolean = true,
+    val ttsDialogueFemaleVoiceName: String = "",
+    val ttsDialogueMaleVoiceName: String = "",
+    val ttsDialogueFemalePitchBoost: Float = DEFAULT_TTS_DIALOGUE_FEMALE_PITCH_BOOST,
+    val ttsRemoteProfileJson: String = "",
     val donorHideAdsEnabled: Boolean = true,
     val donorInAppUpdateEnabled: Boolean = true,
     val donorCardCollapsed: Boolean = false,
@@ -357,6 +365,10 @@ data class Wenku8UserPreferences(
         const val TTS_SLEEP_TIMER_OFF = 0
         const val TTS_SLEEP_TIMER_END_OF_CHAPTER = -1
         const val MAX_TTS_SLEEP_TIMER_MINUTES = 240
+
+        const val MIN_TTS_DIALOGUE_FEMALE_PITCH_BOOST = 0.0f
+        const val MAX_TTS_DIALOGUE_FEMALE_PITCH_BOOST = 0.30f
+        const val DEFAULT_TTS_DIALOGUE_FEMALE_PITCH_BOOST = 0.08f
     }
 }
 
@@ -680,6 +692,42 @@ class UserPreferencesRepository(
         dataStore.edit { it[Keys.TTS_MEDIA_SKIP_ACTION] = action.name }
     }
 
+    suspend fun setTtsTextCleaningEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.TTS_TEXT_CLEANING_ENABLED] = enabled }
+    }
+
+    suspend fun setTtsPronunciationRulesJson(rulesJson: String) {
+        dataStore.edit { it[Keys.TTS_PRONUNCIATION_RULES_JSON] = rulesJson.trim() }
+    }
+
+    suspend fun setTtsDualVoiceEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.TTS_DUAL_VOICE_ENABLED] = enabled }
+    }
+
+    suspend fun setTtsDialogueGenderDetectionEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.TTS_DIALOGUE_GENDER_DETECTION_ENABLED] = enabled }
+    }
+
+    suspend fun setTtsDialogueFemaleVoiceName(voiceName: String) {
+        dataStore.edit { it[Keys.TTS_DIALOGUE_FEMALE_VOICE_NAME] = voiceName.trim() }
+    }
+
+    suspend fun setTtsDialogueMaleVoiceName(voiceName: String) {
+        dataStore.edit { it[Keys.TTS_DIALOGUE_MALE_VOICE_NAME] = voiceName.trim() }
+    }
+
+    suspend fun setTtsDialogueFemalePitchBoost(boost: Float) {
+        val clamped = boost.coerceIn(
+            Wenku8UserPreferences.MIN_TTS_DIALOGUE_FEMALE_PITCH_BOOST,
+            Wenku8UserPreferences.MAX_TTS_DIALOGUE_FEMALE_PITCH_BOOST,
+        )
+        dataStore.edit { it[Keys.TTS_DIALOGUE_FEMALE_PITCH_BOOST] = clamped }
+    }
+
+    suspend fun setTtsRemoteProfileJson(profileJson: String) {
+        dataStore.edit { it[Keys.TTS_REMOTE_PROFILE_JSON] = profileJson.trim() }
+    }
+
     suspend fun resetTtsDefaults() {
         dataStore.edit { prefs ->
             prefs[Keys.TTS_BACKEND_TYPE] = TtsBackendType.SYSTEM.name
@@ -693,6 +741,15 @@ class UserPreferencesRepository(
             prefs[Keys.TTS_FOLLOW_READING_PAGE] = true
             prefs[Keys.TTS_PAUSE_ON_AUDIO_FOCUS_LOSS] = true
             prefs[Keys.TTS_MEDIA_SKIP_ACTION] = TtsMediaSkipAction.SENTENCE.name
+            prefs[Keys.TTS_TEXT_CLEANING_ENABLED] = true
+            prefs[Keys.TTS_PRONUNCIATION_RULES_JSON] = ""
+            prefs[Keys.TTS_DUAL_VOICE_ENABLED] = false
+            prefs[Keys.TTS_DIALOGUE_GENDER_DETECTION_ENABLED] = true
+            prefs[Keys.TTS_DIALOGUE_FEMALE_VOICE_NAME] = ""
+            prefs[Keys.TTS_DIALOGUE_MALE_VOICE_NAME] = ""
+            prefs[Keys.TTS_DIALOGUE_FEMALE_PITCH_BOOST] =
+                Wenku8UserPreferences.DEFAULT_TTS_DIALOGUE_FEMALE_PITCH_BOOST
+            prefs[Keys.TTS_REMOTE_PROFILE_JSON] = ""
         }
     }
 
@@ -864,6 +921,15 @@ class UserPreferencesRepository(
             prefs[Keys.TTS_FOLLOW_READING_PAGE] = imported.ttsFollowReadingPage
             prefs[Keys.TTS_PAUSE_ON_AUDIO_FOCUS_LOSS] = imported.ttsPauseOnAudioFocusLoss
             prefs[Keys.TTS_MEDIA_SKIP_ACTION] = imported.ttsMediaSkipAction.name
+            prefs[Keys.TTS_TEXT_CLEANING_ENABLED] = imported.ttsTextCleaningEnabled
+            prefs[Keys.TTS_PRONUNCIATION_RULES_JSON] = imported.ttsPronunciationRulesJson.trim()
+            prefs[Keys.TTS_DUAL_VOICE_ENABLED] = imported.ttsDualVoiceEnabled
+            prefs[Keys.TTS_DIALOGUE_GENDER_DETECTION_ENABLED] = imported.ttsDialogueGenderDetectionEnabled
+            prefs[Keys.TTS_DIALOGUE_FEMALE_PITCH_BOOST] = imported.ttsDialogueFemalePitchBoost.coerceIn(
+                Wenku8UserPreferences.MIN_TTS_DIALOGUE_FEMALE_PITCH_BOOST,
+                Wenku8UserPreferences.MAX_TTS_DIALOGUE_FEMALE_PITCH_BOOST,
+            )
+            prefs[Keys.TTS_REMOTE_PROFILE_JSON] = imported.ttsRemoteProfileJson.trim()
         }
     }
 
@@ -1038,6 +1104,18 @@ class UserPreferencesRepository(
                 raw = prefs[Keys.TTS_MEDIA_SKIP_ACTION],
                 default = TtsMediaSkipAction.SENTENCE,
             ),
+            ttsTextCleaningEnabled = prefs[Keys.TTS_TEXT_CLEANING_ENABLED] ?: true,
+            ttsPronunciationRulesJson = prefs[Keys.TTS_PRONUNCIATION_RULES_JSON].orEmpty().trim(),
+            ttsDualVoiceEnabled = prefs[Keys.TTS_DUAL_VOICE_ENABLED] ?: false,
+            ttsDialogueGenderDetectionEnabled = prefs[Keys.TTS_DIALOGUE_GENDER_DETECTION_ENABLED] ?: true,
+            ttsDialogueFemaleVoiceName = prefs[Keys.TTS_DIALOGUE_FEMALE_VOICE_NAME].orEmpty().trim(),
+            ttsDialogueMaleVoiceName = prefs[Keys.TTS_DIALOGUE_MALE_VOICE_NAME].orEmpty().trim(),
+            ttsDialogueFemalePitchBoost = (prefs[Keys.TTS_DIALOGUE_FEMALE_PITCH_BOOST]
+                ?: Wenku8UserPreferences.DEFAULT_TTS_DIALOGUE_FEMALE_PITCH_BOOST).coerceIn(
+                Wenku8UserPreferences.MIN_TTS_DIALOGUE_FEMALE_PITCH_BOOST,
+                Wenku8UserPreferences.MAX_TTS_DIALOGUE_FEMALE_PITCH_BOOST,
+            ),
+            ttsRemoteProfileJson = prefs[Keys.TTS_REMOTE_PROFILE_JSON].orEmpty().trim(),
             donorHideAdsEnabled = prefs[Keys.DONOR_HIDE_ADS_ENABLED] ?: true,
             donorInAppUpdateEnabled = prefs[Keys.DONOR_IN_APP_UPDATE_ENABLED] ?: true,
             donorCardCollapsed = prefs[Keys.DONOR_CARD_COLLAPSED] ?: false,
@@ -1109,6 +1187,14 @@ class UserPreferencesRepository(
         val TTS_FOLLOW_READING_PAGE = booleanPreferencesKey("tts_follow_reading_page")
         val TTS_PAUSE_ON_AUDIO_FOCUS_LOSS = booleanPreferencesKey("tts_pause_on_audio_focus_loss")
         val TTS_MEDIA_SKIP_ACTION = stringPreferencesKey("tts_media_skip_action")
+        val TTS_TEXT_CLEANING_ENABLED = booleanPreferencesKey("tts_text_cleaning_enabled")
+        val TTS_PRONUNCIATION_RULES_JSON = stringPreferencesKey("tts_pronunciation_rules_json")
+        val TTS_DUAL_VOICE_ENABLED = booleanPreferencesKey("tts_dual_voice_enabled")
+        val TTS_DIALOGUE_GENDER_DETECTION_ENABLED = booleanPreferencesKey("tts_dialogue_gender_detection_enabled")
+        val TTS_DIALOGUE_FEMALE_VOICE_NAME = stringPreferencesKey("tts_dialogue_female_voice_name")
+        val TTS_DIALOGUE_MALE_VOICE_NAME = stringPreferencesKey("tts_dialogue_male_voice_name")
+        val TTS_DIALOGUE_FEMALE_PITCH_BOOST = floatPreferencesKey("tts_dialogue_female_pitch_boost")
+        val TTS_REMOTE_PROFILE_JSON = stringPreferencesKey("tts_remote_profile_json")
         val DONOR_HIDE_ADS_ENABLED = booleanPreferencesKey("donor_hide_ads_enabled")
         val DONOR_IN_APP_UPDATE_ENABLED = booleanPreferencesKey("donor_in_app_update_enabled")
         val DONOR_CARD_COLLAPSED = booleanPreferencesKey("donor_card_collapsed")

@@ -226,11 +226,13 @@ object TtsVoiceFormatter {
         val tag = runCatching { voice.locale?.toLanguageTag().orEmpty() }.getOrDefault("")
         val quality = runCatching { voice.quality }.getOrDefault(Voice.QUALITY_NORMAL)
         val networkRequired = runCatching { voice.isNetworkConnectionRequired }.getOrDefault(false)
+        val features = runCatching { voice.features.orEmpty() }.getOrDefault(emptySet())
         return describeVoiceFields(
             name = voice.name.orEmpty(),
             localeTag = tag,
             isNetworkRequired = networkRequired,
             qualityScore = quality,
+            features = features,
         )
     }
 
@@ -239,10 +241,12 @@ object TtsVoiceFormatter {
         localeTag: String,
         isNetworkRequired: Boolean,
         qualityScore: Int = 300,
+        features: Set<String> = emptySet(),
     ): TtsVoiceDescriptor {
         val normTag = localeTag.trim().replace('_', '-')
         val lowerTag = normTag.lowercase(Locale.ROOT)
         val chinese = isChineseLocaleTag(normTag)
+        val genderInfo = TtsVoiceGenderClassifier.classify(name, features)
         val regionLabel = when {
             lowerTag.contains("tw") || lowerTag.contains("hant-tw") -> "繁體中文（台灣）"
             lowerTag.contains("hk") || lowerTag.startsWith("yue") -> "粵語 / 繁中（香港）"
@@ -254,10 +258,18 @@ object TtsVoiceFormatter {
             else -> "默认语言"
         }
         val shortCode = extractShortVoiceToken(name)
+        val genderTag = when {
+            genderInfo.isCuteFemaleStyle -> " · 女声/甜美"
+            genderInfo.gender == TtsVoiceGender.FEMALE -> " · 女声"
+            genderInfo.gender == TtsVoiceGender.MALE -> " · 男声"
+            else -> ""
+        }
         val modeTag = if (isNetworkRequired) "在线" else "离线"
         val qualityTag = if (qualityScore >= 400) " · 高清" else ""
         val codeSuffix = if (shortCode.isNotEmpty()) " ($shortCode)" else ""
-        val label = "$regionLabel$codeSuffix · $modeTag$qualityTag"
+        val label = genderInfo.personaDisplayName
+            ?.let { "$it · $modeTag" }
+            ?: "$regionLabel$codeSuffix$genderTag · $modeTag$qualityTag"
         return TtsVoiceDescriptor(
             name = name,
             displayLabel = label,
@@ -265,6 +277,8 @@ object TtsVoiceFormatter {
             isNetworkRequired = isNetworkRequired,
             isChinese = chinese,
             qualityScore = qualityScore,
+            gender = genderInfo.gender,
+            isCuteFemaleStyle = genderInfo.isCuteFemaleStyle,
         )
     }
 

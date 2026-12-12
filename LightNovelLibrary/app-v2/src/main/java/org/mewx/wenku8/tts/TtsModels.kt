@@ -1,5 +1,6 @@
 package org.mewx.wenku8.tts
 
+import kotlinx.serialization.Serializable
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 
@@ -22,6 +23,82 @@ enum class TtsBackendType {
 enum class TtsMediaSkipAction {
     SENTENCE,
     CHAPTER,
+}
+
+/** Classified vocal gender of a local or remote TTS voice (`#201`). */
+enum class TtsVoiceGender {
+    FEMALE,
+    MALE,
+    UNKNOWN,
+}
+
+/** Semantic speaker role derived from light-novel narration/dialogue parsing (`#201`). */
+enum class TtsSpeechRole {
+    NARRATION,
+    DIALOGUE_DEFAULT,
+    DIALOGUE_FEMALE,
+    DIALOGUE_MALE,
+}
+
+/** Supported free / open-source remote & self-hosted HTTP TTS providers (`#201`). */
+enum class TtsRemoteProviderType {
+    OPENAI_COMPATIBLE,
+    AZURE_SPEECH_F0,
+    LEGADO_HTTP_TEMPLATE,
+}
+
+/**
+ * User-configurable pronunciation replacement rule for polyphones and light-novel character names
+ * (global when [bookAid] == 0, or scoped to a specific novel when [bookAid] > 0).
+ */
+@Serializable
+data class TtsPronunciationRule(
+    val id: String,
+    val pattern: String,
+    val replacement: String,
+    val isRegex: Boolean = false,
+    val enabled: Boolean = true,
+    val bookAid: Int = 0,
+    val note: String = "",
+)
+
+/**
+ * Non-secret configuration for free / self-hosted remote audio synthesis (`#201`).
+ *
+ * Security invariant: API keys and Azure subscription keys are NEVER stored in this struct or in
+ * `.wk8backup.zip` backups — they live exclusively inside `TtsSecretVault` (Android Keystore AES-GCM).
+ */
+@Serializable
+data class TtsRemoteProfile(
+    val providerType: TtsRemoteProviderType = TtsRemoteProviderType.OPENAI_COMPATIBLE,
+    val displayName: String = "自建 OpenAI 兼容语音 (Kokoro / GPT-SoVITS)",
+    // OpenAI-compatible fields (`POST /v1/audio/speech`)
+    val openAiBaseUrl: String = "http://127.0.0.1:8880/v1/audio/speech",
+    val openAiModel: String = "kokoro",
+    val openAiVoice: String = "zf_xiaoyi",
+    val openAiDialogueFemaleVoice: String = "zf_xiaobei",
+    val openAiDialogueMaleVoice: String = "zm_yunxi",
+    val openAiResponseFormat: String = "mp3",
+    // Microsoft Azure Speech F0 free-tier fields (500k Neural chars/month free BYOK)
+    val azureRegion: String = "eastasia",
+    val azureVoiceName: String = "zh-CN-XiaoyiNeural",
+    val azureDialogueFemaleVoice: String = "zh-CN-XiaoyiNeural",
+    val azureDialogueMaleVoice: String = "zh-CN-YunxiNeural",
+    val azureStyle: String = "cheerful",
+    // Legado-compatible declarative HTTP template (strict safe subset — ZERO JS eval)
+    val legadoUrlTemplate: String = "",
+    val legadoMethod: String = "POST",
+    val legadoHeadersJson: String = "",
+    val legadoBodyTemplate: String = "",
+    val legadoContentType: String = "audio/mpeg",
+    val legadoVoice: String = "",
+) {
+    val activeDefaultVoice: String
+        get() = when (providerType) {
+            TtsRemoteProviderType.OPENAI_COMPATIBLE -> openAiVoice
+            TtsRemoteProviderType.AZURE_SPEECH_F0 -> azureVoiceName
+            TtsRemoteProviderType.LEGADO_HTTP_TEMPLATE -> legadoVoice
+        }
 }
 
 /** Semantic category badge for discovered Android TTS engines. */
@@ -61,7 +138,7 @@ data class TtsEngineDescriptor(
         get() = category == TtsEngineCategory.UNSUPPORTED_CHINESE
 }
 
-/** Human-readable voice metadata derived from `android.speech.tts.Voice`. */
+/** Human-readable voice metadata derived from `android.speech.tts.Voice` or curated remote catalogs. */
 data class TtsVoiceDescriptor(
     val name: String,
     val displayLabel: String,
@@ -69,6 +146,8 @@ data class TtsVoiceDescriptor(
     val isNetworkRequired: Boolean,
     val isChinese: Boolean,
     val qualityScore: Int = 300,
+    val gender: TtsVoiceGender = TtsVoiceGender.UNKNOWN,
+    val isCuteFemaleStyle: Boolean = false,
 )
 
 /** Immutable snapshot of TTS playback settings applied by controllers and preview cards. */
@@ -84,6 +163,14 @@ data class TtsPlaybackConfig(
     val followReadingPage: Boolean = true,
     val pauseOnAudioFocusLoss: Boolean = true,
     val mediaSkipAction: TtsMediaSkipAction = TtsMediaSkipAction.SENTENCE,
+    val textCleaningEnabled: Boolean = true,
+    val pronunciationRules: List<TtsPronunciationRule> = emptyList(),
+    val dualVoiceEnabled: Boolean = false,
+    val dialogueGenderDetectionEnabled: Boolean = true,
+    val dialogueFemaleVoiceName: String = "",
+    val dialogueMaleVoiceName: String = "",
+    val dialogueFemalePitchBoost: Float = Wenku8UserPreferences.DEFAULT_TTS_DIALOGUE_FEMALE_PITCH_BOOST,
+    val remoteProfile: TtsRemoteProfile = TtsRemoteProfile(),
 )
 
 fun Wenku8UserPreferences.toTtsPlaybackConfig(): TtsPlaybackConfig = TtsPlaybackConfig(
@@ -98,6 +185,14 @@ fun Wenku8UserPreferences.toTtsPlaybackConfig(): TtsPlaybackConfig = TtsPlayback
     followReadingPage = ttsFollowReadingPage,
     pauseOnAudioFocusLoss = ttsPauseOnAudioFocusLoss,
     mediaSkipAction = ttsMediaSkipAction,
+    textCleaningEnabled = ttsTextCleaningEnabled,
+    pronunciationRules = TtsPronunciationRuleCodec.decode(ttsPronunciationRulesJson),
+    dualVoiceEnabled = ttsDualVoiceEnabled,
+    dialogueGenderDetectionEnabled = ttsDialogueGenderDetectionEnabled,
+    dialogueFemaleVoiceName = ttsDialogueFemaleVoiceName,
+    dialogueMaleVoiceName = ttsDialogueMaleVoiceName,
+    dialogueFemalePitchBoost = ttsDialogueFemalePitchBoost,
+    remoteProfile = TtsRemoteProfileCodec.decode(ttsRemoteProfileJson),
 )
 
 /** Structured result returned after initializing (and potentially falling back) a TTS engine. */
@@ -328,6 +423,13 @@ object KnownTtsEngineCatalog {
             "清晨的微風掠過窗台，少年合上手中的輕小說，輕輕嘆了口氣：「今天的冒險，也終於要開始了嗎？」"
         } else {
             "清晨的微风掠过窗台，少年合上手中的轻小说，轻轻叹了口气：“今天的冒险，也终于要开始了吗？”"
+        }
+
+    fun defaultDualVoiceSampleText(appLanguage: Wenku8API.AppLanguage): String =
+        if (appLanguage == Wenku8API.AppLanguage.TC) {
+            "清晨的微風掠過窗台，少年抬頭望向天空：「看來今天不會下雨呢。」身旁的少女眨了眨眼，笑著回答：「才不是呢，今天的冒險可是要從現在開始喔！」"
+        } else {
+            "清晨的微风掠过窗台，少年抬头望向天空：「看来今天不会下雨呢。」身旁的少女眨了眨眼，笑着回答：「才不是呢，今天的冒险可是要从现在开始哦！」"
         }
 
     private fun matchByHeuristic(packageName: String, supportsPluginV1: Boolean): CatalogEntry? {

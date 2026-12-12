@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.tts.KnownTtsEngineCatalog
+import org.mewx.wenku8.tts.LightNovelUtteranceSegmenter
 import org.mewx.wenku8.tts.NoOpTtsAudioFocusController
 import org.mewx.wenku8.tts.TtsAudioFocusController
 import org.mewx.wenku8.tts.TtsAudioFocusEvent
@@ -22,8 +23,10 @@ import org.mewx.wenku8.tts.TtsEngineDiscovery
 import org.mewx.wenku8.tts.TtsInitResult
 import org.mewx.wenku8.tts.TtsMediaSkipAction
 import org.mewx.wenku8.tts.TtsPlaybackConfig
+import org.mewx.wenku8.tts.TtsSpeechRole
 import org.mewx.wenku8.tts.TtsVoiceDescriptor
 import org.mewx.wenku8.tts.TtsVoiceFormatter
+import org.mewx.wenku8.tts.TtsVoiceGenderClassifier
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -544,52 +547,60 @@ data class TtsUtteranceItem(
     val utteranceIndex: Int,
     val blockIndex: Int,
     val text: String,
+    val spokenText: String = text,
+    val startChar: Int = 0,
+    val endChar: Int = text.length,
+    val speechRole: TtsSpeechRole = TtsSpeechRole.NARRATION,
 )
 
 /**
- * Extracts speakable utterances from [ChapterAst], splitting any very long paragraph (`> 1200`
- * chars) at natural CJK sentence boundaries (`。！？!?`) so every chunk stays well below
- * `TextToSpeech.getMaxSpeechInputLength()` (`4000` chars).
+ * Extracts sentence-level speakable utterances from [ChapterAst], applying light-novel text
+ * cleaning, pronunciation replacement rules, and optional narration/dialogue/gender segmentation
+ * while preserving exact `[startChar, endChar)` highlight spans in the original block text (`#201`).
  */
 fun extractSpeakableUtterances(
     ast: ChapterAst,
     maxChunkLength: Int = 1200,
+    config: TtsPlaybackConfig = TtsPlaybackConfig(),
 ): List<TtsUtteranceItem> {
-    val items = ArrayList<TtsUtteranceItem>(ast.blocks.size)
-    for (block in ast.blocks) {
-        val rawText = when (block) {
-            is ChapterBlock.TitleBlock -> block.title.trim()
-            is ChapterBlock.ParagraphBlock -> block.text.trim()
-            is ChapterBlock.IllustrationBlock -> continue
-        }
-        if (rawText.isEmpty()) continue
-        if (rawText.length <= maxChunkLength) {
+    val segments = LightNovelUtteranceSegmenter.segmentChapter(ast = ast, config = config)
+    val items = ArrayList<TtsUtteranceItem>(segments.size)
+    for (seg in segments) {
+        if (seg.spokenText.length <= maxChunkLength) {
             items.add(
                 TtsUtteranceItem(
                     utteranceIndex = items.size,
-                    blockIndex = block.blockIndex,
-                    text = rawText,
+                    blockIndex = seg.blockIndex,
+                    text = seg.displayText,
+                    spokenText = seg.spokenText,
+                    startChar = seg.startChar,
+                    endChar = seg.endChar,
+                    speechRole = seg.speechRole,
                 ),
             )
         } else {
             var start = 0
-            while (start < rawText.length) {
-                val tentativeEnd = (start + maxChunkLength).coerceAtMost(rawText.length)
-                val splitAt = if (tentativeEnd == rawText.length) {
+            while (start < seg.spokenText.length) {
+                val tentativeEnd = (start + maxChunkLength).coerceAtMost(seg.spokenText.length)
+                val splitAt = if (tentativeEnd == seg.spokenText.length) {
                     tentativeEnd
                 } else {
-                    val boundary = rawText.substring(start, tentativeEnd).indexOfLast { ch ->
+                    val boundary = seg.spokenText.substring(start, tentativeEnd).indexOfLast { ch ->
                         ch == '。' || ch == '！' || ch == '？' || ch == '!' || ch == '?' || ch == '；'
                     }
                     if (boundary >= maxChunkLength / 3) start + boundary + 1 else tentativeEnd
                 }
-                val slice = rawText.substring(start, splitAt).trim()
+                val slice = seg.spokenText.substring(start, splitAt).trim()
                 if (slice.isNotEmpty()) {
                     items.add(
                         TtsUtteranceItem(
                             utteranceIndex = items.size,
-                            blockIndex = block.blockIndex,
+                            blockIndex = seg.blockIndex,
                             text = slice,
+                            spokenText = slice,
+                            startChar = seg.startChar,
+                            endChar = seg.endChar,
+                            speechRole = seg.speechRole,
                         ),
                     )
                 }
@@ -656,6 +667,28 @@ interface SpeechEngineAdapter {
         utteranceId: String,
         voiceNameOverride: String?,
     ): Boolean = speakFlush(text, utteranceId)
+
+    fun speakUtterance(
+        item: TtsUtteranceItem,
+        utteranceId: String,
+        voiceNameOverride: String?,
+        pitchOverride: Float,
+        speechRate: Float,
+    ): Boolean {
+        setSpeechRate(speechRate)
+        setPitch(pitchOverride)
+        return if (!voiceNameOverride.isNullOrBlank()) {
+            speakWithVoiceOverride(item.spokenText, utteranceId, voiceNameOverride)
+        } else {
+            speakFlush(item.spokenText, utteranceId)
+        }
+    }
+
+    fun prefetchUpcomingUtterances(
+        upcoming: List<TtsUtteranceItem>,
+        appLanguage: Wenku8API.AppLanguage,
+        config: TtsPlaybackConfig,
+    ) = Unit
 
     fun listInstalledEngines(): List<TtsEngineDescriptor> = emptyList()
 
@@ -1171,6 +1204,9 @@ data class ReaderTtsUiState(
     val activeUtteranceIndex: Int = 0,
     val totalUtterances: Int = 0,
     val activeBlockIndex: Int = 0,
+    val activeStartChar: Int = -1,
+    val activeEndChar: Int = -1,
+    val activeSpeechRole: TtsSpeechRole = TtsSpeechRole.NARRATION,
     val totalBlocks: Int = 0,
     val currentSnippet: String = "",
     val speechRate: Float = Wenku8UserPreferences.DEFAULT_TTS_SPEECH_RATE,
@@ -1233,6 +1269,8 @@ class ReaderTtsController(
     val uiState: StateFlow<ReaderTtsUiState> = _uiState.asStateFlow()
 
     private var utterances: List<TtsUtteranceItem> = emptyList()
+    private var currentChapterAst: ChapterAst? = null
+    private var cachedAvailableVoices: List<TtsVoiceDescriptor> = emptyList()
     private var engineInitialized = false
     private var engineInitializing = false
     private var initializedLang: Wenku8API.AppLanguage? = null
@@ -1272,10 +1310,18 @@ class ReaderTtsController(
             Wenku8UserPreferences.MAX_TTS_PITCH,
         )
         val engineOrVoiceChanged =
-            prev.preferredEnginePackage.trim() != newConfig.preferredEnginePackage.trim() ||
+            prev.backendType != newConfig.backendType ||
+                prev.preferredEnginePackage.trim() != newConfig.preferredEnginePackage.trim() ||
                 prev.fallbackEnginePackage.trim() != newConfig.fallbackEnginePackage.trim() ||
                 prev.preferredVoiceName.trim() != newConfig.preferredVoiceName.trim() ||
-                prev.autoFallbackEnabled != newConfig.autoFallbackEnabled
+                prev.autoFallbackEnabled != newConfig.autoFallbackEnabled ||
+                prev.remoteProfile != newConfig.remoteProfile
+
+        val segmentationChanged =
+            prev.textCleaningEnabled != newConfig.textCleaningEnabled ||
+                prev.pronunciationRules != newConfig.pronunciationRules ||
+                prev.dualVoiceEnabled != newConfig.dualVoiceEnabled ||
+                prev.dialogueGenderDetectionEnabled != newConfig.dialogueGenderDetectionEnabled
 
         if (prev.pauseOnAudioFocusLoss && !newConfig.pauseOnAudioFocusLoss) {
             pausedByTransientAudioFocus = false
@@ -1298,6 +1344,34 @@ class ReaderTtsController(
             !_uiState.value.isSessionOpen
         ) {
             setSleepTimer(newConfig.defaultSleepTimerMinutes)
+        }
+
+        if (segmentationChanged && _uiState.value.isSessionOpen) {
+            val ast = currentChapterAst
+            if (ast != null) {
+                val curBlock = _uiState.value.activeBlockIndex
+                val curStart = _uiState.value.activeStartChar
+                val rebuilt = extractSpeakableUtterances(ast = ast, config = newConfig)
+                if (rebuilt.isNotEmpty()) {
+                    utterances = rebuilt
+                    val mappedIdx = rebuilt.indexOfFirst {
+                        it.blockIndex > curBlock ||
+                            (it.blockIndex == curBlock && it.endChar > curStart.coerceAtLeast(0))
+                    }.let { if (it >= 0) it else 0 }
+                    val mapped = rebuilt[mappedIdx]
+                    _uiState.update {
+                        it.copy(
+                            activeUtteranceIndex = mappedIdx,
+                            totalUtterances = rebuilt.size,
+                            activeBlockIndex = mapped.blockIndex,
+                            activeStartChar = mapped.startChar,
+                            activeEndChar = mapped.endChar,
+                            activeSpeechRole = mapped.speechRole,
+                            currentSnippet = mapped.text.take(48),
+                        )
+                    }
+                }
+            }
         }
 
         if (engineOrVoiceChanged) {
@@ -1326,8 +1400,9 @@ class ReaderTtsController(
         chapterTitle: String = ast.chapterTitle,
     ) {
         activeAppLanguage = appLanguage
+        currentChapterAst = ast
         val wasSessionOpen = _uiState.value.isSessionOpen
-        val extracted = extractSpeakableUtterances(ast)
+        val extracted = extractSpeakableUtterances(ast = ast, config = activeConfig)
         val resolvedNovelTitle = novelTitle.ifBlank { _uiState.value.novelTitle }
         val resolvedVolumeTitle = volumeTitle.ifBlank { ast.volumeTitle }
         val resolvedChapterTitle = chapterTitle.ifBlank { ast.chapterTitle }
@@ -1388,6 +1463,9 @@ class ReaderTtsController(
                 activeUtteranceIndex = startIdx,
                 totalUtterances = extracted.size,
                 activeBlockIndex = targetItem.blockIndex,
+                activeStartChar = targetItem.startChar,
+                activeEndChar = targetItem.endChar,
+                activeSpeechRole = targetItem.speechRole,
                 totalBlocks = ast.blocks.size,
                 currentSnippet = targetItem.text.take(48),
             )
@@ -1524,6 +1602,7 @@ class ReaderTtsController(
                             )
                         }
                     } else {
+                        cachedAvailableVoices = result.availableVoices
                         engineAdapter.setSpeechRate(_uiState.value.speechRate)
                         engineAdapter.setPitch(_uiState.value.pitch)
                         val circuitBrokenFallback = failedEnginePackages.isNotEmpty()
@@ -1651,12 +1730,48 @@ class ReaderTtsController(
         }
         generationCounter++
         val utteranceId = buildUtteranceId(generationCounter, item.utteranceIndex)
-        engineAdapter.setSpeechRate(state.speechRate)
-        engineAdapter.setPitch(state.pitch)
-        val ok = engineAdapter.speakFlush(item.text, utteranceId)
+        val effectiveConfig = activeConfig.copy(
+            speechRate = state.speechRate,
+            pitch = state.pitch,
+        )
+        val resolvedVoiceOverride = if (effectiveConfig.dualVoiceEnabled) {
+            TtsVoiceGenderClassifier.resolveVoiceNameForRole(
+                role = item.speechRole,
+                availableVoices = cachedAvailableVoices,
+                config = effectiveConfig,
+                appLanguage = activeAppLanguage,
+                isNetworkAvailable = true,
+            )
+        } else {
+            null
+        }
+        val effectivePitch = TtsVoiceGenderClassifier.resolvePitchForRole(
+            role = item.speechRole,
+            config = effectiveConfig,
+            resolvedVoiceName = resolvedVoiceOverride,
+            activeNarratorVoiceName = state.activeVoiceName.ifBlank { effectiveConfig.preferredVoiceName },
+        )
+        val ok = engineAdapter.speakUtterance(
+            item = item,
+            utteranceId = utteranceId,
+            voiceNameOverride = resolvedVoiceOverride,
+            pitchOverride = effectivePitch,
+            speechRate = state.speechRate,
+        )
         if (!ok) {
             handleSpeakDispatchFailure()
             return
+        }
+        val upcoming = utterances.subList(
+            (item.utteranceIndex + 1).coerceAtMost(utterances.size),
+            (item.utteranceIndex + 3).coerceAtMost(utterances.size),
+        )
+        if (upcoming.isNotEmpty()) {
+            engineAdapter.prefetchUpcomingUtterances(
+                upcoming = upcoming,
+                appLanguage = activeAppLanguage,
+                config = effectiveConfig,
+            )
         }
         _uiState.update {
             it.copy(
@@ -1664,6 +1779,9 @@ class ReaderTtsController(
                 isInitializing = false,
                 isPausedByTransientAudioFocus = false,
                 activeBlockIndex = item.blockIndex,
+                activeStartChar = item.startChar,
+                activeEndChar = item.endChar,
+                activeSpeechRole = item.speechRole,
                 currentSnippet = item.text.take(48),
                 engineErrorMessage = null,
                 diagnosticReason = TtsDiagnosticReason.NONE,
@@ -1756,6 +1874,9 @@ class ReaderTtsController(
                 it.copy(
                     activeUtteranceIndex = nextIdx,
                     activeBlockIndex = nextItem.blockIndex,
+                    activeStartChar = nextItem.startChar,
+                    activeEndChar = nextItem.endChar,
+                    activeSpeechRole = nextItem.speechRole,
                     currentSnippet = nextItem.text.take(48),
                 )
             }
@@ -1892,6 +2013,9 @@ class ReaderTtsController(
                 isPausedByTransientAudioFocus = false,
                 activeUtteranceIndex = prevIdx,
                 activeBlockIndex = item.blockIndex,
+                activeStartChar = item.startChar,
+                activeEndChar = item.endChar,
+                activeSpeechRole = item.speechRole,
                 currentSnippet = item.text.take(48),
                 engineErrorMessage = null,
             )
@@ -1914,6 +2038,9 @@ class ReaderTtsController(
                 isPausedByTransientAudioFocus = false,
                 activeUtteranceIndex = nextIdx,
                 activeBlockIndex = item.blockIndex,
+                activeStartChar = item.startChar,
+                activeEndChar = item.endChar,
+                activeSpeechRole = item.speechRole,
                 currentSnippet = item.text.take(48),
                 engineErrorMessage = null,
             )
