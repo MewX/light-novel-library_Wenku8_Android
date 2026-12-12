@@ -290,7 +290,7 @@ val ttsMediaSkipAction: TtsMediaSkipAction = TtsMediaSkipAction.SENTENCE, // SEN
 val ttsTextCleaningEnabled: Boolean = true,
 val ttsPronunciationRulesJson: String = "",
 val ttsDualVoiceEnabled: Boolean = false,
-val ttsDialogueGenderDetectionEnabled: Boolean = true,
+val ttsDialogueGenderDetectionEnabled: Boolean = false, // 默认关闭（实验性，用户可随时自主开关）
 val ttsDialogueFemaleVoiceName: String = "",
 val ttsDialogueMaleVoiceName: String = "",
 val ttsDialogueFemalePitchBoost: Float = 0.08f,    // 0.0f..0.30f
@@ -319,9 +319,9 @@ val ttsRemoteProfileJson: String = "",             // 仅含端点/模型/音色
 - [x] **句级高亮与防抢页回锚**：全 6 种翻页模式（含竖排文库 & 上下卷轴）均支持子段落句级高亮；用户手动翻页、拖拽、进度条跳转或卷轴浏览时立即解除自动跟滚并在悬浮条上方展示 **「回到朗读位置」** 胶囊，点击一键精准回锚。
 - [x] **长按段落快捷操作菜单（防误触方案）**：长按任意文本段落弹出 M3e 快捷菜单（**「从此处开始朗读」** / **「加入发音替换词典」** / **「复制本段」**），不干扰九宫格点击、插图长按大图与 E-Ink 慢滑翻页手势。
 - [x] **轻小说文本清洗管线与发音替换词典**：自动跳过装饰分隔线、规范标点，支持全局与单书维度普通/正则纠音规则、轻小说预设及 JSON 导入导出，同步写入 `.wk8backup.zip` 便携偏好。
-- [x] **免费远程 / 自建 AI 语音 + Look-ahead 缓存 + `ExoPlayer`**：实现 OpenAI 兼容（Kokoro-FastAPI / GPT-SoVITS / CosyVoice）、Azure Speech F0 免费额度（XML 安全 SSML）、严格无 JS 的 Legado 声明式 HTTP 模板、`AndroidKeystoreTtsSecretVault` 硬件级密钥加密、`TtsAudioDiskLruCache`（64 MiB）2 句预取缓存、以及 `HybridTtsSpeechEngineAdapter` 失败自动回退本机引擎。
+- [x] **免费远程 / 自建 AI 语音 + 额度保护 + Look-ahead 缓存 + `ExoPlayer`**：实现 OpenAI 兼容（Kokoro-FastAPI / GPT-SoVITS / CosyVoice）、Azure Speech F0 免费额度（XML 安全 SSML）、严格无 JS 的 Legado 声明式 HTTP 模板、`AndroidKeystoreTtsSecretVault` 硬件级密钥加密、`TtsAudioDiskLruCache`（64 MiB）2 句预取缓存（复听零额度消耗）、客户端月度字符软上限（Azure F0 默认 `450,000` 字符）与「仅 Wi-Fi 使用远程语音」护栏、`401/403/429` 首次即熔断（零无效重试）、`127.0.0.1` 局域网 IP 排错提示、以及 `HybridTtsSpeechEngineAdapter` 失败自动回退本机引擎。
 
 ### Phase 3：轻小说双音色与男女声识别（应用内已完成） + 独立离线插件（数据驱动暂缓）
-- [x] **音色男女声分类、甜美女声推荐与「旁白 / 对话」双音色分流**：`TtsVoiceGenderClassifier` 识别 Google 中文 / Azure Neural / Kokoro / `Voice.features` / OEM 音色性别与甜美风格；设置页提供性别筛选、一键甜美女声轻小说搭配、对话男女角色自动识别、女声对话语调微调（`+0% ~ +30%`）以及多段双音色实时试听；Play 商店与直装渠道均突出 **VoxSherpa**（Kokoro-82M / Piper 开源离线甜美女声）合规引导。
+- [x] **音色男女声分类、甜美女声推荐与「旁白 / 对话」双音色分流**：`TtsVoiceGenderClassifier` 识别 Google 中文 / Azure Neural / Kokoro / `Voice.features` / OEM 音色性别与甜美风格；设置页提供性别筛选、一键甜美女声轻小说搭配、默认关闭的实验性对话男女角色自动识别、旁白行内 4 字以内短词引号保护（如「圣剑」不误切对话）、女声对话语调微调（`+0% ~ +30%`）、多段双音色实时试听、以及非侵入式 `?` 渐进式配置说明弹层（含 Azure F0 行内密钥引导）；Play 商店与直装渠道均突出 **VoxSherpa**（Kokoro-82M / Piper 开源离线甜美女声）合规引导。
 - [x] **阅读器、设置入口与 TTS 全链路零 PII 埋点**：补齐 `settings_section_open`、`reader_panel_open`、`reader_setting_change`、`reader_action` 及 TTS 生命周期/引擎回退/报错 GA4 埋点。
 - [ ] **（数据驱动暂缓）独立开源伴侣插件 `org.mewx.wenku8.plugin.tts`**：鉴于开源生态已有高质量免费离线引擎（**VoxSherpa** [Play 商店 / GitHub]、**SherpaTTS**、**TTS Server**）且应用内已支持 Kokoro / Azure F0 免费远程方案，现阶段无需提前承担独立 NDK (`sherpa-onnx` 4 ABI) 插件 APK 与双商店审核维护成本；待 GA4 线上埋点验证离线插件确有强刚需后再行评估启动（`<queries>` 中的 `org.mewx.wenku8.action.TTS_PLUGIN_V1` 增强发现契约已保持前向预留）。
