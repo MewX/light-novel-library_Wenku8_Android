@@ -715,6 +715,9 @@ private const val DUAL_FLIP_MAX_LEAF_SHADE_ALPHA = 0.22f
 private const val DUAL_FLIP_MAX_CAST_SHADOW_ALPHA = 0.24f
 private const val DUAL_FLIP_MAX_CAST_SHADOW_WIDTH_FRACTION = 0.18f
 
+private val EINK_INSTANT_MAX_TURN_DISTANCE = 96.dp
+private val EINK_INSTANT_MIN_FLING_VELOCITY = 400.dp
+
 internal fun resolveInstantPageSwipe(
     displacementX: Float,
     velocityX: Float,
@@ -724,15 +727,35 @@ internal fun resolveInstantPageSwipe(
     minFlingVelocity: Float,
     reverseDirection: Boolean,
 ): Int {
+    if (!displacementX.isFinite()) return 0
     val distance = abs(displacementX)
     if (distance <= touchSlop) return 0
 
-    val isFling = abs(velocityX) >= minFlingVelocity
-    if (isFling && (velocityX < 0f) != (displacementX < 0f)) return 0
+    val safeVelocityX = if (velocityX.isFinite()) velocityX else 0f
+    val isFling = abs(safeVelocityX) >= minFlingVelocity
+    if (isFling && (safeVelocityX < 0f) != (displacementX < 0f)) return 0
 
     val turnDistance = minOf(viewportWidth * 0.25f, maxTurnDistance).coerceAtLeast(touchSlop * 2f)
     if (!isFling && distance < turnDistance) return 0
     return if ((displacementX < 0f) != reverseDirection) 1 else -1
+}
+
+/**
+ * Estimates horizontal release velocity (`px/s`) when a gesture crosses `touchSlop` for the first
+ * time on the `UP` frame itself (where `VelocityTracker` may omit the `UP` position).
+ *
+ * Uses total elapsed time from `down` and returns `0f` when `elapsedMs <= 0L` so a slow sub-slop
+ * drift followed by a `0–2ms` lift-off jitter cannot fabricate an artificial fling velocity.
+ */
+internal fun resolveReleaseCrossingVelocityX(
+    displacementX: Float,
+    elapsedMs: Long,
+    maxVelocity: Float,
+): Float {
+    if (!displacementX.isFinite() || elapsedMs <= 0L || !maxVelocity.isFinite() || maxVelocity <= 0f) {
+        return 0f
+    }
+    return (displacementX * 1000f / elapsedMs).coerceIn(-maxVelocity, maxVelocity)
 }
 
 /**
@@ -1241,7 +1264,8 @@ fun ReaderViewportHost(
                         if (velocityTracker != null) {
                             val downConsumedByChild = down.isConsumed
                             val touchSlop = viewConfiguration.touchSlop
-                            val minFlingVelocity = 400.dp.toPx()
+                            val minFlingVelocity = EINK_INSTANT_MIN_FLING_VELOCITY.toPx()
+                            val maxTurnDistance = EINK_INSTANT_MAX_TURN_DISTANCE.toPx()
                             val maxVelocity = viewConfiguration.maximumFlingVelocity
                             velocityTracker.resetTracking()
                             velocityTracker.addPointerInputChange(down)
@@ -1253,8 +1277,11 @@ fun ReaderViewportHost(
 
                                 val dx = change.position.x - down.position.x
                                 val dy = change.position.y - down.position.y
-                                // Claim a release that first crosses slop before a child can click.
+                                // Claim a quick release that first crosses slop before a child can click,
+                                // while still letting post-long-press releases (e.g. illustration lightbox)
+                                // be consumed on `Main` first.
                                 val crossedOnRelease = !dragging && !change.pressed && !change.isConsumed &&
+                                    change.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis &&
                                     abs(dx) > touchSlop && abs(dx) > abs(dy)
                                 if (!crossedOnRelease) {
                                     awaitPointerEvent(PointerEventPass.Main)
@@ -1270,18 +1297,22 @@ fun ReaderViewportHost(
                                 if (!change.pressed) {
                                     if (dragging) {
                                         val velocityX = if (crossedOnRelease) {
-                                            // The tracker can omit the UP position. Use the final segment
-                                            // when that event supplies the motion that crossed slop.
-                                            val elapsedMs = (change.uptimeMillis - change.previousUptimeMillis)
-                                                .coerceAtLeast(1L)
-                                            ((change.position.x - change.previousPosition.x) * 1000f / elapsedMs)
-                                                .coerceIn(-maxVelocity, maxVelocity)
+                                            resolveReleaseCrossingVelocityX(
+                                                displacementX = dx,
+                                                elapsedMs = change.uptimeMillis - down.uptimeMillis,
+                                                maxVelocity = maxVelocity,
+                                            )
                                         } else {
                                             velocityTracker.calculateVelocity(Velocity(maxVelocity, maxVelocity)).x
                                         }
                                         val delta = resolveInstantPageSwipe(
-                                            dx, velocityX, size.width.toFloat(), touchSlop, 96.dp.toPx(),
-                                            minFlingVelocity, reverseSwipeDirection,
+                                            displacementX = dx,
+                                            velocityX = velocityX,
+                                            viewportWidth = size.width.toFloat(),
+                                            touchSlop = touchSlop,
+                                            maxTurnDistance = maxTurnDistance,
+                                            minFlingVelocity = minFlingVelocity,
+                                            reverseDirection = reverseSwipeDirection,
                                         )
                                         if (delta != 0) latestOnInstantPageSwipe(delta)
                                     } else if (
@@ -1293,7 +1324,6 @@ fun ReaderViewportHost(
                                     }
                                     break
                                 }
-
                             }
                             return@awaitEachGesture
                         }

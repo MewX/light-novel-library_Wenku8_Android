@@ -5658,8 +5658,9 @@ class UnifiedReaderScreenTest {
         launchRequest: ReaderLaunchRequest,
         pageTurnMode: ReaderPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
         edgeBrightnessDragEnabled: Boolean = false,
+        themeMode: Wenku8ThemeMode = Wenku8ThemeMode.ARCHIVAL_DAY,
     ) {
-        Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+        Wenku8ExpressiveTheme(themeMode = themeMode) {
             UnifiedReaderScreen(
                 launchRequest = launchRequest,
                 database = database,
@@ -6057,6 +6058,15 @@ class UnifiedReaderScreenTest {
         assertEquals(1, resolve(-96f, 0f, width = 1200f))
         assertEquals(0, resolve(-15f, 0f, width = 48f))
         assertEquals(-1, resolve(-100f, 0f, reverse = true))
+        assertEquals(0, resolve(Float.NaN, -500f))
+        assertEquals(1, resolve(-100f, Float.NaN))
+
+        // Release-crossing velocity estimation guards against 0ms lift-off jitter and clamps cleanly.
+        assertEquals(0f, resolveReleaseCrossingVelocityX(-25f, elapsedMs = 0L, maxVelocity = 8000f), 0.01f)
+        assertEquals(-100f, resolveReleaseCrossingVelocityX(-25f, elapsedMs = 250L, maxVelocity = 8000f), 0.01f)
+        assertEquals(-4000f, resolveReleaseCrossingVelocityX(-80f, elapsedMs = 20L, maxVelocity = 8000f), 0.01f)
+        assertEquals(-2000f, resolveReleaseCrossingVelocityX(-80f, elapsedMs = 10L, maxVelocity = 2000f), 0.01f)
+        assertEquals(0f, resolveReleaseCrossingVelocityX(Float.NaN, elapsedMs = 20L, maxVelocity = 8000f), 0.01f)
     }
 
     @Test
@@ -6194,6 +6204,126 @@ class UnifiedReaderScreenTest {
         composeTestRule.onNodeWithTag("${ReaderTestTags.INLINE_IMAGE_PREFIX}0")
             .performTouchInput { longClick(center) }
         composeTestRule.onNodeWithTag(ArtbookTestTags.OVERLAY).assertIsDisplayed()
+    }
+
+    @Test
+    fun einkSwipe_releaseCrossingSlop_ignoresSlowDriftLiftOffJitter_andTurnsOnQuickSingleFrameFlick() {
+        val aid = 2608
+        val cid = 9681
+        val title = "墨水屏松手跨阈值防误触测试"
+        seedRemoteChapterNovel(aid = aid, vid = 968, cid = cid, title = title)
+        composeTestRule.setContent {
+            ReaderScreenHost(
+                launchRequest = ReaderLaunchRequest(
+                    aid = aid,
+                    vid = 968,
+                    cid = cid,
+                    novelTitle = title,
+                    volumeTitle = "第一卷",
+                    chapterTitle = "第一章 远端加载",
+                ),
+                pageTurnMode = ReaderPageTurnMode.EINK_INSTANT,
+            )
+        }
+        composeTestRule.waitUntil(5_000) { fakeGateway.fetchCountByCid[cid] == 1 }
+        releaseGatedChapter(cid, paragraphCount = 150, includeIllustration = true)
+        waitForFirstPage()
+
+        val pager = composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER)
+        val firstAnchor = readingProgressOf(aid)
+
+        // Slow sub-slop drift (~6dp over 250ms) + 0ms lift-off jitter to ~10dp (> 8dp touchSlop)
+        // must NOT fabricate an artificial fling velocity or turn the page.
+        val subSlopPx = with(composeTestRule.density) { 6.dp.toPx() }
+        val liftOffCrossPx = with(composeTestRule.density) { 10.dp.toPx() }
+        pager.performTouchInput {
+            down(center)
+            moveTo(center + Offset(-subSlopPx, 0f), delayMillis = 250)
+            updatePointerTo(0, center + Offset(-liftOffCrossPx, 0f))
+            up()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(firstAnchor, readingProgressOf(aid))
+
+        // Long-pressing an inline illustration followed by a single-frame UP jump past touchSlop
+        // opens the lightbox WITHOUT turning the underlying reader page.
+        val quickFlickPx = with(composeTestRule.density) { 24.dp.toPx() }
+        composeTestRule.onNodeWithTag("${ReaderTestTags.INLINE_IMAGE_PREFIX}0").performTouchInput {
+            down(center)
+            advanceEventTime(viewConfiguration.longPressTimeoutMillis + 100L)
+            updatePointerTo(0, center + Offset(-quickFlickPx, 0f))
+            up()
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ArtbookTestTags.OVERLAY).assertIsDisplayed()
+        assertEquals(firstAnchor, readingProgressOf(aid))
+        composeTestRule.onNodeWithTag(ArtbookTestTags.CLOSE_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onAllNodesWithTag(ArtbookTestTags.OVERLAY).assertCountEquals(0)
+
+        // Genuine single-frame quick flick (~24dp in 20ms = 1200dp/s >= 400dp/s) turns cleanly.
+        pager.performTouchInput {
+            down(center)
+            advanceEventTime(20)
+            updatePointerTo(0, center + Offset(-quickFlickPx, 0f))
+            up()
+        }
+        composeTestRule.waitForIdle()
+        assertTrue(readingProgressOf(aid) > firstAnchor)
+    }
+
+    @Test
+    fun einkGlobalTheme_verticalBunkobon_keepsPageStillUntilRelease_andReversesSwipeDirection() {
+        val aid = 2609
+        val cid = 9691
+        val title = "全局墨水屏竖排翻页测试"
+        seedRemoteChapterNovel(aid = aid, vid = 969, cid = cid, title = title)
+        composeTestRule.setContent {
+            ReaderScreenHost(
+                launchRequest = ReaderLaunchRequest(
+                    aid = aid,
+                    vid = 969,
+                    cid = cid,
+                    novelTitle = title,
+                    volumeTitle = "第一卷",
+                    chapterTitle = "第一章 远端加载",
+                ),
+                pageTurnMode = ReaderPageTurnMode.VERTICAL_BUNKOBON,
+                themeMode = Wenku8ThemeMode.E_INK,
+            )
+        }
+        composeTestRule.waitUntil(5_000) { fakeGateway.fetchCountByCid[cid] == 1 }
+        releaseGatedChapter(cid, paragraphCount = 150)
+        waitForFirstPage()
+
+        val pager = composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER)
+        val firstPage = composeTestRule.onNodeWithTag("${ReaderTestTags.PAGE_CANVAS_PREFIX}CURRENT_0")
+        val firstPageBounds = firstPage.getUnclippedBoundsInRoot()
+        val firstAnchor = readingProgressOf(aid)
+
+        // Right-bound Japanese Bunkobon: dragging RIGHT advances forward, while staying static until release.
+        pager.performTouchInput {
+            down(Offset(width * 0.2f, centerY))
+            moveBy(Offset(width * 0.60f, 0f), delayMillis = 700)
+        }
+        assertEquals(firstPageBounds, firstPage.getUnclippedBoundsInRoot())
+        assertEquals(firstAnchor, readingProgressOf(aid))
+        pager.performTouchInput {
+            advanceEventTime(700)
+            up()
+        }
+        composeTestRule.waitForIdle()
+        val secondAnchor = readingProgressOf(aid)
+        assertTrue(secondAnchor > firstAnchor)
+
+        // Dragging LEFT goes back to the previous page on release.
+        pager.performTouchInput {
+            down(Offset(width * 0.8f, centerY))
+            moveBy(Offset(-width * 0.60f, 0f), delayMillis = 700)
+            up()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(firstAnchor, readingProgressOf(aid))
     }
 
     @Test
