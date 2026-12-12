@@ -50,6 +50,18 @@ object AnalyticsTracker {
         const val BACKUP_EXPORT = "backup_export"
         const val BACKUP_IMPORT = "backup_import"
         const val NETWORK_DIAGNOSTICS_RUN = "network_diagnostics_run"
+
+        // Granular Reader, Settings & TTS telemetry (#201)
+        const val SETTINGS_SECTION_OPEN = "settings_section_open"
+        const val READER_PANEL_OPEN = "reader_panel_open"
+        const val READER_SETTING_CHANGE = "reader_setting_change"
+        const val READER_ACTION = "reader_action"
+        const val TTS_SESSION_START = "tts_session_start"
+        const val TTS_SESSION_END = "tts_session_end"
+        const val TTS_ENGINE_FALLBACK = "tts_engine_fallback"
+        const val TTS_ENGINE_ERROR = "tts_engine_error"
+        const val TTS_SETTING_CHANGE = "tts_setting_change"
+        const val TTS_ONBOARDING_ACTION = "tts_onboarding_action"
     }
 
     object Params {
@@ -85,6 +97,28 @@ object AnalyticsTracker {
         const val RESTORED_ACCOUNT = "restored_account"
         const val BACKUP_MODE = "backup_mode"
         const val AUTO_OPTIMIZE = "auto_optimize"
+
+        // Granular Reader, Settings & TTS params (#201)
+        const val SECTION = "section"
+        const val ENTRY_POINT = "entry_point"
+        const val PANEL = "panel"
+        const val SETTING = "setting"
+        const val VALUE = "value"
+        const val ACTION = "action"
+        const val BACKEND_TYPE = "backend_type"
+        const val ENGINE_CATEGORY = "engine_category"
+        const val FROM_CATEGORY = "from_category"
+        const val TO_CATEGORY = "to_category"
+        const val DUAL_VOICE = "dual_voice"
+        const val DIALOGUE_GENDER = "dialogue_gender"
+        const val TEXT_CLEANING = "text_cleaning"
+        const val MEDIA_SKIP_ACTION = "media_skip_action"
+        const val UTTERANCES_SPOKEN = "utterances_spoken"
+        const val CHAPTERS_CROSSED = "chapters_crossed"
+        const val HAD_FALLBACK = "had_fallback"
+        const val END_REASON = "end_reason"
+        const val DIAGNOSTIC_REASON = "diagnostic_reason"
+        const val CHANNEL = "channel"
     }
 
     object UserProperties {
@@ -92,8 +126,13 @@ object AnalyticsTracker {
         const val THEME_MODE = "theme_mode"
         const val READER_TURN_MODE = "reader_turn_mode"
         const val READER_COLUMN_MODE = "reader_column_mode"
+        const val READER_PAPER_PRESET = "reader_paper_preset"
+        const val READER_FONT_SIZE_BUCKET = "reader_font_size_bucket"
         const val EINK_MODE = "eink_mode"
         const val DISTRIBUTION_CHANNEL = "distribution_channel"
+        const val TTS_BACKEND_TYPE = "tts_backend_type"
+        const val TTS_MEDIA_SKIP_ACTION = "tts_media_skip_action"
+        const val TTS_DUAL_VOICE = "tts_dual_voice"
     }
 
     internal interface Backend {
@@ -430,6 +469,164 @@ object AnalyticsTracker {
         )
     }
 
+    fun logSettingsSectionOpen(section: String, entryPoint: String) {
+        val cleanSection = section.trim()
+        if (cleanSection.isEmpty()) return
+        logEvent(
+            Events.SETTINGS_SECTION_OPEN,
+            mapOf(
+                Params.SECTION to cleanSection.lowercase(),
+                Params.ENTRY_POINT to entryPoint.trim().ifBlank { "profile_menu" }.lowercase(),
+            ),
+        )
+    }
+
+    fun logReaderPanelOpen(panel: String, entryPoint: String = "reader_menu") {
+        val cleanPanel = panel.trim()
+        if (cleanPanel.isEmpty()) return
+        logEvent(
+            Events.READER_PANEL_OPEN,
+            mapOf(
+                Params.PANEL to cleanPanel.lowercase(),
+                Params.ENTRY_POINT to entryPoint.trim().ifBlank { "reader_menu" }.lowercase(),
+            ),
+        )
+    }
+
+    fun logReaderSettingChange(setting: String, value: String, source: String) {
+        val cleanSetting = setting.trim()
+        if (cleanSetting.isEmpty()) return
+        logEvent(
+            Events.READER_SETTING_CHANGE,
+            mapOf(
+                Params.SETTING to cleanSetting.lowercase(),
+                Params.VALUE to value.trim().ifBlank { "default" }.lowercase(),
+                Params.SOURCE to source.trim().ifBlank { "in_reader_sheet" }.lowercase(),
+            ),
+        )
+    }
+
+    fun logReaderAction(action: String, source: String = "reader") {
+        val cleanAction = action.trim()
+        if (cleanAction.isEmpty()) return
+        logEvent(
+            Events.READER_ACTION,
+            mapOf(
+                Params.ACTION to cleanAction.lowercase(),
+                Params.SOURCE to source.trim().ifBlank { "reader" }.lowercase(),
+            ),
+        )
+    }
+
+    fun logTtsSessionStart(
+        source: String,
+        backendType: String,
+        engineCategory: String,
+        dualVoiceEnabled: Boolean = false,
+        dialogueGenderDetectEnabled: Boolean = false,
+        textCleaningEnabled: Boolean = true,
+        mediaSkipAction: String = "sentence",
+    ) {
+        logEvent(
+            Events.TTS_SESSION_START,
+            mapOf(
+                Params.SOURCE to source.trim().ifBlank { "reader_toolbar" }.lowercase(),
+                Params.BACKEND_TYPE to backendType.trim().ifBlank { "system" }.lowercase(),
+                Params.ENGINE_CATEGORY to engineCategory.trim().ifBlank { "unknown" }.lowercase(),
+                Params.DUAL_VOICE to dualVoiceEnabled.toString(),
+                Params.DIALOGUE_GENDER to dialogueGenderDetectEnabled.toString(),
+                Params.TEXT_CLEANING to textCleaningEnabled.toString(),
+                Params.MEDIA_SKIP_ACTION to mediaSkipAction.trim().ifBlank { "sentence" }.lowercase(),
+            ),
+        )
+    }
+
+    fun logTtsSessionEnd(
+        durationSec: Long,
+        utterancesSpoken: Int,
+        chaptersCrossed: Int,
+        backendType: String,
+        hadFallback: Boolean,
+        endReason: String,
+    ) {
+        if (durationSec <= 0L && utterancesSpoken <= 0) return
+        logEvent(
+            Events.TTS_SESSION_END,
+            mapOf(
+                Params.DURATION_SEC to durationSec.coerceAtLeast(0L),
+                Params.UTTERANCES_SPOKEN to utterancesSpoken.coerceAtLeast(0),
+                Params.CHAPTERS_CROSSED to chaptersCrossed.coerceAtLeast(0),
+                Params.BACKEND_TYPE to backendType.trim().ifBlank { "system" }.lowercase(),
+                Params.HAD_FALLBACK to hadFallback.toString(),
+                Params.END_REASON to endReason.trim().ifBlank { "user_stop" }.lowercase(),
+            ),
+        )
+    }
+
+    fun logTtsEngineFallback(
+        fromCategory: String,
+        toCategory: String,
+        trigger: String,
+    ) {
+        logEvent(
+            Events.TTS_ENGINE_FALLBACK,
+            mapOf(
+                Params.FROM_CATEGORY to fromCategory.trim().ifBlank { "unknown" }.lowercase(),
+                Params.TO_CATEGORY to toCategory.trim().ifBlank { "unknown" }.lowercase(),
+                Params.TRIGGER to trigger.trim().ifBlank { "init_failed" }.lowercase(),
+            ),
+        )
+    }
+
+    fun logTtsEngineError(
+        diagnosticReason: String,
+        backendType: String,
+        engineCategory: String = "unknown",
+    ) {
+        val cleanReason = diagnosticReason.trim()
+        if (cleanReason.isEmpty() || cleanReason.equals("none", ignoreCase = true)) return
+        logEvent(
+            Events.TTS_ENGINE_ERROR,
+            mapOf(
+                Params.DIAGNOSTIC_REASON to cleanReason.lowercase(),
+                Params.BACKEND_TYPE to backendType.trim().ifBlank { "system" }.lowercase(),
+                Params.ENGINE_CATEGORY to engineCategory.trim().ifBlank { "unknown" }.lowercase(),
+            ),
+        )
+    }
+
+    fun logTtsSettingChange(setting: String, value: String, source: String = "tts_settings") {
+        val cleanSetting = setting.trim()
+        if (cleanSetting.isEmpty()) return
+        logEvent(
+            Events.TTS_SETTING_CHANGE,
+            mapOf(
+                Params.SETTING to cleanSetting.lowercase(),
+                Params.VALUE to value.trim().ifBlank { "default" }.lowercase(),
+                Params.SOURCE to source.trim().ifBlank { "tts_settings" }.lowercase(),
+            ),
+        )
+    }
+
+    fun logTtsOnboardingAction(channel: String, action: String) {
+        val cleanAction = action.trim()
+        if (cleanAction.isEmpty()) return
+        logEvent(
+            Events.TTS_ONBOARDING_ACTION,
+            mapOf(
+                Params.CHANNEL to channel.trim().ifBlank { "default" }.lowercase(),
+                Params.ACTION to cleanAction.lowercase(),
+            ),
+        )
+    }
+
+    internal fun readerFontSizeBucket(fontSizeSp: Int): String = when {
+        fontSizeSp <= 15 -> "compact"
+        fontSizeSp <= 20 -> "standard"
+        fontSizeSp <= 26 -> "large"
+        else -> "xlarge"
+    }
+
     fun syncUserPreferenceProperties(
         appLanguage: String,
         themeMode: String,
@@ -437,6 +634,11 @@ object AnalyticsTracker {
         readerColumnMode: String,
         einkModeEnabled: Boolean,
         distributionChannel: String,
+        readerPaperPreset: String? = null,
+        readerFontSizeSp: Int? = null,
+        ttsBackendType: String? = null,
+        ttsMediaSkipAction: String? = null,
+        ttsDualVoiceEnabled: Boolean? = null,
     ) {
         setUserProperty(UserProperties.APP_LANGUAGE, appLanguage)
         setUserProperty(UserProperties.THEME_MODE, themeMode)
@@ -444,6 +646,21 @@ object AnalyticsTracker {
         setUserProperty(UserProperties.READER_COLUMN_MODE, readerColumnMode)
         setUserProperty(UserProperties.EINK_MODE, einkModeEnabled.toString())
         setUserProperty(UserProperties.DISTRIBUTION_CHANNEL, distributionChannel)
+        readerPaperPreset?.let {
+            setUserProperty(UserProperties.READER_PAPER_PRESET, it.lowercase())
+        }
+        readerFontSizeSp?.let {
+            setUserProperty(UserProperties.READER_FONT_SIZE_BUCKET, readerFontSizeBucket(it))
+        }
+        ttsBackendType?.let {
+            setUserProperty(UserProperties.TTS_BACKEND_TYPE, it.lowercase())
+        }
+        ttsMediaSkipAction?.let {
+            setUserProperty(UserProperties.TTS_MEDIA_SKIP_ACTION, it.lowercase())
+        }
+        ttsDualVoiceEnabled?.let {
+            setUserProperty(UserProperties.TTS_DUAL_VOICE, it.toString())
+        }
     }
 
     internal fun sanitizeParamValue(raw: String): String {

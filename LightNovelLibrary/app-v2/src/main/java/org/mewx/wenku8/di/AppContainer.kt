@@ -637,6 +637,11 @@ class AppContainer(context: Context) {
         applicationScope.launch {
             userPreferencesRepository.preferencesFlow
                 .map { prefs ->
+                    val paperPresetTag = if (prefs.readerAppearanceConfig.isUsingCustomBackground) {
+                        "custom_bg"
+                    } else {
+                        prefs.readerPaperPreset.name.lowercase()
+                    }
                     listOf(
                         prefs.appLanguage.name,
                         prefs.themeMode.name.lowercase(),
@@ -644,6 +649,10 @@ class AppContainer(context: Context) {
                         prefs.readerColumnMode.name.lowercase(),
                         prefs.einkModeEnabled.toString(),
                         prefs.autoOptimizeConnectionEnabled.toString(),
+                        paperPresetTag,
+                        prefs.readerFontSizeSp.toString(),
+                        prefs.ttsBackendType.name.lowercase(),
+                        prefs.ttsMediaSkipAction.name.lowercase(),
                     )
                 }
                 .distinctUntilChanged()
@@ -654,6 +663,10 @@ class AppContainer(context: Context) {
                     val readerColumns = snapshot[3]
                     val einkEnabled = snapshot[4].toBoolean()
                     val autoRouting = snapshot[5].toBoolean()
+                    val paperPresetTag = snapshot[6]
+                    val fontSizeSp = snapshot[7].toIntOrNull()
+                    val ttsBackend = snapshot[8]
+                    val ttsMediaSkip = snapshot[9]
 
                     org.mewx.wenku8.util.CrashReporter.setKey(
                         org.mewx.wenku8.util.CrashReporter.Keys.LANGUAGE,
@@ -682,6 +695,10 @@ class AppContainer(context: Context) {
                         readerColumnMode = readerColumns,
                         einkModeEnabled = einkEnabled,
                         distributionChannel = org.mewx.wenku8.BuildConfig.DISTRIBUTION_CHANNEL,
+                        readerPaperPreset = paperPresetTag,
+                        readerFontSizeSp = fontSizeSp,
+                        ttsBackendType = ttsBackend,
+                        ttsMediaSkipAction = ttsMediaSkip,
                     )
                 }
         }

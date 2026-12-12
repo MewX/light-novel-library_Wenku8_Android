@@ -1002,6 +1002,42 @@ fun UnifiedReaderScreen(
     var isPageModeSheetOpen by rememberSaveable { mutableStateOf(false) }
     var isBookmarksSheetOpen by rememberSaveable { mutableStateOf(false) }
     var isSearchSheetOpen by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(isTypographyPanelOpen) {
+        if (isTypographyPanelOpen) {
+            org.mewx.wenku8.util.AnalyticsTracker.logReaderPanelOpen("typography", "reader_menu")
+        }
+    }
+    LaunchedEffect(isAppearanceStudioOpen) {
+        if (isAppearanceStudioOpen) {
+            org.mewx.wenku8.util.AnalyticsTracker.logReaderPanelOpen("appearance_studio", "reader_typography")
+        }
+    }
+    LaunchedEffect(isCaptionCalibrationOpen) {
+        if (isCaptionCalibrationOpen) {
+            org.mewx.wenku8.util.AnalyticsTracker.logReaderPanelOpen("caption_calibration", "reader_typography")
+        }
+    }
+    LaunchedEffect(isTocSheetOpen) {
+        if (isTocSheetOpen) {
+            org.mewx.wenku8.util.AnalyticsTracker.logReaderPanelOpen("toc", "reader_menu")
+        }
+    }
+    LaunchedEffect(isPageModeSheetOpen) {
+        if (isPageModeSheetOpen) {
+            org.mewx.wenku8.util.AnalyticsTracker.logReaderPanelOpen("page_mode", "reader_menu")
+        }
+    }
+    LaunchedEffect(isBookmarksSheetOpen) {
+        if (isBookmarksSheetOpen) {
+            org.mewx.wenku8.util.AnalyticsTracker.logReaderPanelOpen("bookmarks", "reader_menu")
+        }
+    }
+    LaunchedEffect(isSearchSheetOpen) {
+        if (isSearchSheetOpen) {
+            org.mewx.wenku8.util.AnalyticsTracker.logReaderPanelOpen("in_book_search", "reader_menu")
+        }
+    }
     var activeArtbookState by rememberSaveable(
         launchRequest.aid,
         stateSaver = ReaderActiveArtbookStateNullableSaver,
@@ -2591,6 +2627,7 @@ fun UnifiedReaderScreen(
                         novelTitle = launchRequest.novelTitle,
                         volumeTitle = snapshot.activeChapter?.volumeTitle ?: ast.volumeTitle,
                         chapterTitle = snapshot.activeChapter?.chapterTitle ?: ast.chapterTitle,
+                        analyticsSource = "detail_button",
                     )
                 }
             }

@@ -1741,6 +1741,10 @@ fun AdaptiveMainScaffold(
                                                 onOpenLoginSheet = { isLoginBottomSheetOpen = true },
                                                 onOpenReadingFootprint = { tab -> activeFootprintTab = tab },
                                                 onOpenProfileSettingsSection = { section ->
+                                                    org.mewx.wenku8.util.AnalyticsTracker.logSettingsSectionOpen(
+                                                        section = section.name,
+                                                        entryPoint = "profile_menu",
+                                                    )
                                                     activeProfileSettingsSection = section
                                                 },
                                                 onNovelClicked = handleNovelClicked,
@@ -1919,6 +1923,10 @@ fun AdaptiveMainScaffold(
                                                     onOpenLoginSheet = { isLoginBottomSheetOpen = true },
                                                     onOpenReadingFootprint = { tab -> activeFootprintTab = tab },
                                                     onOpenProfileSettingsSection = { section ->
+                                                        org.mewx.wenku8.util.AnalyticsTracker.logSettingsSectionOpen(
+                                                            section = section.name,
+                                                            entryPoint = "profile_menu",
+                                                        )
                                                         activeProfileSettingsSection = section
                                                     },
                                                     onNovelClicked = handleNovelClicked,
@@ -2065,18 +2073,112 @@ fun AdaptiveMainScaffold(
                                     sceneSaveableStateHolder.removeState(scene.saveableKey())
                                     activeProfileSettingsSection = null
                                 },
-                                onThemeModeSelected = onThemeModeSelected,
-                                onDefaultHomeSelected = onDefaultHomeSelected,
-                                onScreenOrientationModeSelected = onScreenOrientationModeSelected,
-                                onAppLanguageSelected = onAppLanguageSelected,
-                                onEinkModeChanged = onEinkModeChanged,
-                                onReaderTypographyChanged = onReaderTypographyChanged,
-                                onReaderCaptionLayoutChanged = onReaderCaptionLayoutChanged,
-                                onReaderAppearanceChanged = onReaderAppearanceChanged,
-                                onReaderCustomFontPathChanged = onReaderCustomFontPathChanged,
-                                onReaderCustomBackgroundPathChanged = onReaderCustomBackgroundPathChanged,
-                                onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
-                                onReaderColumnModeChanged = onReaderColumnModeChanged,
+                                onThemeModeSelected = { mode ->
+                                    org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                        setting = "theme_mode",
+                                        value = mode.name,
+                                        source = "profile_settings",
+                                    )
+                                    onThemeModeSelected(mode)
+                                },
+                                onDefaultHomeSelected = { dest ->
+                                    org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                        setting = "default_home",
+                                        value = dest.name,
+                                        source = "profile_settings",
+                                    )
+                                    onDefaultHomeSelected(dest)
+                                },
+                                onScreenOrientationModeSelected = { mode ->
+                                    org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                        setting = "screen_orientation",
+                                        value = mode.name,
+                                        source = "profile_settings",
+                                    )
+                                    onScreenOrientationModeSelected(mode)
+                                },
+                                onAppLanguageSelected = { lang ->
+                                    org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                        setting = "app_language",
+                                        value = lang.name,
+                                        source = "profile_settings",
+                                    )
+                                    onAppLanguageSelected(lang)
+                                },
+                                onEinkModeChanged = { enabled ->
+                                    org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                        setting = "eink_mode",
+                                        value = enabled.toString(),
+                                        source = "profile_settings",
+                                    )
+                                    onEinkModeChanged(enabled)
+                                },
+                                onReaderTypographyChanged = { fontSp, lineDp, paraDp, edgeDp ->
+                                    org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                        setting = "typography",
+                                        value = "sp${fontSp}_ln${lineDp}_p${paraDp}_m${edgeDp}",
+                                        source = "profile_reader_settings",
+                                    )
+                                    onReaderTypographyChanged(fontSp, lineDp, paraDp, edgeDp)
+                                },
+                                onReaderCaptionLayoutChanged = { cfg ->
+                                    org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                        setting = "caption_layout",
+                                        value = if (cfg.isCustomized) "customized" else "default",
+                                        source = "profile_reader_settings",
+                                    )
+                                    onReaderCaptionLayoutChanged(cfg)
+                                },
+                                onReaderAppearanceChanged = { cfg ->
+                                    val presetValue = if (cfg.isUsingCustomBackground) {
+                                        "custom_bg"
+                                    } else {
+                                        cfg.paperPreset.name
+                                    }
+                                    org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                        setting = "appearance",
+                                        value = presetValue,
+                                        source = "profile_reader_settings",
+                                    )
+                                    onReaderAppearanceChanged(cfg)
+                                },
+                                onReaderCustomFontPathChanged = { path ->
+                                    val fontKind = when {
+                                        path.isBlank() -> "system_default"
+                                        path == Wenku8UserPreferences.BUILTIN_SERIF_FONT_TOKEN -> "builtin_serif"
+                                        else -> "custom_file"
+                                    }
+                                    org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                        setting = "custom_font",
+                                        value = fontKind,
+                                        source = "profile_reader_settings",
+                                    )
+                                    onReaderCustomFontPathChanged(path)
+                                },
+                                onReaderCustomBackgroundPathChanged = { path ->
+                                    org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                        setting = "custom_bg",
+                                        value = if (path.isBlank()) "cleared" else "custom_file",
+                                        source = "profile_reader_settings",
+                                    )
+                                    onReaderCustomBackgroundPathChanged(path)
+                                },
+                                onVolumeKeyPagingChanged = { enabled ->
+                                    org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                        setting = "volume_key_paging",
+                                        value = enabled.toString(),
+                                        source = "profile_reader_settings",
+                                    )
+                                    onVolumeKeyPagingChanged(enabled)
+                                },
+                                onReaderColumnModeChanged = { mode ->
+                                    org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                        setting = "column_mode",
+                                        value = mode.name,
+                                        source = "profile_reader_settings",
+                                    )
+                                    onReaderColumnModeChanged(mode)
+                                },
                                 ttsPreferencesActions = ttsPreferencesActions,
                                 onBeforeTtsPreviewSpeak = {
                                     ttsPlaybackCoordinator?.pauseForAudition()
@@ -2193,22 +2295,136 @@ fun AdaptiveMainScaffold(
                                     novelTocSyncRepository = novelTocSyncRepository,
                                     preferences = effectivePreferences,
                                     storageAndCacheRepository = storageAndCacheRepository,
-                                    onReaderTypographyChanged = onReaderTypographyChanged,
-                                    onReaderCaptionLayoutChanged = onReaderCaptionLayoutChanged,
-                                    onReaderCustomFontPathChanged = onReaderCustomFontPathChanged,
-                                    onReaderCustomBackgroundPathChanged = onReaderCustomBackgroundPathChanged,
-                                    onReaderPageTurnModeChanged = onReaderPageTurnModeChanged,
-                                    onReaderColumnModeChanged = onReaderColumnModeChanged,
-                                    onScreenOrientationModeSelected = onScreenOrientationModeSelected,
-                                    onReaderPaperPresetChanged = onReaderPaperPresetChanged,
-                                    onReaderAppearanceChanged = onReaderAppearanceChanged,
-                                    onToggleReaderDayNight = onToggleReaderDayNight,
+                                    onReaderTypographyChanged = { fontSp, lineDp, paraDp, edgeDp ->
+                                        org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                            setting = "typography",
+                                            value = "sp${fontSp}_ln${lineDp}_p${paraDp}_m${edgeDp}",
+                                            source = "in_reader_sheet",
+                                        )
+                                        onReaderTypographyChanged(fontSp, lineDp, paraDp, edgeDp)
+                                    },
+                                    onReaderCaptionLayoutChanged = { cfg ->
+                                        org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                            setting = "caption_layout",
+                                            value = if (cfg.isCustomized) "customized" else "default",
+                                            source = "in_reader_sheet",
+                                        )
+                                        onReaderCaptionLayoutChanged(cfg)
+                                    },
+                                    onReaderCustomFontPathChanged = { path ->
+                                        val fontKind = when {
+                                            path.isBlank() -> "system_default"
+                                            path == Wenku8UserPreferences.BUILTIN_SERIF_FONT_TOKEN -> "builtin_serif"
+                                            else -> "custom_file"
+                                        }
+                                        org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                            setting = "custom_font",
+                                            value = fontKind,
+                                            source = "in_reader_sheet",
+                                        )
+                                        onReaderCustomFontPathChanged(path)
+                                    },
+                                    onReaderCustomBackgroundPathChanged = { path ->
+                                        org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                            setting = "custom_bg",
+                                            value = if (path.isBlank()) "cleared" else "custom_file",
+                                            source = "in_reader_sheet",
+                                        )
+                                        onReaderCustomBackgroundPathChanged(path)
+                                    },
+                                    onReaderPageTurnModeChanged = { mode ->
+                                        org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                            setting = "page_turn_mode",
+                                            value = mode.name,
+                                            source = "in_reader_sheet",
+                                        )
+                                        onReaderPageTurnModeChanged(mode)
+                                    },
+                                    onReaderColumnModeChanged = { mode ->
+                                        org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                            setting = "column_mode",
+                                            value = mode.name,
+                                            source = "in_reader_sheet",
+                                        )
+                                        onReaderColumnModeChanged(mode)
+                                    },
+                                    onScreenOrientationModeSelected = { mode ->
+                                        org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                            setting = "screen_orientation",
+                                            value = mode.name,
+                                            source = "in_reader_sheet",
+                                        )
+                                        onScreenOrientationModeSelected(mode)
+                                    },
+                                    onReaderPaperPresetChanged = { preset ->
+                                        org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                            setting = "paper_preset",
+                                            value = preset.name,
+                                            source = "in_reader_sheet",
+                                        )
+                                        onReaderPaperPresetChanged(preset)
+                                    },
+                                    onReaderAppearanceChanged = { cfg ->
+                                        val presetValue = if (cfg.isUsingCustomBackground) {
+                                            "custom_bg"
+                                        } else {
+                                            cfg.paperPreset.name
+                                        }
+                                        org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                            setting = "appearance",
+                                            value = presetValue,
+                                            source = "in_reader_sheet",
+                                        )
+                                        onReaderAppearanceChanged(cfg)
+                                    },
+                                    onToggleReaderDayNight = onToggleReaderDayNight?.let { toggle ->
+                                        {
+                                            org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                                setting = "day_night_toggle",
+                                                value = if (effectivePreferences.readerAppearanceConfig.isDarkCanvas) "to_day" else "to_night",
+                                                source = "in_reader_sheet",
+                                            )
+                                            toggle()
+                                        }
+                                    },
                                     onThemeModeSelected = onThemeModeSelected,
-                                    onReaderKeepScreenOnChanged = onReaderKeepScreenOnChanged,
-                                    onReaderEdgeBrightnessDragChanged = onReaderEdgeBrightnessDragChanged,
-                                    onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
-                                    onTtsSpeechRateChanged = ttsPreferencesActions.onSpeechRateChanged,
+                                    onReaderKeepScreenOnChanged = { enabled ->
+                                        org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                            setting = "keep_screen_on",
+                                            value = enabled.toString(),
+                                            source = "in_reader_sheet",
+                                        )
+                                        onReaderKeepScreenOnChanged(enabled)
+                                    },
+                                    onReaderEdgeBrightnessDragChanged = { enabled ->
+                                        org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                            setting = "edge_brightness_drag",
+                                            value = enabled.toString(),
+                                            source = "in_reader_sheet",
+                                        )
+                                        onReaderEdgeBrightnessDragChanged(enabled)
+                                    },
+                                    onVolumeKeyPagingChanged = { enabled ->
+                                        org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                            setting = "volume_key_paging",
+                                            value = enabled.toString(),
+                                            source = "in_reader_sheet",
+                                        )
+                                        onVolumeKeyPagingChanged(enabled)
+                                    },
+                                    onTtsSpeechRateChanged = { rate ->
+                                        org.mewx.wenku8.util.AnalyticsTracker.logTtsSettingChange(
+                                            setting = "speech_rate",
+                                            value = "${rate}x",
+                                            source = "reader_tts_bar",
+                                        )
+                                        ttsPreferencesActions.onSpeechRateChanged(rate)
+                                    },
                                     onOpenTtsSettings = {
+                                        org.mewx.wenku8.util.AnalyticsTracker.logSettingsSectionOpen(
+                                            section = ProfileSettingsSection.TTS_SETTINGS.name,
+                                            entryPoint = "reader_tts_bar",
+                                        )
                                         activeProfileSettingsSection = ProfileSettingsSection.TTS_SETTINGS
                                     },
                                     ttsPlaybackCoordinator = ttsPlaybackCoordinator,

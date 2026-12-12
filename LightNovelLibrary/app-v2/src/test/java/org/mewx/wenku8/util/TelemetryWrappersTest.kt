@@ -276,6 +276,86 @@ class TelemetryWrappersTest {
     }
 
     @Test
+    fun analyticsTracker_logsReaderSettingsEntryPointsPanelsAndTtsLifecycleEvents() {
+        AnalyticsTracker.setTestBackend(analyticsBackend)
+
+        AnalyticsTracker.logSettingsSectionOpen("READER_TYPOGRAPHY", "profile_menu")
+        AnalyticsTracker.logSettingsSectionOpen("TTS_SETTINGS", "reader_tts_bar")
+        AnalyticsTracker.logReaderPanelOpen("typography", "reader_menu")
+        AnalyticsTracker.logReaderSettingChange("page_turn_mode", "CONTINUOUS_SCROLL", "in_reader_sheet")
+        AnalyticsTracker.logReaderSettingChange("column_mode", "DUAL_COLUMN", "profile_reader_settings")
+        AnalyticsTracker.logReaderAction("paragraph_read_from_here", "paragraph_menu")
+        AnalyticsTracker.logTtsSessionStart(
+            source = "long_press_paragraph",
+            backendType = "FREE_REMOTE_OR_SELF_HOSTED",
+            engineCategory = "OFFICIAL_FREE",
+            dualVoiceEnabled = true,
+            dialogueGenderDetectEnabled = true,
+            textCleaningEnabled = true,
+            mediaSkipAction = "CHAPTER",
+        )
+        AnalyticsTracker.logTtsEngineFallback("OFFICIAL_FREE", "SYSTEM_OEM", "circuit_breaker")
+        AnalyticsTracker.logTtsEngineError("MISSING_CHINESE_DATA", "SYSTEM", "OFFICIAL_FREE")
+        AnalyticsTracker.logTtsEngineError("NONE", "SYSTEM", "OFFICIAL_FREE") // ignored
+        AnalyticsTracker.logTtsSessionEnd(
+            durationSec = 185L,
+            utterancesSpoken = 24,
+            chaptersCrossed = 2,
+            backendType = "SYSTEM",
+            hadFallback = true,
+            endReason = "sleep_timer",
+        )
+        AnalyticsTracker.logTtsSettingChange("media_skip_action", "CHAPTER", "tts_settings")
+        AnalyticsTracker.logTtsOnboardingAction("playstore", "install_google_tts")
+        AnalyticsTracker.syncUserPreferenceProperties(
+            appLanguage = "SC",
+            themeMode = "classic_blue",
+            readerTurnMode = "slide",
+            readerColumnMode = "single_column",
+            einkModeEnabled = false,
+            distributionChannel = "default",
+            readerPaperPreset = "parchment",
+            readerFontSizeSp = 22,
+            ttsBackendType = "system",
+            ttsMediaSkipAction = "chapter",
+            ttsDualVoiceEnabled = true,
+        )
+
+        val settingsOpenEvents = analyticsBackend.events.filter { it.name == AnalyticsTracker.Events.SETTINGS_SECTION_OPEN }
+        assertEquals(2, settingsOpenEvents.size)
+        assertEquals("reader_typography", settingsOpenEvents[0].params[AnalyticsTracker.Params.SECTION])
+        assertEquals("profile_menu", settingsOpenEvents[0].params[AnalyticsTracker.Params.ENTRY_POINT])
+        assertEquals("tts_settings", settingsOpenEvents[1].params[AnalyticsTracker.Params.SECTION])
+        assertEquals("reader_tts_bar", settingsOpenEvents[1].params[AnalyticsTracker.Params.ENTRY_POINT])
+
+        val settingChanges = analyticsBackend.events.filter { it.name == AnalyticsTracker.Events.READER_SETTING_CHANGE }
+        assertEquals(2, settingChanges.size)
+        assertEquals("in_reader_sheet", settingChanges[0].params[AnalyticsTracker.Params.SOURCE])
+        assertEquals("continuous_scroll", settingChanges[0].params[AnalyticsTracker.Params.VALUE])
+        assertEquals("profile_reader_settings", settingChanges[1].params[AnalyticsTracker.Params.SOURCE])
+
+        val ttsStart = analyticsBackend.events.first { it.name == AnalyticsTracker.Events.TTS_SESSION_START }
+        assertEquals("true", ttsStart.params[AnalyticsTracker.Params.DUAL_VOICE])
+        assertEquals("true", ttsStart.params[AnalyticsTracker.Params.DIALOGUE_GENDER])
+        assertEquals("chapter", ttsStart.params[AnalyticsTracker.Params.MEDIA_SKIP_ACTION])
+
+        val ttsEnd = analyticsBackend.events.first { it.name == AnalyticsTracker.Events.TTS_SESSION_END }
+        assertEquals(185L, ttsEnd.params[AnalyticsTracker.Params.DURATION_SEC])
+        assertEquals(24, ttsEnd.params[AnalyticsTracker.Params.UTTERANCES_SPOKEN])
+        assertEquals(2, ttsEnd.params[AnalyticsTracker.Params.CHAPTERS_CROSSED])
+        assertEquals("sleep_timer", ttsEnd.params[AnalyticsTracker.Params.END_REASON])
+
+        val ttsErrors = analyticsBackend.events.filter { it.name == AnalyticsTracker.Events.TTS_ENGINE_ERROR }
+        assertEquals(1, ttsErrors.size)
+        assertEquals("missing_chinese_data", ttsErrors[0].params[AnalyticsTracker.Params.DIAGNOSTIC_REASON])
+
+        assertEquals("parchment", analyticsBackend.userProperties[AnalyticsTracker.UserProperties.READER_PAPER_PRESET])
+        assertEquals("large", analyticsBackend.userProperties[AnalyticsTracker.UserProperties.READER_FONT_SIZE_BUCKET])
+        assertEquals("chapter", analyticsBackend.userProperties[AnalyticsTracker.UserProperties.TTS_MEDIA_SKIP_ACTION])
+        assertEquals("true", analyticsBackend.userProperties[AnalyticsTracker.UserProperties.TTS_DUAL_VOICE])
+    }
+
+    @Test
     fun xmlParsers_recordNonFatalExceptionsIntoCrashReporter() {
         CrashReporter.setTestBackend(crashBackend)
 

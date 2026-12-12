@@ -136,6 +136,15 @@ class TtsPlaybackCoordinator(
     private var lastPersistedAtMonoMs: Long = 0L
     private val stateListeners = LinkedHashSet<(ReaderTtsUiState) -> Unit>()
 
+    // Granular non-PII GA4 session telemetry accumulators (#201).
+    private var activeAnalyticsSessionStartMonoMs: Long = 0L
+    private var activeAnalyticsUtterancesSpoken: Int = 0
+    private var activeAnalyticsChaptersCrossed: Int = 0
+    private var activeAnalyticsHadFallback: Boolean = false
+    private var activeAnalyticsLastTrackedUtteranceKey: String = ""
+    private var activeAnalyticsLastLoggedErrorKey: String = ""
+    private var activeAnalyticsFallbackLogged: Boolean = false
+
     private val controller = ReaderTtsController(
         engineAdapter = engineAdapter,
         scope = coordinatorScope,
@@ -221,10 +230,15 @@ class TtsPlaybackCoordinator(
         novelTitle: String = "",
         volumeTitle: String = ast.volumeTitle,
         chapterTitle: String = ast.chapterTitle,
+        analyticsSource: String = "reader_toolbar",
     ) {
         latestAppLanguage = appLanguage
         cancelChapterTransition()
         cancelPausedIdleTeardown()
+        val wasAlreadyOpen = uiState.value.isSessionOpen
+        if (!wasAlreadyOpen) {
+            beginTtsAnalyticsSession(analyticsSource)
+        }
         controller.startChapter(
             ast = ast,
             startFromBlockIndex = startFromBlockIndex,
@@ -375,7 +389,8 @@ class TtsPlaybackCoordinator(
         controller.setBackgroundPlaybackNotice(msg)
     }
 
-    fun stopAndDismiss() {
+    fun stopAndDismiss(endReason: String = "user_stop") {
+        endTtsAnalyticsSession(endReason)
         cancelChapterTransition()
         cancelPausedIdleTeardown()
         flushCurrentProgressNow()
@@ -388,11 +403,12 @@ class TtsPlaybackCoordinator(
     fun stopIfSessionMatchesNovel(aid: Int) {
         val state = uiState.value
         if (state.isSessionOpen && (aid <= 0 || state.activeAid == aid || state.activeAid == 0)) {
-            stopAndDismiss()
+            stopAndDismiss(endReason = "reader_exit")
         }
     }
 
     fun shutdown() {
+        endTtsAnalyticsSession(endReason = "shutdown")
         cancelChapterTransition()
         cancelPausedIdleTeardown()
         controller.close()
@@ -475,6 +491,9 @@ class TtsPlaybackCoordinator(
                 ) {
                     is TtsAdjacentChapterResult.Loaded -> {
                         val meta = result.chapterMeta
+                        if (activeAnalyticsSessionStartMonoMs > 0L) {
+                            activeAnalyticsChaptersCrossed += 1
+                        }
                         controller.startChapter(
                             ast = result.ast,
                             startFromBlockIndex = 0,
@@ -527,6 +546,7 @@ class TtsPlaybackCoordinator(
     }
 
     private fun handleUiStateSideEffects(state: ReaderTtsUiState) {
+        trackTtsAnalyticsSideEffects(state)
         if (state.isPlaybackActiveForForegroundService) {
             cancelPausedIdleTeardown()
             wakeLockController.acquireOrRenew()
@@ -567,6 +587,96 @@ class TtsPlaybackCoordinator(
     private fun cancelChapterTransition() {
         chapterTransitionJob?.cancel()
         chapterTransitionJob = null
+    }
+
+    private fun beginTtsAnalyticsSession(source: String) {
+        activeAnalyticsSessionStartMonoMs = currentMonotonicMs()
+        activeAnalyticsUtterancesSpoken = 0
+        activeAnalyticsChaptersCrossed = 0
+        activeAnalyticsHadFallback = false
+        activeAnalyticsLastTrackedUtteranceKey = ""
+        activeAnalyticsLastLoggedErrorKey = ""
+        activeAnalyticsFallbackLogged = false
+        val cfg = controller.currentConfig()
+        val primaryCategory = if (cfg.preferredEnginePackage.isNotBlank()) {
+            KnownTtsEngineCatalog.describe(cfg.preferredEnginePackage).category.name
+        } else {
+            "auto"
+        }
+        org.mewx.wenku8.util.AnalyticsTracker.logTtsSessionStart(
+            source = source,
+            backendType = cfg.backendType.name,
+            engineCategory = primaryCategory,
+            mediaSkipAction = cfg.mediaSkipAction.name,
+        )
+    }
+
+    private fun trackTtsAnalyticsSideEffects(state: ReaderTtsUiState) {
+        if (!state.isSessionOpen) return
+        if (state.isSpeaking && state.totalUtterances > 0) {
+            val utteranceKey = "${state.activeCid}:${state.activeUtteranceIndex}"
+            if (utteranceKey != activeAnalyticsLastTrackedUtteranceKey) {
+                activeAnalyticsLastTrackedUtteranceKey = utteranceKey
+                activeAnalyticsUtterancesSpoken += 1
+            }
+        }
+        if (state.isFallbackActive && !activeAnalyticsFallbackLogged) {
+            activeAnalyticsFallbackLogged = true
+            activeAnalyticsHadFallback = true
+            val cfg = controller.currentConfig()
+            val fromCat = if (cfg.preferredEnginePackage.isNotBlank()) {
+                KnownTtsEngineCatalog.describe(cfg.preferredEnginePackage).category.name
+            } else {
+                "auto"
+            }
+            val toCat = if (state.activeEnginePackage.isNotBlank()) {
+                KnownTtsEngineCatalog.describe(state.activeEnginePackage).category.name
+            } else {
+                "unknown"
+            }
+            org.mewx.wenku8.util.AnalyticsTracker.logTtsEngineFallback(
+                fromCategory = fromCat,
+                toCategory = toCat,
+                trigger = "auto_fallback",
+            )
+        }
+        if (state.diagnosticReason != TtsDiagnosticReason.NONE) {
+            val errKey = "${state.diagnosticReason.name}:${state.activeEnginePackage}"
+            if (errKey != activeAnalyticsLastLoggedErrorKey) {
+                activeAnalyticsLastLoggedErrorKey = errKey
+                val engineCat = if (state.activeEnginePackage.isNotBlank()) {
+                    KnownTtsEngineCatalog.describe(state.activeEnginePackage).category.name
+                } else {
+                    "none"
+                }
+                org.mewx.wenku8.util.AnalyticsTracker.logTtsEngineError(
+                    diagnosticReason = state.diagnosticReason.name,
+                    backendType = controller.currentConfig().backendType.name,
+                    engineCategory = engineCat,
+                )
+            }
+        }
+    }
+
+    private fun endTtsAnalyticsSession(endReason: String) {
+        val startedAt = activeAnalyticsSessionStartMonoMs
+        if (startedAt <= 0L) return
+        val durationSec = ((currentMonotonicMs() - startedAt).coerceAtLeast(0L) / 1000L)
+        org.mewx.wenku8.util.AnalyticsTracker.logTtsSessionEnd(
+            durationSec = durationSec,
+            utterancesSpoken = activeAnalyticsUtterancesSpoken,
+            chaptersCrossed = activeAnalyticsChaptersCrossed,
+            backendType = controller.currentConfig().backendType.name,
+            hadFallback = activeAnalyticsHadFallback,
+            endReason = endReason,
+        )
+        activeAnalyticsSessionStartMonoMs = 0L
+        activeAnalyticsUtterancesSpoken = 0
+        activeAnalyticsChaptersCrossed = 0
+        activeAnalyticsHadFallback = false
+        activeAnalyticsLastTrackedUtteranceKey = ""
+        activeAnalyticsLastLoggedErrorKey = ""
+        activeAnalyticsFallbackLogged = false
     }
 
     private fun currentMonotonicMs(): Long {

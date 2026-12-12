@@ -368,6 +368,11 @@ internal fun TtsSettingsBody(
     }
 
     val handleGuidanceAction: (String?, TtsGuidanceAction) -> Unit = { itemId, action ->
+        val channelTag = if (isPlayStoreChannel) "playstore" else "default"
+        org.mewx.wenku8.util.AnalyticsTracker.logTtsOnboardingAction(
+            channel = channelTag,
+            action = itemId?.takeIf { it.isNotBlank() } ?: action::class.simpleName.orEmpty(),
+        )
         val ok = guidanceActionHandler?.invoke(context, action)
             ?: TtsSystemIntents.executeGuidanceAction(context, action)
         if (ok) {
@@ -534,7 +539,13 @@ internal fun TtsSettingsBody(
                     title = "音源失效时自动回退",
                     subtitle = "首选引擎初始化失败、缺中文包或连续报错时，自动热切换至备用引擎并续播当前句",
                     checked = preferences.ttsAutoFallbackEnabled,
-                    onCheckedChange = ttsPreferencesActions.onAutoFallbackChanged,
+                    onCheckedChange = { enabled ->
+                        org.mewx.wenku8.util.AnalyticsTracker.logTtsSettingChange(
+                            setting = "auto_fallback",
+                            value = enabled.toString(),
+                        )
+                        ttsPreferencesActions.onAutoFallbackChanged(enabled)
+                    },
                     switchTestTag = TtsSettingsTestTags.AUTO_FALLBACK_SWITCH,
                 )
                 if (hasBackupChoices) {
@@ -846,6 +857,10 @@ internal fun TtsSettingsBody(
                             FilterChip(
                                 selected = preferences.ttsMediaSkipAction == TtsMediaSkipAction.SENTENCE,
                                 onClick = {
+                                    org.mewx.wenku8.util.AnalyticsTracker.logTtsSettingChange(
+                                        setting = "media_skip_action",
+                                        value = TtsMediaSkipAction.SENTENCE.name,
+                                    )
                                     ttsPreferencesActions.onMediaSkipActionChanged(TtsMediaSkipAction.SENTENCE)
                                 },
                                 label = { Text("上一句 / 下一句") },
@@ -854,6 +869,10 @@ internal fun TtsSettingsBody(
                             FilterChip(
                                 selected = preferences.ttsMediaSkipAction == TtsMediaSkipAction.CHAPTER,
                                 onClick = {
+                                    org.mewx.wenku8.util.AnalyticsTracker.logTtsSettingChange(
+                                        setting = "media_skip_action",
+                                        value = TtsMediaSkipAction.CHAPTER.name,
+                                    )
                                     ttsPreferencesActions.onMediaSkipActionChanged(TtsMediaSkipAction.CHAPTER)
                                 },
                                 label = { Text("上一章 / 下一章") },
@@ -884,6 +903,10 @@ internal fun TtsSettingsBody(
                         subtitle = "关闭通知不影响亮屏听读，但锁屏/通知栏媒体播控卡片可能不显示，部分机型亦可能限制息屏播放",
                         highlighted = true,
                         onClick = {
+                            org.mewx.wenku8.util.AnalyticsTracker.logTtsOnboardingAction(
+                                channel = if (isPlayStoreChannel) "playstore" else "default",
+                                action = "open_notification_settings",
+                            )
                             val opened = onOpenNotificationSettings?.invoke(context)
                                 ?: TtsSystemIntents.openAppNotificationSettings(context)
                             showTransientFeedback(
@@ -905,6 +928,10 @@ internal fun TtsSettingsBody(
                     title = "打开本应用电池与后台权限设置",
                     subtitle = "将省电策略设为「不受限制」以防息屏后被系统冻结",
                     onClick = {
+                        org.mewx.wenku8.util.AnalyticsTracker.logTtsOnboardingAction(
+                            channel = if (isPlayStoreChannel) "playstore" else "default",
+                            action = "open_battery_settings",
+                        )
                         val opened = onOpenAppDetailsSettings?.invoke(context)
                             ?: TtsSystemIntents.openAppDetailsSettings(context)
                         showTransientFeedback(
@@ -938,6 +965,10 @@ internal fun TtsSettingsBody(
                     title = "打开系统文字转语音 (TTS) 设置",
                     subtitle = "${oemGuidance.brandLabel}：${oemGuidance.settingsPathHint}",
                     onClick = {
+                        org.mewx.wenku8.util.AnalyticsTracker.logTtsOnboardingAction(
+                            channel = if (isPlayStoreChannel) "playstore" else "default",
+                            action = "open_system_tts_settings",
+                        )
                         val tier = TtsSystemIntents.openSystemTtsSettings(context)
                         if (tier != TtsSettingsJumpTier.DIRECT_TTS_SETTINGS) {
                             showTransientFeedback("已为您打开系统设置，请前往：${oemGuidance.settingsPathHint}")
