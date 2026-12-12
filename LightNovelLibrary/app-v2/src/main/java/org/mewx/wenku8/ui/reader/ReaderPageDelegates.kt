@@ -3428,7 +3428,7 @@ private fun ContinuousScrollReaderDelegate(
                                     .fillMaxWidth()
                                     .then(
                                         if (onParagraphLongPressed != null) {
-                                            Modifier.readerIllustrationLongPress(
+                                            Modifier.readerTextBlockLongPress(
                                                 key = ast.cid to block.blockIndex,
                                                 onLongPress = { onParagraphLongPressed(ast.cid, block.blockIndex) },
                                             )
@@ -3461,7 +3461,7 @@ private fun ContinuousScrollReaderDelegate(
                                     .fillMaxWidth()
                                     .then(
                                         if (onParagraphLongPressed != null) {
-                                            Modifier.readerIllustrationLongPress(
+                                            Modifier.readerTextBlockLongPress(
                                                 key = ast.cid to block.blockIndex,
                                                 onLongPress = { onParagraphLongPressed(ast.cid, block.blockIndex) },
                                             )
@@ -4172,9 +4172,10 @@ internal fun hitTestReaderPageTextBlock(
 /**
  * Non-interfering stationary long-press detector on paginated [ReaderCanvasPage] text paragraphs.
  *
- * Strictly preserves nine-zone taps, E-Ink release-crossing swipes, and illustration long-presses:
- * never consumes `down`, drags, or short-tap `up` events, and only consumes post-timeout events
- * when `(x, y)` hits a valid text block outside all `ImageSlot` bounds.
+ * Strictly preserves nine-zone taps, slow E-Ink release-crossing swipes (including holds followed
+ * by a drag > `touchSlop`), and illustration long-presses: never consumes `down`, drags, or
+ * short-tap `up` events, and triggers only when a stationary press held for at least
+ * `longPressTimeoutMillis` is released cleanly within `touchSlop` on a valid text block.
  */
 private fun Modifier.readerPageParagraphLongPress(
     key: Any?,
@@ -4197,35 +4198,58 @@ private fun Modifier.readerPageParagraphLongPress(
         val touchSlop = viewConfiguration.touchSlop
         val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis
 
-        var cancelledOrReleasedBeforeTimeout = false
-        withTimeoutOrNull(longPressTimeoutMs) {
-            while (true) {
-                val event = awaitPointerEvent(pass = PointerEventPass.Main)
-                if (event.changes.count { it.pressed } > 1) {
-                    cancelledOrReleasedBeforeTimeout = true
-                    break
+        while (true) {
+            val event = awaitPointerEvent(pass = PointerEventPass.Main)
+            if (event.changes.count { it.pressed } > 1) return@awaitEachGesture
+            val change = event.changes.firstOrNull { it.id == pointerId } ?: return@awaitEachGesture
+            if (change.isConsumed) return@awaitEachGesture
+            val dx = change.position.x - down.position.x
+            val dy = change.position.y - down.position.y
+            if (abs(dx) > touchSlop || abs(dy) > touchSlop) return@awaitEachGesture
+            if (!change.pressed) {
+                if (change.uptimeMillis - down.uptimeMillis >= longPressTimeoutMs) {
+                    change.consume()
+                    onBlockLongPressed(candidateBlock)
                 }
-                val change = event.changes.firstOrNull { it.id == pointerId }
-                if (change == null || !change.pressed || change.isConsumed) {
-                    cancelledOrReleasedBeforeTimeout = true
-                    break
-                }
-                val dx = change.position.x - down.position.x
-                val dy = change.position.y - down.position.y
-                if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
-                    cancelledOrReleasedBeforeTimeout = true
-                    break
-                }
+                return@awaitEachGesture
             }
         }
+    }
+}
 
-        if (!cancelledOrReleasedBeforeTimeout) {
-            onBlockLongPressed(candidateBlock)
-            while (true) {
-                val event = awaitPointerEvent(pass = PointerEventPass.Main)
-                val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                change.consume()
-                if (!change.pressed) break
+/**
+ * Non-interfering stationary long-press detector for Continuous Scroll text blocks so slow vertical
+ * drags or pauses before scrolling never falsely open the paragraph quick-action sheet.
+ */
+private fun Modifier.readerTextBlockLongPress(
+    key: Any?,
+    onLongPress: () -> Unit,
+): Modifier = pointerInput(key) {
+    awaitEachGesture {
+        val down = awaitFirstDown(
+            requireUnconsumed = false,
+            pass = PointerEventPass.Main,
+        )
+        if (down.isConsumed) return@awaitEachGesture
+
+        val pointerId = down.id
+        val touchSlop = viewConfiguration.touchSlop
+        val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis
+
+        while (true) {
+            val event = awaitPointerEvent(pass = PointerEventPass.Main)
+            if (event.changes.count { it.pressed } > 1) return@awaitEachGesture
+            val change = event.changes.firstOrNull { it.id == pointerId } ?: return@awaitEachGesture
+            if (change.isConsumed) return@awaitEachGesture
+            val dx = change.position.x - down.position.x
+            val dy = change.position.y - down.position.y
+            if (abs(dx) > touchSlop || abs(dy) > touchSlop) return@awaitEachGesture
+            if (!change.pressed) {
+                if (change.uptimeMillis - down.uptimeMillis >= longPressTimeoutMs) {
+                    change.consume()
+                    onLongPress()
+                }
+                return@awaitEachGesture
             }
         }
     }
