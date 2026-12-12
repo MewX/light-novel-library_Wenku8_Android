@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 覆盖上游 app_name，仅影响本 App 的显示名 -->
+    <string name="app_name">大鱼漫画</string>
+</resources>
