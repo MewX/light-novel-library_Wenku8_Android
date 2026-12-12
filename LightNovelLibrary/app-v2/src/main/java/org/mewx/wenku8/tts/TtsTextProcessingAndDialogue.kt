@@ -670,6 +670,31 @@ object LightNovelUtteranceSegmenter {
         return best
     }
 
+    private const val MAX_INLINE_TERM_QUOTE_LENGTH = 4
+
+    private fun isLikelyInlineTermQuote(
+        text: String,
+        openIdx: Int,
+        closeIdx: Int,
+    ): Boolean {
+        val inner = text.substring(openIdx + 1, closeIdx).trim()
+        if (inner.isEmpty() || inner.length > MAX_INLINE_TERM_QUOTE_LENGTH) return false
+        val hasDialoguePunctuation = inner.any {
+            it == '，' || it == ',' || it == '。' || it == '！' || it == '!' ||
+                it == '？' || it == '?' || it == '…' || it == '—' || it == '～' || it == '~'
+        }
+        if (hasDialoguePunctuation) return false
+
+        val before = text.substring(0, openIdx).trimEnd()
+        val after = text.substring(closeIdx + 1).trimStart()
+        // Standalone quote at start of paragraph (`「好」`) or preceded by a speech colon (`说道：「好」`)
+        // is genuine dialogue; short unpunctuated quotes embedded mid-narration (`挥出「圣剑」冲向`) are terms.
+        if (before.isEmpty()) return false
+        val prevChar = before.last()
+        if (prevChar == '：' || prevChar == ':') return false
+        return after.isNotEmpty()
+    }
+
     private fun splitDialogueAndNarrationSpans(text: String): List<RawSpan> {
         val spans = ArrayList<RawSpan>()
         var cursor = 0
@@ -680,6 +705,10 @@ object LightNovelUtteranceSegmenter {
             if (expectedClose != null) {
                 val closeIdx = text.indexOf(expectedClose, startIndex = i + 1)
                 if (closeIdx > i + 1) {
+                    if (isLikelyInlineTermQuote(text, i, closeIdx)) {
+                        i = closeIdx + 1
+                        continue
+                    }
                     if (i > cursor) {
                         spans.add(RawSpan(cursor, i, isDialogue = false))
                     }

@@ -166,7 +166,7 @@ data class TtsPlaybackConfig(
     val textCleaningEnabled: Boolean = true,
     val pronunciationRules: List<TtsPronunciationRule> = emptyList(),
     val dualVoiceEnabled: Boolean = false,
-    val dialogueGenderDetectionEnabled: Boolean = true,
+    val dialogueGenderDetectionEnabled: Boolean = false,
     val dialogueFemaleVoiceName: String = "",
     val dialogueMaleVoiceName: String = "",
     val dialogueFemalePitchBoost: Float = Wenku8UserPreferences.DEFAULT_TTS_DIALOGUE_FEMALE_PITCH_BOOST,

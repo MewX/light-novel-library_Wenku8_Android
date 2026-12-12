@@ -181,4 +181,56 @@ class TtsTextProcessingAndDialogueTest {
         )
         assertEquals(1.12f, femalePitch, 0.001f)
     }
+
+    @Test
+    fun defaultsAreOptInSafe_andShortInlineTermQuotesStayInNarration() {
+        // Opt-in safety: both dual-voice AND experimental dialogue gender detection default to OFF.
+        val defaultConfig = TtsPlaybackConfig()
+        assertFalse(defaultConfig.dualVoiceEnabled)
+        assertFalse(defaultConfig.dialogueGenderDetectionEnabled)
+        val defaultPrefs = org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences()
+        assertFalse(defaultPrefs.ttsDualVoiceEnabled)
+        assertFalse(defaultPrefs.ttsDialogueGenderDetectionEnabled)
+
+        // When dual-voice is ON with gender detection OFF, dialogue uses uniform DIALOGUE_DEFAULT role.
+        val uniformDialogueConfig = TtsPlaybackConfig(
+            dualVoiceEnabled = true,
+            dialogueGenderDetectionEnabled = false,
+        )
+        val uniformSegments = LightNovelUtteranceSegmenter.segmentParagraph(
+            raw = "少年沉声说道：「这是统一对话音色测试。」",
+            blockIndex = 0,
+            config = uniformDialogueConfig,
+        )
+        assertEquals(2, uniformSegments.size)
+        assertEquals(TtsSpeechRole.NARRATION, uniformSegments[0].speechRole)
+        assertEquals(TtsSpeechRole.DIALOGUE_DEFAULT, uniformSegments[1].speechRole)
+
+        // Embedded short noun/skill quotes inside narration (`「圣剑」`, `「完全潜行」`) MUST NOT split voice!
+        val inlineTermSegments = LightNovelUtteranceSegmenter.segmentParagraph(
+            raw = "他挥出「圣剑」并启动「完全潜行」模式迎击魔王。",
+            blockIndex = 1,
+            config = TtsPlaybackConfig(dualVoiceEnabled = true, dialogueGenderDetectionEnabled = true),
+        )
+        assertEquals(1, inlineTermSegments.size)
+        assertEquals(TtsSpeechRole.NARRATION, inlineTermSegments[0].speechRole)
+        assertEquals("他挥出「圣剑」并启动「完全潜行」模式迎击魔王。", inlineTermSegments[0].displayText)
+
+        // Genuine short standalone or colon-introduced dialogue STILL splits cleanly!
+        val standaloneShort = LightNovelUtteranceSegmenter.segmentParagraph(
+            raw = "「好！」",
+            blockIndex = 2,
+            config = TtsPlaybackConfig(dualVoiceEnabled = true, dialogueGenderDetectionEnabled = false),
+        )
+        assertEquals(1, standaloneShort.size)
+        assertEquals(TtsSpeechRole.DIALOGUE_DEFAULT, standaloneShort[0].speechRole)
+
+        val colonShort = LightNovelUtteranceSegmenter.segmentParagraph(
+            raw = "少女轻声说道：「早安」",
+            blockIndex = 3,
+            config = TtsPlaybackConfig(dualVoiceEnabled = true, dialogueGenderDetectionEnabled = true),
+        )
+        assertEquals(2, colonShort.size)
+        assertEquals(TtsSpeechRole.DIALOGUE_FEMALE, colonShort[1].speechRole)
+    }
 }

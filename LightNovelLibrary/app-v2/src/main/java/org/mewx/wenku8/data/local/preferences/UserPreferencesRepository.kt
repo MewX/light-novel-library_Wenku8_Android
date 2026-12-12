@@ -291,7 +291,7 @@ data class Wenku8UserPreferences(
     val ttsTextCleaningEnabled: Boolean = true,
     val ttsPronunciationRulesJson: String = "",
     val ttsDualVoiceEnabled: Boolean = false,
-    val ttsDialogueGenderDetectionEnabled: Boolean = true,
+    val ttsDialogueGenderDetectionEnabled: Boolean = false,
     val ttsDialogueFemaleVoiceName: String = "",
     val ttsDialogueMaleVoiceName: String = "",
     val ttsDialogueFemalePitchBoost: Float = DEFAULT_TTS_DIALOGUE_FEMALE_PITCH_BOOST,
@@ -1107,7 +1107,7 @@ class UserPreferencesRepository(
             ttsTextCleaningEnabled = prefs[Keys.TTS_TEXT_CLEANING_ENABLED] ?: true,
             ttsPronunciationRulesJson = prefs[Keys.TTS_PRONUNCIATION_RULES_JSON].orEmpty().trim(),
             ttsDualVoiceEnabled = prefs[Keys.TTS_DUAL_VOICE_ENABLED] ?: false,
-            ttsDialogueGenderDetectionEnabled = prefs[Keys.TTS_DIALOGUE_GENDER_DETECTION_ENABLED] ?: true,
+            ttsDialogueGenderDetectionEnabled = prefs[Keys.TTS_DIALOGUE_GENDER_DETECTION_ENABLED] ?: false,
             ttsDialogueFemaleVoiceName = prefs[Keys.TTS_DIALOGUE_FEMALE_VOICE_NAME].orEmpty().trim(),
             ttsDialogueMaleVoiceName = prefs[Keys.TTS_DIALOGUE_MALE_VOICE_NAME].orEmpty().trim(),
             ttsDialogueFemalePitchBoost = (prefs[Keys.TTS_DIALOGUE_FEMALE_PITCH_BOOST]
