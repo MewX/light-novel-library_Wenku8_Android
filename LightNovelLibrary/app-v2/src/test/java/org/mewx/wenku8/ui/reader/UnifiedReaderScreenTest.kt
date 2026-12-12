@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -47,12 +48,14 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.font.FontWeight
@@ -1389,6 +1392,20 @@ class UnifiedReaderScreenTest {
             ),
             openedUrls,
         )
+
+        currentPrefs = currentPrefs.copy(readerPageTurnMode = ReaderPageTurnMode.EINK_INSTANT)
+        val errorButton = composeTestRule.onNodeWithTag(ReaderTestTags.ERROR_OPEN_WEB_BUTTON)
+        errorButton.performTouchInput { click(center) }
+        assertEquals(3, openedUrls.size)
+        errorButton.performTouchInput {
+            down(center)
+            moveBy(Offset(-width.toFloat(), 0f), delayMillis = 180)
+        }
+        errorButton.assertIsDisplayed()
+        errorButton.performTouchInput { up() }
+        waitForFirstPage()
+        assertEquals(3, openedUrls.size)
+        assertEquals(183223, runBlocking { database.readingProgressDao().getProgressForNovel(4358) }?.cid)
     }
 
     @Test
@@ -5580,10 +5597,13 @@ class UnifiedReaderScreenTest {
     }
 
     /** Lets the chapter gated by [seedRemoteChapterNovel] finish loading. */
-    private fun releaseGatedChapter(cid: Int, paragraphCount: Int = 20) = composeTestRule.runOnIdle {
+    private fun releaseGatedChapter(cid: Int, paragraphCount: Int = 20, includeIllustration: Boolean = false) = composeTestRule.runOnIdle {
         fakeGateway.gatedChapterResponses.getValue(cid).complete(
             buildString {
                 appendLine("第一卷 第一章 远端加载")
+                if (includeIllustration) {
+                    appendLine("<!--image-->https://pic.wenku8.com/pictures/test/0.jpg<!--image-->")
+                }
                 repeat(paragraphCount) { idx ->
                     appendLine("　　第${idx + 1}段远端正文，用于验证分屏与多窗口下阅读器的状态保持和排版正确。")
                 }
@@ -5634,7 +5654,11 @@ class UnifiedReaderScreenTest {
     }
 
     @Composable
-    private fun ReaderScreenHost(launchRequest: ReaderLaunchRequest) {
+    private fun ReaderScreenHost(
+        launchRequest: ReaderLaunchRequest,
+        pageTurnMode: ReaderPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
+        edgeBrightnessDragEnabled: Boolean = false,
+    ) {
         Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
             UnifiedReaderScreen(
                 launchRequest = launchRequest,
@@ -5642,7 +5666,8 @@ class UnifiedReaderScreenTest {
                 catalogGateway = fakeGateway,
                 novelTocSyncRepository = tocSyncRepository,
                 preferences = Wenku8UserPreferences(
-                    readerPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
+                    readerPageTurnMode = pageTurnMode,
+                    readerEdgeBrightnessDragEnabled = edgeBrightnessDragEnabled,
                 ),
                 onReaderTypographyChanged = { _, _, _, _ -> },
                 onNavigateBack = {},
@@ -6016,6 +6041,159 @@ class UnifiedReaderScreenTest {
         } finally {
             composeTestRule.mainClock.autoAdvance = true
         }
+    }
+
+    @Test
+    fun instantPageSwipe_usesDistanceVelocityAndReadingDirection() {
+        fun resolve(dx: Float, velocity: Float, width: Float = 400f, reverse: Boolean = false) =
+            resolveInstantPageSwipe(dx, velocity, width, 8f, 96f, 400f, reverse)
+
+        assertEquals(1, resolve(-100f, 0f))
+        assertEquals(-1, resolve(100f, 0f))
+        assertEquals(0, resolve(-95f, 0f))
+        assertEquals(1, resolve(-24f, -500f))
+        assertEquals(0, resolve(-8f, -500f))
+        assertEquals(0, resolve(-120f, 500f))
+        assertEquals(1, resolve(-96f, 0f, width = 1200f))
+        assertEquals(0, resolve(-15f, 0f, width = 48f))
+        assertEquals(-1, resolve(-100f, 0f, reverse = true))
+    }
+
+    @Test
+    fun einkSwipe_keepsPageStillUntilRelease_andIgnoresShortOrCancelledDrags() {
+        val aid = 2606
+        val cid = 9661
+        val title = "墨水屏翻页测试"
+        seedRemoteChapterNovel(aid = aid, vid = 966, cid = cid, title = title)
+        composeTestRule.setContent {
+            ReaderScreenHost(
+                launchRequest = ReaderLaunchRequest(
+                    aid = aid,
+                    vid = 966,
+                    cid = cid,
+                    novelTitle = title,
+                    volumeTitle = "第一卷",
+                    chapterTitle = "第一章 远端加载",
+                ),
+                pageTurnMode = ReaderPageTurnMode.EINK_INSTANT,
+                edgeBrightnessDragEnabled = true,
+            )
+        }
+        composeTestRule.waitUntil(5_000) { fakeGateway.fetchCountByCid[cid] == 1 }
+        releaseGatedChapter(cid, paragraphCount = 150)
+        waitForFirstPage()
+
+        val pager = composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER)
+        val firstPage = composeTestRule.onNodeWithTag("${ReaderTestTags.PAGE_CANVAS_PREFIX}CURRENT_0")
+        val firstPageBounds = firstPage.getUnclippedBoundsInRoot()
+        val firstAnchor = readingProgressOf(aid)
+
+        pager.performTouchInput {
+            down(Offset(width * 0.8f, centerY))
+            moveBy(Offset(-width * 0.60f, 0f), delayMillis = 700)
+        }
+        assertEquals(firstPageBounds, firstPage.getUnclippedBoundsInRoot())
+        assertEquals(firstAnchor, readingProgressOf(aid))
+        pager.performTouchInput {
+            advanceEventTime(700)
+            up()
+        }
+        composeTestRule.waitForIdle()
+        val secondAnchor = readingProgressOf(aid)
+        assertTrue(secondAnchor > firstAnchor)
+
+        pager.performTouchInput {
+            down(center)
+            moveBy(Offset(-width * 0.08f, 0f), delayMillis = 300)
+            advanceEventTime(150)
+            up()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(secondAnchor, readingProgressOf(aid))
+
+        pager.performTouchInput {
+            down(Offset(width * 0.2f, centerY))
+            moveBy(Offset(width * 0.60f, 0f), delayMillis = 700)
+            cancel()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(secondAnchor, readingProgressOf(aid))
+
+        pager.performTouchInput {
+            down(Offset(width * 0.2f, centerY))
+            moveBy(Offset(width * 0.60f, 0f), delayMillis = 700)
+            up()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(firstAnchor, readingProgressOf(aid))
+
+        pager.performTouchInput {
+            down(center)
+            repeat(4) { moveBy(Offset(-width * 0.03f, 0f), delayMillis = 16) }
+            up()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(secondAnchor, readingProgressOf(aid))
+
+        pager.performSemanticsAction(SemanticsActions.ScrollBy) { scrollBy ->
+            assertTrue(scrollBy(-1f, 0f))
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(firstAnchor, readingProgressOf(aid))
+
+        val stripX = with(composeTestRule.density) { 45.dp.toPx() }
+        pager.performTouchInput {
+            down(Offset(stripX, height * 0.75f))
+            moveTo(Offset(stripX, height * 0.35f), delayMillis = 300)
+            up()
+        }
+        composeTestRule.onNodeWithTag(ReaderTestTags.BRIGHTNESS_PILL).assertIsDisplayed()
+        assertEquals(firstAnchor, readingProgressOf(aid))
+    }
+
+    @Test
+    fun einkSwipeFromIllustrationBadgeTurnsPage_andImageLongPressOpensLightbox() {
+        val aid = 2607
+        val cid = 9671
+        val title = "墨水屏插图手势测试"
+        seedRemoteChapterNovel(aid = aid, vid = 967, cid = cid, title = title)
+        composeTestRule.setContent {
+            ReaderScreenHost(
+                launchRequest = ReaderLaunchRequest(
+                    aid = aid,
+                    vid = 967,
+                    cid = cid,
+                    novelTitle = title,
+                    volumeTitle = "第一卷",
+                    chapterTitle = "第一章 远端加载",
+                ),
+                pageTurnMode = ReaderPageTurnMode.EINK_INSTANT,
+            )
+        }
+        composeTestRule.waitUntil(5_000) { fakeGateway.fetchCountByCid[cid] == 1 }
+        releaseGatedChapter(cid, paragraphCount = 150, includeIllustration = true)
+        waitForFirstPage()
+
+        val pager = composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER)
+        fun currentPage(): Float {
+            val range = pager.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange]
+            return composeTestRule.runOnIdle { range.value() }
+        }
+        assertEquals(0f, currentPage(), 0f)
+        val badge = composeTestRule.onNodeWithTag("${ReaderTestTags.INLINE_IMAGE_LIGHTBOX_BUTTON_PREFIX}0")
+        val dragDistance = with(composeTestRule.density) { 140.dp.toPx() }
+        badge.performTouchInput {
+            down(center)
+            moveBy(Offset(-dragDistance, 0f), delayMillis = 100)
+            up()
+        }
+        assertEquals(1f, currentPage(), 0f)
+        composeTestRule.onAllNodesWithTag(ArtbookTestTags.OVERLAY).assertCountEquals(0)
+        pager.performSemanticsAction(SemanticsActions.ScrollBy) { scrollBy -> scrollBy(-1f, 0f) }
+        assertEquals(0f, currentPage(), 0f)
+        composeTestRule.onNodeWithTag("${ReaderTestTags.INLINE_IMAGE_PREFIX}0")
+            .performTouchInput { longClick(center) }
+        composeTestRule.onNodeWithTag(ArtbookTestTags.OVERLAY).assertIsDisplayed()
     }
 
     @Test
