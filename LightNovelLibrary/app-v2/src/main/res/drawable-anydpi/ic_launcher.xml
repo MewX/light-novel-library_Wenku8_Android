@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 背景 -->
+    <path
+        android:fillColor="#FF0B5C57"
+        android:pathData="M0,0h108v108h-108z" />
+
+    <!-- 鱼身 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M18,54a28,18 0 1,0 56,0a28,18 0 1,0 -56,0z" />
+
+    <!-- 鱼尾 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M72,54L98,32L98,76Z" />
+
+    <!-- 眼睛 -->
+    <path
+        android:fillColor="#FF0B5C57"
+        android:pathData="M33,47m-4.5,0a4.5,4.5 0 1,0 9,0a4.5,4.5 0 1,0 -9,0z" />
+
+    <!-- 鱼鳍 -->
+    <path
+        android:fillColor="#FF9FE8DF"
+        android:pathData="M40,37C48,26 58,30 60,40C52,38 45,38 40,37z" />
+</vector>

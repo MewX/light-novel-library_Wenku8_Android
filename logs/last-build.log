@@ -1,0 +1,120 @@
+1
+2
+Fetching distribution.
+Downloading https://services.gradle.org/distributions/gradle-9.9.1-bin.zip
+............10%.............20%.............30%.............40%.............50%.............60%.............70%............80%.............90%.............100%
+
+Welcome to Gradle 9.9.1!
+
+Here are the highlights of this release:
+ - Performance improvements for Kotlin DSL compilation
+ - Test filtering for non-method JUnit Platform tests
+ - Wrapper settings preserved on upgrade
+ - Predefined groups in the Problems API
+
+For more details see https://docs.gradle.org/9.9.1/release-notes.html
+
+Starting a Gradle Daemon (subsequent builds will be faster)
+Calculating task graph as no cached configuration is available for tasks: :app-v2:assembleDefaultDebug
+GRADLE: Private API Core missing. Falling back to Public Stub.
+> Task :app-v2:preBuild UP-TO-DATE
+> Task :api:preBuild UP-TO-DATE
+> Task :app-v2:preDefaultDebugBuild UP-TO-DATE
+> Task :api:preDebugBuild UP-TO-DATE
+> Task :app-v2:mergeDefaultDebugNativeDebugMetadata NO-SOURCE
+> Task :api:processDebugNavigationResources
+> Task :api:generateDebugResources
+> Task :api:javaPreCompileDebug
+> Task :api:packageDebugResources
+> Task :app-v2:generateDefaultDebugBuildConfig
+> Task :app-v2:generateDefaultDebugResources
+> Task :app-v2:injectCrashlyticsMappingFileIdDefaultDebug
+> Task :app-v2:injectCrashlyticsVersionControlInfoDefaultDebug
+> Task :app-v2:processDefaultDebugGoogleServices
+> Task :app-v2:packageDefaultDebugResources
+> Task :api:parseDebugLocalResources
+> Task :api:generateDebugRFile
+> Task :api:compileDebugKotlin NO-SOURCE
+> Task :api:compileDebugJavaWithJavac
+> Task :app-v2:processDefaultDebugNavigationResources
+> Task :api:bundleLibCompileToJarDebug
+> Task :app-v2:parseDefaultDebugLocalResources
+> Task :app-v2:generateDefaultDebugRFile
+> Task :app-v2:javaPreCompileDefaultDebug
+> Task :api:generateDebugAssets UP-TO-DATE
+> Task :api:mergeDebugAssets
+> Task :app-v2:generateDefaultDebugAssets UP-TO-DATE
+> Task :app-v2:mergeDefaultDebugAssets
+> Task :app-v2:compressDefaultDebugAssets
+> Task :app-v2:generateDefaultDebugGlobalSynthetics
+> Task :app-v2:l8DexDesugarLibDefaultDebug
+> Task :api:compressDebugJavaRes NO-SOURCE
+> Task :app-v2:checkDefaultDebugDuplicateClasses
+> Task :app-v2:desugarDefaultDebugFileDependencies
+> Task :app-v2:kspDefaultDebugKotlin
+
+> Task :app-v2:mergeExtDexDefaultDebug
+WARNING: /home/runner/.gradle/caches/9.9.1/transforms/6222282b4289539f867d42d4dedd977c/transformed/play-services-location-21.3.0-runtime.jar: D8: The companion object Companion could not be found in class com.google.android.gms.internal.location.zze
+
+> Task :app-v2:compileDefaultDebugKotlin
+> Task :api:bundleLibRuntimeToDirDebug
+> Task :app-v2:mergeLibDexDefaultDebug
+> Task :api:mapDebugSourceSetPaths
+> Task :api:compileDebugLibraryResources
+> Task :api:writeDebugAarMetadata
+> Task :app-v2:checkDefaultDebugAarMetadata
+> Task :app-v2:mapDefaultDebugSourceSetPaths
+> Task :app-v2:compileDefaultDebugNavigationResources
+> Task :app-v2:mergeDefaultDebugResources
+> Task :app-v2:createDefaultDebugCompatibleScreenManifests
+> Task :api:extractDeepLinksDebug
+> Task :api:processDebugManifest
+> Task :app-v2:extractDeepLinksDefaultDebug
+> Task :app-v2:processDefaultDebugMainManifest
+> Task :app-v2:processDefaultDebugManifest
+> Task :app-v2:processDefaultDebugManifestForPackage
+> Task :app-v2:processDefaultDebugResources
+> Task :api:mergeDebugJniLibFolders
+> Task :api:mergeDebugNativeLibs NO-SOURCE
+> Task :api:copyDebugJniLibsProjectOnly
+> Task :app-v2:mergeDefaultDebugJniLibFolders
+> Task :app-v2:mergeDefaultDebugNativeLibs
+> Task :app-v2:stripDefaultDebugDebugSymbols
+> Task :app-v2:validateSigningDefaultDebug
+> Task :app-v2:writeDefaultDebugAppMetadata
+> Task :app-v2:writeDefaultDebugSigningConfigVersions
+
+> Task :app-v2:compileDefaultDebugKotlin
+w: file:///home/runner/work/light-novel-library_Wenku8_Android/light-novel-library_Wenku8_Android/LightNovelLibrary/app-v2/src/main/java/org/mewx/wenku8/ui/bookshelf/BookshelfScreen.kt:918:17 'fun BasicTextField(value: String, onValueChange: (String) -> Unit, modifier: Modifier = ..., enabled: Boolean = ..., readOnly: Boolean = ..., textStyle: TextStyle = ..., keyboardOptions: KeyboardOptions = ..., keyboardActions: KeyboardActions = ..., singleLine: Boolean = ..., maxLines: Int = ..., minLines: Int = ..., visualTransformation: VisualTransformation = ..., onTextLayout: (TextLayoutResult) -> Unit = ..., interactionSource: MutableInteractionSource? = ..., cursorBrush: Brush = ..., decorationBox: ComposableFunction1<ComposableFunction0<Unit>, Unit> = ...): Unit' is deprecated. Use the BasicTextField(state: TextFieldState, ...) overload instead. To migrate: create a TextFieldState via rememberTextFieldState(initialText) in composition or TextFieldState(initialText) in a state holder; read text from state.text and update it programmatically via state.edit { ... } or state.setTextAndPlaceCursorAtEnd(text); observe text changes for side effects via snapshotFlow { state.text }.collect { ... }; and replace onValueChange input filtering with InputTransformation, visualTransformation with OutputTransformation (or BasicSecureTextField for passwords), singleLine/maxLines/minLines with TextFieldLineLimits, decorationBox with TextFieldDecorator, and keyboardActions with KeyboardActionHandler. See https://developer.android.com/develop/ui/compose/text/migrate-state-based for full migration guidance.
+w: file:///home/runner/work/light-novel-library_Wenku8_Android/light-novel-library_Wenku8_Android/LightNovelLibrary/app-v2/src/main/java/org/mewx/wenku8/ui/diagnostics/NetworkDiagnosticsScreen.kt:1300:22 'fun rememberModalBottomSheetState(skipPartiallyExpanded: Boolean = ..., confirmValueChange: (SheetValue) -> Boolean = ...): SheetState' is deprecated. Use rememberBottomSheetState with Hidden initial value.
+w: file:///home/runner/work/light-novel-library_Wenku8_Android/light-novel-library_Wenku8_Android/LightNovelLibrary/app-v2/src/main/java/org/mewx/wenku8/ui/navigation/AdaptiveMainScaffold.kt:2597:284 Unnecessary safe call on a non-null receiver of type '(DiscoveryNovelCardItem, String) -> Unit'.
+w: file:///home/runner/work/light-novel-library_Wenku8_Android/light-novel-library_Wenku8_Android/LightNovelLibrary/app-v2/src/main/java/org/mewx/wenku8/ui/profile/AccountAndNoticeComponents.kt:873:22 'fun rememberModalBottomSheetState(skipPartiallyExpanded: Boolean = ..., confirmValueChange: (SheetValue) -> Boolean = ...): SheetState' is deprecated. Use rememberBottomSheetState with Hidden initial value.
+w: file:///home/runner/work/light-novel-library_Wenku8_Android/light-novel-library_Wenku8_Android/LightNovelLibrary/app-v2/src/main/java/org/mewx/wenku8/ui/profile/AccountAndNoticeComponents.kt:976:21 'fun interface VisualTransformation : Any' is deprecated. The TextField flavors that use VisualTransformation are deprecated. Please refer to OutputTransformation.
+w: file:///home/runner/work/light-novel-library_Wenku8_Android/light-novel-library_Wenku8_Android/LightNovelLibrary/app-v2/src/main/java/org/mewx/wenku8/ui/profile/AccountAndNoticeComponents.kt:978:21 'constructor(mask: Char = ...): PasswordVisualTransformation' is deprecated. The TextField flavors that use VisualTransformation are deprecated. Please refer to BasicSecureTextField and other SecureTextField composables for password inputs.
+w: file:///home/runner/work/light-novel-library_Wenku8_Android/light-novel-library_Wenku8_Android/LightNovelLibrary/app-v2/src/main/java/org/mewx/wenku8/ui/profile/DonorComponents.kt:1343:22 'fun rememberModalBottomSheetState(skipPartiallyExpanded: Boolean = ..., confirmValueChange: (SheetValue) -> Boolean = ...): SheetState' is deprecated. Use rememberBottomSheetState with Hidden initial value.
+w: file:///home/runner/work/light-novel-library_Wenku8_Android/light-novel-library_Wenku8_Android/LightNovelLibrary/app-v2/src/main/java/org/mewx/wenku8/ui/reader/UnifiedReaderScreen.kt:1286:36 'fun CoroutineScope.launch(context: NonCancellable, start: CoroutineStart = ..., block: suspend CoroutineScope.() -> Unit): Job' is deprecated. Passing a NonCancellable to `launch` breaks structured concurrency, leading to hard-to-diagnose errors. This pattern should be avoided. This overload will be deprecated with an error in the future.
+w: file:///home/runner/work/light-novel-library_Wenku8_Android/light-novel-library_Wenku8_Android/LightNovelLibrary/app-v2/src/main/java/org/mewx/wenku8/ui/reader/UnifiedReaderScreen.kt:1311:28 'fun CoroutineScope.launch(context: NonCancellable, start: CoroutineStart = ..., block: suspend CoroutineScope.() -> Unit): Job' is deprecated. Passing a NonCancellable to `launch` breaks structured concurrency, leading to hard-to-diagnose errors. This pattern should be avoided. This overload will be deprecated with an error in the future.
+w: file:///home/runner/work/light-novel-library_Wenku8_Android/light-novel-library_Wenku8_Android/LightNovelLibrary/app-v2/src/main/java/org/mewx/wenku8/ui/reader/UnifiedReaderScreen.kt:3622:25 'fun Slider(value: Float, onValueChange: (Float) -> Unit, modifier: Modifier = ..., enabled: Boolean = ..., valueRange: ClosedFloatingPointRange<Float> = ..., steps: Int = ..., onValueChangeFinished: (() -> Unit)? = ..., colors: SliderColors = ..., interactionSource: MutableInteractionSource = ...): Unit' is deprecated. Use the Slider overload that accepts SliderState, onValueChange, and onValueChangeFinished instead.
+w: file:///home/runner/work/light-novel-library_Wenku8_Android/light-novel-library_Wenku8_Android/LightNovelLibrary/app-v2/src/main/java/org/mewx/wenku8/ui/reader/UnifiedReaderScreen.kt:3674:25 'fun Slider(value: Float, onValueChange: (Float) -> Unit, modifier: Modifier = ..., enabled: Boolean = ..., valueRange: ClosedFloatingPointRange<Float> = ..., steps: Int = ..., onValueChangeFinished: (() -> Unit)? = ..., colors: SliderColors = ..., interactionSource: MutableInteractionSource = ...): Unit' is deprecated. Use the Slider overload that accepts SliderState, onValueChange, and onValueChangeFinished instead.
+w: file:///home/runner/work/light-novel-library_Wenku8_Android/light-novel-library_Wenku8_Android/LightNovelLibrary/app-v2/src/main/java/org/mewx/wenku8/ui/reader/UnifiedReaderScreen.kt:5184:9 'fun Slider(value: Float, onValueChange: (Float) -> Unit, modifier: Modifier = ..., enabled: Boolean = ..., valueRange: ClosedFloatingPointRange<Float> = ..., steps: Int = ..., onValueChangeFinished: (() -> Unit)? = ..., colors: SliderColors = ..., interactionSource: MutableInteractionSource = ...): Unit' is deprecated. Use the Slider overload that accepts SliderState, onValueChange, and onValueChangeFinished instead.
+
+> Task :app-v2:compressDefaultDebugJavaRes
+> Task :app-v2:mergeDefaultDebugJavaResource
+> Task :app-v2:compileDefaultDebugJavaWithJavac
+> Task :app-v2:dexBuilderDefaultDebug
+> Task :app-v2:mergeProjectDexDefaultDebug
+> Task :app-v2:packageDefaultDebug
+> Task :app-v2:assembleDefaultDebug
+> Task :app-v2:createDefaultDebugApkListingFileRedirect
+
+[Incubating] Problems report is available at: file:///home/runner/work/light-novel-library_Wenku8_Android/light-novel-library_Wenku8_Android/LightNovelLibrary/build/reports/problems/problems-report.html
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/9.9.1/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD SUCCESSFUL in 3m 48s
+60 actionable tasks: 60 executed
+Configuration cache entry stored.
