@@ -1,6 +1,8 @@
 package org.mewx.wenku8.ui.reader
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.Build
@@ -63,14 +65,18 @@ import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Collections
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.GpsFixed
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.AppBarOverflowIndicator
 import androidx.compose.material3.AppBarRow
 import androidx.compose.material3.AssistChip
@@ -91,6 +97,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
@@ -213,6 +220,7 @@ import org.mewx.wenku8.reader.engine.resolveReaderSpreadGeometry
 import org.mewx.wenku8.reader.model.ReaderColumnMode
 import org.mewx.wenku8.reader.model.ReaderPageTurnMode
 import org.mewx.wenku8.reader.model.ReaderPaperPreset
+import org.mewx.wenku8.tts.toTtsPlaybackConfig
 import org.mewx.wenku8.ui.components.ActionTooltipBox
 import org.mewx.wenku8.ui.components.TooltipIconButton
 import org.mewx.wenku8.ui.components.Wenku8ModalBottomSheet
@@ -353,9 +361,25 @@ object ReaderTestTags {
     const val READER_FOOTER_PROGRESS_LABEL = "reader_footer_progress_label"
     const val READER_CLOCK_LABEL = "reader_clock_label"
     const val TTS_HIGHLIGHTED_BLOCK_PREFIX = "reader_tts_highlight_block_"
+    const val TTS_HIGHLIGHTED_SPAN_PREFIX = "reader_tts_highlight_span_"
+    const val TTS_RETURN_TO_POSITION_PILL = "reader_tts_return_to_position_pill"
+    const val PARAGRAPH_QUICK_ACTIONS_SHEET = "reader_paragraph_quick_actions_sheet"
+    const val PARAGRAPH_ACTION_START_TTS = "reader_paragraph_action_start_tts"
+    const val PARAGRAPH_ACTION_ADD_PRONUNCIATION = "reader_paragraph_action_add_pronunciation"
+    const val PARAGRAPH_ACTION_COPY = "reader_paragraph_action_copy"
+    const val PARAGRAPH_PRONUNCIATION_DIALOG = "reader_paragraph_pronunciation_dialog"
+    const val PARAGRAPH_PRONUNCIATION_PATTERN_FIELD = "reader_paragraph_pronunciation_pattern"
+    const val PARAGRAPH_PRONUNCIATION_REPLACEMENT_FIELD = "reader_paragraph_pronunciation_replacement"
+    const val PARAGRAPH_PRONUNCIATION_SAVE_BUTTON = "reader_paragraph_pronunciation_save"
     const val FOCAL_HIGHLIGHTED_BLOCK_PREFIX = "reader_focal_highlight_block_"
     const val BOOKMARK_ITEM_PREFIX = "reader_bookmark_item_"
 }
+
+private data class LongPressParagraphTarget(
+    val cid: Int,
+    val blockIndex: Int,
+    val text: String,
+)
 
 enum class ReaderTypographySliderField(val label: String) {
     FONT_SIZE("字号大小"),
@@ -918,6 +942,7 @@ fun UnifiedReaderScreen(
     onReaderEdgeBrightnessDragChanged: (Boolean) -> Unit = {},
     onVolumeKeyPagingChanged: (Boolean) -> Unit = {},
     onTtsSpeechRateChanged: (Float) -> Unit = {},
+    onTtsPronunciationRulesChanged: (List<org.mewx.wenku8.tts.TtsPronunciationRule>) -> Unit = {},
     onOpenTtsSettings: (() -> Unit)? = null,
     isPlayStoreChannel: Boolean = org.mewx.wenku8.BuildConfig.DISTRIBUTION_CHANNEL == "playstore",
     onIllustrationClicked: (
@@ -1532,24 +1557,36 @@ fun UnifiedReaderScreen(
             preferences.ttsFollowReadingPage,
             preferences.ttsPauseOnAudioFocusLoss,
             preferences.ttsMediaSkipAction,
+            preferences.ttsTextCleaningEnabled,
+            preferences.ttsPronunciationRulesJson,
+            preferences.ttsDualVoiceEnabled,
+            preferences.ttsDialogueGenderDetectionEnabled,
+            preferences.ttsDialogueFemaleVoiceName,
+            preferences.ttsDialogueMaleVoiceName,
+            preferences.ttsDialogueFemalePitchBoost,
+            preferences.ttsRemoteProfileJson,
             latestAppLang,
         ) {
             activeTtsCoordinator.updateConfig(
-                newConfig = org.mewx.wenku8.tts.TtsPlaybackConfig(
-                    backendType = preferences.ttsBackendType,
-                    preferredEnginePackage = preferences.ttsPreferredEnginePackage,
-                    fallbackEnginePackage = preferences.ttsFallbackEnginePackage,
-                    autoFallbackEnabled = preferences.ttsAutoFallbackEnabled,
-                    preferredVoiceName = preferences.ttsPreferredVoiceName,
-                    speechRate = preferences.ttsSpeechRate,
-                    pitch = preferences.ttsPitch,
-                    defaultSleepTimerMinutes = preferences.ttsDefaultSleepTimerMinutes,
-                    followReadingPage = preferences.ttsFollowReadingPage,
-                    pauseOnAudioFocusLoss = preferences.ttsPauseOnAudioFocusLoss,
-                    mediaSkipAction = preferences.ttsMediaSkipAction,
-                ),
+                newConfig = preferences.toTtsPlaybackConfig(),
                 appLanguage = latestAppLang,
             )
+        }
+    }
+
+    var isUserDetachedFromTtsFollow by remember { mutableStateOf(false) }
+    var returnToTtsAnchorTrigger by remember { mutableIntStateOf(0) }
+    var lastProgrammaticTtsFollowElapsedMs by remember { mutableLongStateOf(0L) }
+    var selectedLongPressParagraph by remember { mutableStateOf<LongPressParagraphTarget?>(null) }
+
+    LaunchedEffect(ttsUiState.isSessionOpen) {
+        if (!ttsUiState.isSessionOpen) {
+            isUserDetachedFromTtsFollow = false
+        }
+    }
+    LaunchedEffect(preferences.ttsFollowReadingPage) {
+        if (preferences.ttsFollowReadingPage) {
+            isUserDetachedFromTtsFollow = false
         }
     }
 
@@ -1567,7 +1604,7 @@ fun UnifiedReaderScreen(
 
     val isAnyModalOpen =
         isTocSheetOpen || isPageModeSheetOpen || isBookmarksSheetOpen || isSearchSheetOpen ||
-            activeArtbookState != null
+            selectedLongPressParagraph != null || activeArtbookState != null
 
     BackHandler(enabled = activeArtbookState == null) {
         when {
@@ -2278,6 +2315,9 @@ fun UnifiedReaderScreen(
                             obs.currentPage == obs.settledPage &&
                             obs.settledPage != curSnap.activeVirtualPageIndex
                         ) {
+                            if (ttsUiState.isSessionOpen) {
+                                isUserDetachedFromTtsFollow = true
+                            }
                             windowBuffer.onVirtualPageSettled(
                                 virtualPageIndex = obs.settledPage,
                                 expectedCoordinateRevision = obs.coordinateRevision,
@@ -2289,6 +2329,9 @@ fun UnifiedReaderScreen(
 
         fun stepPageBy(delta: Int) {
             if (snapshot.totalVirtualPages <= 0) return
+            if (ttsUiState.isSessionOpen) {
+                isUserDetachedFromTtsFollow = true
+            }
             val originRevision = snapshot.coordinateRevision
             val existingStep = (inFlightStepRef[0] ?: interruptedStepRef[0])
                 ?.takeIf { it.coordinateRevision == originRevision }
@@ -2374,6 +2417,9 @@ fun UnifiedReaderScreen(
             targetAnchor: ReadingAnchor = ReadingAnchor(),
             clearFocalHighlight: Boolean = true,
         ) {
+            if (ttsUiState.isSessionOpen) {
+                isUserDetachedFromTtsFollow = true
+            }
             if (clearFocalHighlight) {
                 activeFocalHighlight = null
             }
@@ -2634,17 +2680,28 @@ fun UnifiedReaderScreen(
         }
 
         // Automatically catch up across chapters (after background/screen-off auto-advance or
-        // Bluetooth Next/Prev Chapter) and flip pages / scroll to follow the spoken paragraph!
+        // Bluetooth Next/Prev Chapter) and flip pages / scroll to follow the spoken paragraph,
+        // while strictly respecting manual user page turns/scrolls (`isUserDetachedFromTtsFollow`)
+        // until the user taps `"回到朗读位置"` (`returnToTtsAnchorTrigger`).
+        var handledReturnTrigger by remember { mutableIntStateOf(0) }
         LaunchedEffect(
             ttsUiState.isSessionOpen,
             ttsUiState.activeAid,
             ttsUiState.activeCid,
             ttsUiState.activeBlockIndex,
             preferences.ttsFollowReadingPage,
+            isUserDetachedFromTtsFollow,
+            returnToTtsAnchorTrigger,
             preferences.readerPageTurnMode,
             (snapshot.currentSlot as? ChapterWindowSlot.Loaded)?.chapter?.cid,
         ) {
-            if (!preferences.ttsFollowReadingPage ||
+            val isExplicitReturn = returnToTtsAnchorTrigger > handledReturnTrigger
+            if (isExplicitReturn) {
+                handledReturnTrigger = returnToTtsAnchorTrigger
+            }
+            val shouldFollow = isExplicitReturn ||
+                (preferences.ttsFollowReadingPage && !isUserDetachedFromTtsFollow)
+            if (!shouldFollow ||
                 !ttsUiState.isSessionOpen ||
                 ttsUiState.activeCid <= 0 ||
                 (ttsUiState.activeAid != 0 && ttsUiState.activeAid != launchRequest.aid)
@@ -2653,10 +2710,14 @@ fun UnifiedReaderScreen(
             }
             val loadedCur = snapshot.currentSlot as? ChapterWindowSlot.Loaded
             val spokenBlock = ttsUiState.activeBlockIndex.coerceAtLeast(0)
-            val spokenAnchor = ReadingAnchor(paragraphIndex = spokenBlock, charOffset = 0)
+            val spokenAnchor = ReadingAnchor(
+                paragraphIndex = spokenBlock,
+                charOffset = ttsUiState.activeStartChar.coerceAtLeast(0),
+            )
 
             if (loadedCur == null || loadedCur.chapter.cid != ttsUiState.activeCid) {
                 val meta = snapshot.orderedToc.firstOrNull { it.cid == ttsUiState.activeCid }
+                lastProgrammaticTtsFollowElapsedMs = latestMonotonicClock()
                 continuousScrollAnchor = spokenAnchor
                 continuousScrollProgress = 0f
                 dispatchContinuousScrollJump(
@@ -2679,6 +2740,7 @@ fun UnifiedReaderScreen(
                 return@LaunchedEffect
             }
             if (preferences.readerPageTurnMode == ReaderPageTurnMode.CONTINUOUS_SCROLL) {
+                lastProgrammaticTtsFollowElapsedMs = latestMonotonicClock()
                 dispatchContinuousScrollJump(
                     cid = ttsUiState.activeCid,
                     paragraphIndex = ttsUiState.activeBlockIndex,
@@ -2693,6 +2755,7 @@ fun UnifiedReaderScreen(
                     (targetLocalPage != snapshot.activePageIndexInCurrentChapter ||
                         pagerState.currentPage != targetVirtual)
                 ) {
+                    lastProgrammaticTtsFollowElapsedMs = latestMonotonicClock()
                     inFlightStepRef[0] = null
                     stepAnimationJob?.cancel()
                     val instantFlip = isEinkMode ||
@@ -2716,6 +2779,29 @@ fun UnifiedReaderScreen(
             }
         }
 
+        val isViewportAwayFromTtsAnchor = remember(
+            ttsUiState.isSessionOpen,
+            ttsUiState.activeCid,
+            ttsUiState.activeBlockIndex,
+            snapshot.activeChapter?.cid,
+            snapshot.activeReaderPage,
+            preferences.readerPageTurnMode,
+            continuousScrollAnchor.paragraphIndex,
+        ) {
+            if (!ttsUiState.isSessionOpen || ttsUiState.activeCid <= 0 || ttsUiState.activeBlockIndex < 0) {
+                false
+            } else if (snapshot.activeChapter?.cid != ttsUiState.activeCid) {
+                true
+            } else if (preferences.readerPageTurnMode == ReaderPageTurnMode.CONTINUOUS_SCROLL) {
+                kotlin.math.abs(continuousScrollAnchor.paragraphIndex - ttsUiState.activeBlockIndex) >= 2
+            } else {
+                val activePage = snapshot.activeReaderPage
+                activePage != null && activePage.elements.none { el ->
+                    el !is ReaderPageElement.ImageSlot && el.blockIndex == ttsUiState.activeBlockIndex
+                }
+            }
+        }
+
         val contentHighlight = remember(ttsUiState, activeFocalHighlight) {
             val showTts = ttsUiState.isSessionOpen &&
                 ttsUiState.totalUtterances > 0 &&
@@ -2723,6 +2809,8 @@ fun UnifiedReaderScreen(
             ReaderContentHighlight(
                 ttsCid = if (showTts) ttsUiState.activeCid else 0,
                 ttsBlockIndex = if (showTts) ttsUiState.activeBlockIndex else -1,
+                ttsStartChar = if (showTts) ttsUiState.activeStartChar else -1,
+                ttsEndCharExclusive = if (showTts) ttsUiState.activeEndChar else -1,
                 focalCid = activeFocalHighlight?.cid ?: 0,
                 focalBlockIndex = activeFocalHighlight?.blockIndex ?: -1,
                 focalStartChar = activeFocalHighlight?.startChar ?: -1,
@@ -2854,10 +2942,18 @@ fun UnifiedReaderScreen(
             hiddenIllustrationKey = hiddenInlineIllustrationKey,
             illustrationAnchorRegistry = illustrationAnchorRegistry,
             onContinuousScrollAnchorChanged = { scrollAnchor, progressFraction ->
-                sessionTracker.onUserActivity(latestMonotonicClock())
+                val nowElapsed = latestMonotonicClock()
+                sessionTracker.onUserActivity(nowElapsed)
                 continuousScrollAnchor = scrollAnchor
                 continuousScrollProgress = progressFraction
                 val activeChapter = snapshot.activeChapter
+                if (ttsUiState.isSessionOpen &&
+                    nowElapsed - lastProgrammaticTtsFollowElapsedMs > 900L &&
+                    (activeChapter?.cid != ttsUiState.activeCid ||
+                        kotlin.math.abs(scrollAnchor.paragraphIndex - ttsUiState.activeBlockIndex) >= 2)
+                ) {
+                    isUserDetachedFromTtsFollow = true
+                }
                 if (activeChapter != null) {
                     coroutineScope.launch {
                         windowBuffer.syncActiveAnchorInCurrentChapter(scrollAnchor)
@@ -2884,6 +2980,27 @@ fun UnifiedReaderScreen(
                     onOpenExternalUrl(url)
                 } else {
                     openSafeBrowserUrl(context, url)
+                }
+            },
+            onParagraphLongPressed = { pressedCid, blockIdx ->
+                val ast = activeChapterAst
+                if (ast != null && ast.cid == pressedCid) {
+                    val blockText = when (val blk = ast.blocks.firstOrNull { it.blockIndex == blockIdx }) {
+                        is ChapterBlock.TitleBlock -> blk.title
+                        is ChapterBlock.ParagraphBlock -> blk.text
+                        else -> ""
+                    }.trim()
+                    if (blockText.isNotEmpty()) {
+                        selectedLongPressParagraph = LongPressParagraphTarget(
+                            cid = pressedCid,
+                            blockIndex = blockIdx,
+                            text = blockText,
+                        )
+                        org.mewx.wenku8.util.AnalyticsTracker.logReaderPanelOpen(
+                            panel = "paragraph_menu",
+                            entryPoint = "reader_long_press",
+                        )
+                    }
                 }
             },
         )
@@ -3386,6 +3503,61 @@ fun UnifiedReaderScreen(
                 modifier = Modifier.padding(bottom = 8.dp),
             )
 
+            val showReturnToTtsPill = ttsUiState.isSessionOpen &&
+                ttsUiState.activeCid > 0 &&
+                ttsUiState.activeBlockIndex >= 0 &&
+                (isUserDetachedFromTtsFollow || (!preferences.ttsFollowReadingPage && isViewportAwayFromTtsAnchor)) &&
+                activeDraggingSlider == null &&
+                !isTypographyPanelOpen &&
+                !isCaptionCalibrationOpen &&
+                !isAppearanceStudioOpen
+            if (showReturnToTtsPill) {
+                val otherChapterHint = if (snapshot.activeChapter?.cid != ttsUiState.activeCid &&
+                    ttsUiState.chapterTitle.isNotBlank()
+                ) {
+                    " · ${ttsUiState.chapterTitle.take(12)}"
+                } else {
+                    ""
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    tonalElevation = 4.dp,
+                    modifier = Modifier
+                        .padding(bottom = 8.dp)
+                        .einkHairlineBorder(CircleShape)
+                        .clickable {
+                            org.mewx.wenku8.util.AnalyticsTracker.logReaderAction(
+                                action = "return_to_tts_anchor",
+                                source = "reader",
+                            )
+                            isUserDetachedFromTtsFollow = false
+                            returnToTtsAnchorTrigger += 1
+                        }
+                        .testTag(ReaderTestTags.TTS_RETURN_TO_POSITION_PILL),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.GpsFixed,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "回到朗读位置$otherChapterHint",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
             if (ttsUiState.isSessionOpen && activeDraggingSlider == null && !isTypographyPanelOpen && !isCaptionCalibrationOpen && !isAppearanceStudioOpen) {
                 ReaderTtsFloatingBar(
                     state = ttsUiState,
@@ -3725,6 +3897,9 @@ fun UnifiedReaderScreen(
                                         charOffset = 0,
                                         progressPermille = permille,
                                     )
+                                    if (ttsUiState.isSessionOpen) {
+                                        isUserDetachedFromTtsFollow = true
+                                    }
                                     continuousScrollAnchor = targetAnchor
                                     continuousScrollProgress = permille / 1000f
                                     dispatchContinuousScrollJump(
@@ -3754,6 +3929,9 @@ fun UnifiedReaderScreen(
                                 val targetLocalPage = scrubPreviewIndex.roundToInt()
                                     .coerceIn(0, totalPagesInCur - 1)
                                 if (targetLocalPage != curPageZeroBased) {
+                                    if (ttsUiState.isSessionOpen) {
+                                        isUserDetachedFromTtsFollow = true
+                                    }
                                     activeFocalHighlight = null
                                     val prevChapter = snapshot.activeChapter
                                     val prevPage = snapshot.activeReaderPage
@@ -3914,6 +4092,7 @@ fun UnifiedReaderScreen(
                                     snapshot.activeReaderPage?.startAnchor?.paragraphIndex ?: 0
                                 }
                             isHudVisible = false
+                            isUserDetachedFromTtsFollow = false
                             activeTtsCoordinator.startReadingSession(
                                 ast = ast,
                                 startFromBlockIndex = startBlock,
@@ -4664,6 +4843,257 @@ fun UnifiedReaderScreen(
                     }
                 },
             )
+        }
+
+        // Long-press paragraph quick action sheet (`#201` Option A: avoids accidental read-aloud triggers),
+        // with smooth in-place pronunciation rule editor so users never experience dialog-over-sheet flicker.
+        val paragraphTarget = selectedLongPressParagraph
+        if (paragraphTarget != null) {
+            var isAddingPronunciationRule by remember(paragraphTarget) { mutableStateOf(false) }
+            val suggestedSeed = remember(paragraphTarget.text) {
+                paragraphTarget.text
+                    .trim()
+                    .trim('「', '」', '『', '』', '“', '”', '（', '）', ' ')
+                    .take(6)
+            }
+            var patternInput by remember(paragraphTarget) { mutableStateOf(suggestedSeed) }
+            var replacementInput by remember(paragraphTarget) { mutableStateOf("") }
+            var scopeToCurrentBook by remember(paragraphTarget) { mutableStateOf(true) }
+
+            Wenku8ModalBottomSheet(
+                onDismissRequest = { selectedLongPressParagraph = null },
+                modifier = Modifier.testTag(ReaderTestTags.PARAGRAPH_QUICK_ACTIONS_SHEET),
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                        .navigationBarsPadding(),
+                ) {
+                    if (!isAddingPronunciationRule) {
+                        Text(
+                            text = "段落快捷操作",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = paragraphTarget.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    val ast = activeChapterAst
+                                    val target = paragraphTarget
+                                    selectedLongPressParagraph = null
+                                    if (ast != null && ast.cid == target.cid) {
+                                        isHudVisible = false
+                                        isUserDetachedFromTtsFollow = false
+                                        org.mewx.wenku8.util.AnalyticsTracker.logReaderAction(
+                                            action = "start_tts_from_paragraph",
+                                            source = "paragraph_menu",
+                                        )
+                                        activeTtsCoordinator.startReadingSession(
+                                            ast = ast,
+                                            startFromBlockIndex = target.blockIndex,
+                                            appLanguage = latestAppLang,
+                                            novelTitle = launchRequest.novelTitle,
+                                            volumeTitle = snapshot.activeChapter?.volumeTitle ?: ast.volumeTitle,
+                                            chapterTitle = snapshot.activeChapter?.chapterTitle ?: ast.chapterTitle,
+                                            analyticsSource = "long_press_paragraph",
+                                        )
+                                    }
+                                }
+                                .testTag(ReaderTestTags.PARAGRAPH_ACTION_START_TTS),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            ) {
+                                Icon(Icons.Outlined.RecordVoiceOver, contentDescription = null)
+                                Column {
+                                    Text(
+                                        text = "从此处开始朗读",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "立即从本段定位并开始语音听书",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            }
+                        }
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { isAddingPronunciationRule = true }
+                                .testTag(ReaderTestTags.PARAGRAPH_ACTION_ADD_PRONUNCIATION),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            ) {
+                                Icon(Icons.Outlined.Translate, contentDescription = null)
+                                Column {
+                                    Text(
+                                        text = "加入发音替换词典",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = "纠正多音字、人名或外来词的朗读读音",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    val copiedText = paragraphTarget.text
+                                    selectedLongPressParagraph = null
+                                    runCatching {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("Wenku8 Paragraph", copiedText))
+                                    }
+                                    org.mewx.wenku8.util.AnalyticsTracker.logReaderAction(
+                                        action = "copy_paragraph",
+                                        source = "paragraph_menu",
+                                    )
+                                    coroutineScope.launch {
+                                        snackbarHostState.showSnackbar("已复制本段正文")
+                                    }
+                                }
+                                .testTag(ReaderTestTags.PARAGRAPH_ACTION_COPY),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            ) {
+                                Icon(Icons.Outlined.ContentCopy, contentDescription = null)
+                                Text(
+                                    text = "复制本段",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                    } else {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(ReaderTestTags.PARAGRAPH_PRONUNCIATION_DIALOG),
+                        ) {
+                            Text(
+                                text = "加入发音替换词典",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = paragraphTarget.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            OutlinedTextField(
+                                value = patternInput,
+                                onValueChange = { patternInput = it },
+                                label = { Text("原词（如多音字 / 人名）") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag(ReaderTestTags.PARAGRAPH_PRONUNCIATION_PATTERN_FIELD),
+                            )
+                            OutlinedTextField(
+                                value = replacementInput,
+                                onValueChange = { replacementInput = it },
+                                label = { Text("改读为（如拼音或同音字）") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag(ReaderTestTags.PARAGRAPH_PRONUNCIATION_REPLACEMENT_FIELD),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(
+                                    selected = scopeToCurrentBook,
+                                    onClick = { scopeToCurrentBook = true },
+                                    label = { Text("仅本书有效") },
+                                )
+                                FilterChip(
+                                    selected = !scopeToCurrentBook,
+                                    onClick = { scopeToCurrentBook = false },
+                                    label = { Text("全局通用") },
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.End,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                TextButton(onClick = { isAddingPronunciationRule = false }) {
+                                    Text("返回")
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Button(
+                                    enabled = patternInput.trim().isNotEmpty() && replacementInput.trim().isNotEmpty(),
+                                    onClick = {
+                                        val existing = org.mewx.wenku8.tts.TtsPronunciationRuleCodec.decode(
+                                            preferences.ttsPronunciationRulesJson,
+                                        )
+                                        val newRule = org.mewx.wenku8.tts.TtsPronunciationRule(
+                                            id = "rule_${System.currentTimeMillis()}_${existing.size}",
+                                            pattern = patternInput.trim(),
+                                            replacement = replacementInput.trim(),
+                                            isRegex = false,
+                                            enabled = true,
+                                            bookAid = if (scopeToCurrentBook) launchRequest.aid else 0,
+                                            note = if (scopeToCurrentBook) launchRequest.novelTitle.take(16) else "",
+                                        )
+                                        onTtsPronunciationRulesChanged(existing + newRule)
+                                        org.mewx.wenku8.util.AnalyticsTracker.logReaderAction(
+                                            action = "add_pronunciation_rule",
+                                            source = "paragraph_menu",
+                                        )
+                                        selectedLongPressParagraph = null
+                                        coroutineScope.launch {
+                                            snackbarHostState.showSnackbar("已加入发音替换词典：${newRule.pattern} → ${newRule.replacement}")
+                                        }
+                                    },
+                                    modifier = Modifier.testTag(ReaderTestTags.PARAGRAPH_PRONUNCIATION_SAVE_BUTTON),
+                                ) {
+                                    Text("保存")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     }

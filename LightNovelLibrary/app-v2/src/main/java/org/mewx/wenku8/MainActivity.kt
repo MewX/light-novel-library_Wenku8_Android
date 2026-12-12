@@ -442,6 +442,55 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
                                             preferencesRepository.setTtsMediaSkipAction(action)
                                         }
                                     },
+                                    onBackendTypeChanged = { backendType ->
+                                        coroutineScope.launch {
+                                            preferencesRepository.setTtsBackendType(backendType)
+                                        }
+                                    },
+                                    onTextCleaningChanged = { enabled ->
+                                        coroutineScope.launch {
+                                            preferencesRepository.setTtsTextCleaningEnabled(enabled)
+                                        }
+                                    },
+                                    onPronunciationRulesChanged = { rules ->
+                                        coroutineScope.launch {
+                                            preferencesRepository.setTtsPronunciationRulesJson(
+                                                org.mewx.wenku8.tts.TtsPronunciationRuleCodec.encode(rules),
+                                            )
+                                        }
+                                    },
+                                    onDualVoiceChanged = { enabled ->
+                                        coroutineScope.launch {
+                                            preferencesRepository.setTtsDualVoiceEnabled(enabled)
+                                        }
+                                    },
+                                    onDialogueGenderDetectionChanged = { enabled ->
+                                        coroutineScope.launch {
+                                            preferencesRepository.setTtsDialogueGenderDetectionEnabled(enabled)
+                                        }
+                                    },
+                                    onDialogueFemaleVoiceChanged = { voice ->
+                                        coroutineScope.launch {
+                                            preferencesRepository.setTtsDialogueFemaleVoiceName(voice)
+                                        }
+                                    },
+                                    onDialogueMaleVoiceChanged = { voice ->
+                                        coroutineScope.launch {
+                                            preferencesRepository.setTtsDialogueMaleVoiceName(voice)
+                                        }
+                                    },
+                                    onDialogueFemalePitchBoostChanged = { boost ->
+                                        coroutineScope.launch {
+                                            preferencesRepository.setTtsDialogueFemalePitchBoost(boost)
+                                        }
+                                    },
+                                    onRemoteProfileChanged = { profile ->
+                                        coroutineScope.launch {
+                                            preferencesRepository.setTtsRemoteProfileJson(
+                                                org.mewx.wenku8.tts.TtsRemoteProfileCodec.encode(profile),
+                                            )
+                                        }
+                                    },
                                     onResetDefaults = {
                                         coroutineScope.launch {
                                             preferencesRepository.resetTtsDefaults()

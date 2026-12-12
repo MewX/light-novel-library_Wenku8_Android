@@ -112,6 +112,7 @@ import kotlin.math.roundToInt
 
 /** Grouped TTS preference write callbacks threaded cleanly from MainActivity into settings UI. */
 data class TtsPreferencesActions(
+    val onBackendTypeChanged: (org.mewx.wenku8.tts.TtsBackendType) -> Unit = {},
     val onPreferredEngineChanged: (String) -> Unit = {},
     val onFallbackEngineChanged: (String) -> Unit = {},
     val onAutoFallbackChanged: (Boolean) -> Unit = {},
@@ -122,6 +123,14 @@ data class TtsPreferencesActions(
     val onFollowReadingPageChanged: (Boolean) -> Unit = {},
     val onPauseOnAudioFocusLossChanged: (Boolean) -> Unit = {},
     val onMediaSkipActionChanged: (TtsMediaSkipAction) -> Unit = {},
+    val onTextCleaningChanged: (Boolean) -> Unit = {},
+    val onPronunciationRulesChanged: (List<org.mewx.wenku8.tts.TtsPronunciationRule>) -> Unit = {},
+    val onDualVoiceChanged: (Boolean) -> Unit = {},
+    val onDialogueGenderDetectionChanged: (Boolean) -> Unit = {},
+    val onDialogueFemaleVoiceChanged: (String) -> Unit = {},
+    val onDialogueMaleVoiceChanged: (String) -> Unit = {},
+    val onDialogueFemalePitchBoostChanged: (Float) -> Unit = {},
+    val onRemoteProfileChanged: (org.mewx.wenku8.tts.TtsRemoteProfile) -> Unit = {},
     val onResetDefaults: () -> Unit = {},
 )
 

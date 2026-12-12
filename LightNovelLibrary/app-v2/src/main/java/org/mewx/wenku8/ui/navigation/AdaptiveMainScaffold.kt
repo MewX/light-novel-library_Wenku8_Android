@@ -2420,6 +2420,14 @@ fun AdaptiveMainScaffold(
                                         )
                                         ttsPreferencesActions.onSpeechRateChanged(rate)
                                     },
+                                    onTtsPronunciationRulesChanged = { rules ->
+                                        org.mewx.wenku8.util.AnalyticsTracker.logTtsSettingChange(
+                                            setting = "pronunciation_rules",
+                                            value = rules.size.toString(),
+                                            source = "reader_paragraph_menu",
+                                        )
+                                        ttsPreferencesActions.onPronunciationRulesChanged(rules)
+                                    },
                                     onOpenTtsSettings = {
                                         org.mewx.wenku8.util.AnalyticsTracker.logSettingsSectionOpen(
                                             section = ProfileSettingsSection.TTS_SETTINGS.name,

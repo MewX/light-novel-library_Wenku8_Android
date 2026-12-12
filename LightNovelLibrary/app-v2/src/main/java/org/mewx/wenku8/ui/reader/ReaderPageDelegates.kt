@@ -417,6 +417,8 @@ fun rememberSystemClockText(): String {
 data class ReaderContentHighlight(
     val ttsCid: Int = 0,
     val ttsBlockIndex: Int = -1,
+    val ttsStartChar: Int = -1,
+    val ttsEndCharExclusive: Int = -1,
     val focalCid: Int = 0,
     val focalBlockIndex: Int = -1,
     val focalStartChar: Int = -1,
@@ -789,8 +791,15 @@ data class ReaderVisualPalette(
     val ttsParagraphBgColor: Color
         get() = when {
             isEinkMonochrome -> Color(0xFFEAEAEA)
-            isDarkPalette -> Color(0xFF4F8BFF).copy(alpha = 0.22f)
-            else -> Color(0xFF1E64B4).copy(alpha = 0.13f)
+            isDarkPalette -> Color(0xFF4F8BFF).copy(alpha = 0.20f)
+            else -> Color(0xFF1E64B4).copy(alpha = 0.11f)
+        }
+
+    val ttsSentenceBgColor: Color
+        get() = when {
+            isEinkMonochrome -> Color(0xFFD0D0D0)
+            isDarkPalette -> Color(0xFF4F8BFF).copy(alpha = 0.44f)
+            else -> Color(0xFF1E64B4).copy(alpha = 0.28f)
         }
 
     val ttsAccentBarColor: Color
@@ -1191,6 +1200,7 @@ fun ReaderViewportHost(
     onRetryFailedSlot: (cid: Int) -> Unit,
     onOpenNetworkDiagnostics: () -> Unit,
     onOpenChapterInBrowser: (url: String) -> Unit = {},
+    onParagraphLongPressed: ((cid: Int, blockIndex: Int) -> Unit)? = null,
     onInstantPageSwipe: (Int) -> Unit = { delta ->
         onTapZoneAction(if (delta < 0) ReaderTapZoneAction.PREV_PAGE else ReaderTapZoneAction.NEXT_PAGE)
     },
@@ -1486,6 +1496,7 @@ fun ReaderViewportHost(
                     onRetryFailedSlot = onRetryFailedSlot,
                     onOpenNetworkDiagnostics = onOpenNetworkDiagnostics,
                     onOpenChapterInBrowser = onOpenChapterInBrowser,
+                    onParagraphLongPressed = onParagraphLongPressed,
                 )
             }
 
@@ -1585,6 +1596,7 @@ fun ReaderViewportHost(
                                     onRetryFailedSlot = onRetryFailedSlot,
                                     onOpenNetworkDiagnostics = onOpenNetworkDiagnostics,
                                     onOpenChapterInBrowser = onOpenChapterInBrowser,
+                                    onParagraphLongPressed = onParagraphLongPressed,
                                 )
                             }
                         }
@@ -2225,6 +2237,7 @@ private fun ReaderResolvedPageSurface(
     onRetryFailedSlot: (cid: Int) -> Unit,
     onOpenNetworkDiagnostics: () -> Unit,
     onOpenChapterInBrowser: (url: String) -> Unit = {},
+    onParagraphLongPressed: ((cid: Int, blockIndex: Int) -> Unit)? = null,
 ) {
     when (val slot = resolution.slot) {
         is ChapterWindowSlot.Loaded -> {
@@ -2246,6 +2259,7 @@ private fun ReaderResolvedPageSurface(
                     onIllustrationClickedWithAnchor = onIllustrationClickedWithAnchor,
                     hiddenIllustrationKey = hiddenIllustrationKey,
                     illustrationAnchorRegistry = illustrationAnchorRegistry,
+                    onParagraphLongPressed = onParagraphLongPressed,
                 )
             }
         }
@@ -2373,6 +2387,7 @@ private fun ReaderCanvasPage(
     onIllustrationClickedWithAnchor: ((imageUrl: String, imageIndexInChapter: Int, anchor: ArtbookSourceAnchor?) -> Unit)? = null,
     hiddenIllustrationKey: Pair<Int, Int>? = null,
     illustrationAnchorRegistry: ReaderIllustrationAnchorRegistry? = null,
+    onParagraphLongPressed: ((cid: Int, blockIndex: Int) -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val progressPercent = remember(page.pageIndexInChapter, page.totalPagesInChapter) {
@@ -2452,6 +2467,17 @@ private fun ReaderCanvasPage(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .then(
+                if (isActiveViewportPage && onParagraphLongPressed != null && !page.isFullBleedArtbookPage) {
+                    Modifier.readerPageParagraphLongPress(
+                        key = Triple(page.cid, page.pageIndexInChapter, page.elements.size),
+                        page = page,
+                        onBlockLongPressed = { blockIdx -> onParagraphLongPressed(page.cid, blockIdx) },
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .testTag(ReaderTestTags.PAGE_CANVAS_PREFIX + tagSuffix)
             .semantics { contentDescription = accessibilitySummary },
     ) {
@@ -2469,6 +2495,18 @@ private fun ReaderCanvasPage(
                     .size(1.dp)
                     .testTag("${ReaderTestTags.TTS_HIGHLIGHTED_BLOCK_PREFIX}${contentHighlight.ttsBlockIndex}"),
             )
+            if (contentHighlight.ttsStartChar >= 0 &&
+                contentHighlight.ttsEndCharExclusive > contentHighlight.ttsStartChar
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(1.dp)
+                        .testTag(
+                            "${ReaderTestTags.TTS_HIGHLIGHTED_SPAN_PREFIX}" +
+                                "${contentHighlight.ttsBlockIndex}_${contentHighlight.ttsStartChar}_${contentHighlight.ttsEndCharExclusive}",
+                        ),
+                )
+            }
         }
         if (isActiveViewportPage && hasFocalHighlightOnPage) {
             Box(
@@ -2850,6 +2888,35 @@ private fun ReaderCanvasPage(
                                 topLeft = Offset(element.centerXPx - colHalfW, colTop - accentBarWidthPx),
                                 size = Size(colHalfW * 2f, accentBarWidthPx),
                             )
+                            if (contentHighlight.ttsStartChar >= 0 &&
+                                contentHighlight.ttsEndCharExclusive > contentHighlight.ttsStartChar
+                            ) {
+                                val leadingIndent = if (!element.isTitleColumn && element.rawStartChar == 0) {
+                                    element.verticalText.takeWhile { it == '\u3000' }.length
+                                } else {
+                                    0
+                                }
+                                val rawLenInCol = (element.verticalText.length - leadingIndent).coerceAtLeast(0)
+                                val colRawStart = element.rawStartChar
+                                val colRawEndExclusive = colRawStart + rawLenInCol
+                                val ovStart = maxOf(contentHighlight.ttsStartChar, colRawStart)
+                                val ovEnd = minOf(contentHighlight.ttsEndCharExclusive, colRawEndExclusive)
+                                if (ovEnd > ovStart) {
+                                    val c0 = (leadingIndent + (ovStart - colRawStart))
+                                        .coerceIn(0, element.verticalText.length)
+                                    val c1 = (leadingIndent + (ovEnd - colRawStart))
+                                        .coerceIn(c0, element.verticalText.length)
+                                    val y0 = element.startYPx + c0 * element.cellAdvanceYPx - element.fontSizePx * 0.88f
+                                    val yH = ((c1 - c0) * element.cellAdvanceYPx + element.fontSizePx * 0.12f)
+                                        .coerceAtLeast(element.fontSizePx)
+                                    drawRoundRect(
+                                        color = palette.ttsSentenceBgColor,
+                                        topLeft = Offset(element.centerXPx - colHalfW * 0.94f, y0),
+                                        size = Size(colHalfW * 1.88f, yH),
+                                        cornerRadius = keywordCorner,
+                                    )
+                                }
+                            }
                         }
 
                         if (page.cid == contentHighlight.focalCid &&
@@ -3000,6 +3067,30 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawHorizontalLineH
             topLeft = Offset((xPx - 8f).coerceAtLeast(0f), topYPx),
             size = Size(accentBarWidthPx, heightPx),
         )
+        if (highlight.ttsStartChar >= 0 && highlight.ttsEndCharExclusive > highlight.ttsStartChar) {
+            val rawLenInLine = (lineText.length - leadingIndentChars).coerceAtLeast(0)
+            val lineRawEndExclusive = rawStartChar + rawLenInLine
+            val ovStart = maxOf(highlight.ttsStartChar, rawStartChar)
+            val ovEnd = minOf(highlight.ttsEndCharExclusive, lineRawEndExclusive)
+            if (ovEnd > ovStart) {
+                val subStart = (leadingIndentChars + (ovStart - rawStartChar)).coerceIn(0, lineText.length)
+                val subEnd = (leadingIndentChars + (ovEnd - rawStartChar)).coerceIn(subStart, lineText.length)
+                val startOffsetX = if (subStart > 0) paint.measureText(lineText, 0, subStart) else 0f
+                val endOffsetX = paint.measureText(lineText, 0, subEnd)
+                val spanWidth = (endOffsetX - startOffsetX).coerceAtLeast(paint.textSize * 0.45f)
+                drawRoundRect(
+                    color = palette.ttsSentenceBgColor,
+                    topLeft = Offset(xPx + startOffsetX - 2f, topYPx - 1f),
+                    size = Size(spanWidth + 4f, heightPx + 2f),
+                    cornerRadius = keywordCorner,
+                )
+                drawRect(
+                    color = palette.ttsAccentBarColor,
+                    topLeft = Offset(xPx + startOffsetX, topYPx + heightPx - 2f),
+                    size = Size(spanWidth, 2f),
+                )
+            }
+        }
     }
 
     if (isFocalBlock) {
@@ -3072,6 +3163,7 @@ private fun ContinuousScrollReaderDelegate(
     onRetryFailedSlot: (cid: Int) -> Unit,
     onOpenNetworkDiagnostics: () -> Unit,
     onOpenChapterInBrowser: (url: String) -> Unit = {},
+    onParagraphLongPressed: ((cid: Int, blockIndex: Int) -> Unit)? = null,
 ) {
     val currentSlot = snapshot.currentSlot
     if (currentSlot !is ChapterWindowSlot.Loaded) {
@@ -3097,6 +3189,7 @@ private fun ContinuousScrollReaderDelegate(
                     onRetryFailedSlot = onRetryFailedSlot,
                     onOpenNetworkDiagnostics = onOpenNetworkDiagnostics,
                     onOpenChapterInBrowser = onOpenChapterInBrowser,
+                    onParagraphLongPressed = onParagraphLongPressed,
                 )
             }
         }
@@ -3301,11 +3394,27 @@ private fun ContinuousScrollReaderDelegate(
                                 .testTag("${ReaderTestTags.FOCAL_HIGHLIGHTED_BLOCK_PREFIX}${block.blockIndex}"),
                         )
                     }
+                    if (isTtsHighlighted &&
+                        contentHighlight.ttsStartChar >= 0 &&
+                        contentHighlight.ttsEndCharExclusive > contentHighlight.ttsStartChar
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(1.dp)
+                                .testTag(
+                                    "${ReaderTestTags.TTS_HIGHLIGHTED_SPAN_PREFIX}" +
+                                        "${block.blockIndex}_${contentHighlight.ttsStartChar}_${contentHighlight.ttsEndCharExclusive}",
+                                ),
+                        )
+                    }
                     when (block) {
                         is ChapterBlock.TitleBlock -> {
                             val annotatedTitle = buildHighlightedScrollText(
                                 displayText = block.title,
                                 indentLength = 0,
+                                isTtsBlock = isTtsHighlighted,
+                                ttsStartChar = contentHighlight.ttsStartChar,
+                                ttsEndCharExclusive = contentHighlight.ttsEndCharExclusive,
                                 isFocalBlock = isFocalHighlighted,
                                 focalStartChar = contentHighlight.focalStartChar,
                                 focalEndCharExclusive = contentHighlight.focalEndCharExclusive,
@@ -3317,6 +3426,16 @@ private fun ContinuousScrollReaderDelegate(
                                 style = scrollTitleStyle,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .then(
+                                        if (onParagraphLongPressed != null) {
+                                            Modifier.readerIllustrationLongPress(
+                                                key = ast.cid to block.blockIndex,
+                                                onLongPress = { onParagraphLongPressed(ast.cid, block.blockIndex) },
+                                            )
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
                                     .padding(top = 8.dp, bottom = 8.dp)
                                     .then(blockHighlightModifier),
                             )
@@ -3326,6 +3445,9 @@ private fun ContinuousScrollReaderDelegate(
                             val annotatedBody = buildHighlightedScrollText(
                                 displayText = block.formattedText,
                                 indentLength = block.indentLength,
+                                isTtsBlock = isTtsHighlighted,
+                                ttsStartChar = contentHighlight.ttsStartChar,
+                                ttsEndCharExclusive = contentHighlight.ttsEndCharExclusive,
                                 isFocalBlock = isFocalHighlighted,
                                 focalStartChar = contentHighlight.focalStartChar,
                                 focalEndCharExclusive = contentHighlight.focalEndCharExclusive,
@@ -3337,6 +3459,16 @@ private fun ContinuousScrollReaderDelegate(
                                 style = scrollBodyStyle,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .then(
+                                        if (onParagraphLongPressed != null) {
+                                            Modifier.readerIllustrationLongPress(
+                                                key = ast.cid to block.blockIndex,
+                                                onLongPress = { onParagraphLongPressed(ast.cid, block.blockIndex) },
+                                            )
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
                                     .then(blockHighlightModifier),
                             )
                         }
@@ -3954,33 +4086,199 @@ private fun ReaderIllustrationLightboxBadge(
     }
 }
 
+/**
+ * Hit-tests a page-local touch coordinate `(xPx, yPx)` against text elements on a [ReaderPage]
+ * while always yielding illustration bounds to `ReaderInlineIllustrationCard` (`#201`).
+ */
+internal fun hitTestReaderPageTextBlock(
+    page: ReaderPage,
+    xPx: Float,
+    yPx: Float,
+    hitSlopPx: Float = 16f,
+): Int? {
+    for (el in page.elements) {
+        if (el is ReaderPageElement.ImageSlot) {
+            if (xPx >= el.leftPx && xPx <= el.leftPx + el.widthPx &&
+                yPx >= el.topPx && yPx <= el.topPx + el.heightPx
+            ) {
+                return null
+            }
+        }
+    }
+
+    var bestBlock: Int? = null
+    var bestScore = Float.MAX_VALUE
+    for (el in page.elements) {
+        when (el) {
+            is ReaderPageElement.TitleLine -> {
+                val top = el.topYPx - hitSlopPx
+                val bottom = el.topYPx + el.heightPx + hitSlopPx
+                val estRight = el.xPx + (el.text.length.coerceAtLeast(1) * el.fontSizePx * 1.15f)
+                if (yPx in top..bottom && xPx >= el.xPx - hitSlopPx && xPx <= estRight + hitSlopPx * 2f) {
+                    val dy = abs(yPx - (el.topYPx + el.heightPx * 0.5f))
+                    val dx = when {
+                        xPx < el.xPx -> el.xPx - xPx
+                        xPx > estRight -> xPx - estRight
+                        else -> 0f
+                    }
+                    val score = dy + dx * 0.35f
+                    if (score < bestScore) {
+                        bestScore = score
+                        bestBlock = el.blockIndex
+                    }
+                }
+            }
+
+            is ReaderPageElement.TextLine -> {
+                val top = el.topYPx - hitSlopPx
+                val bottom = el.topYPx + el.heightPx + hitSlopPx
+                val estRight = el.xPx + (
+                    el.text.length.coerceAtLeast(1) * (el.fontSizePx * 1.15f + el.extraLetterSpacingPx)
+                )
+                if (yPx in top..bottom && xPx >= el.xPx - hitSlopPx && xPx <= estRight + hitSlopPx * 2f) {
+                    val dy = abs(yPx - (el.topYPx + el.heightPx * 0.5f))
+                    val dx = when {
+                        xPx < el.xPx -> el.xPx - xPx
+                        xPx > estRight -> xPx - estRight
+                        else -> 0f
+                    }
+                    val score = dy + dx * 0.35f
+                    if (score < bestScore) {
+                        bestScore = score
+                        bestBlock = el.blockIndex
+                    }
+                }
+            }
+
+            is ReaderPageElement.VerticalColumn -> {
+                val colHalfW = el.fontSizePx * 0.78f + hitSlopPx
+                val colTop = el.startYPx - el.fontSizePx * 0.90f - hitSlopPx
+                val colBottom = colTop + (el.verticalText.length * el.cellAdvanceYPx + el.fontSizePx * 0.3f) + hitSlopPx * 2f
+                if (xPx in (el.centerXPx - colHalfW)..(el.centerXPx + colHalfW) && yPx in colTop..colBottom) {
+                    val dx = abs(xPx - el.centerXPx)
+                    if (dx < bestScore) {
+                        bestScore = dx
+                        bestBlock = el.blockIndex
+                    }
+                }
+            }
+
+            is ReaderPageElement.ImageSlot -> Unit
+        }
+    }
+    return bestBlock
+}
+
+/**
+ * Non-interfering stationary long-press detector on paginated [ReaderCanvasPage] text paragraphs.
+ *
+ * Strictly preserves nine-zone taps, E-Ink release-crossing swipes, and illustration long-presses:
+ * never consumes `down`, drags, or short-tap `up` events, and only consumes post-timeout events
+ * when `(x, y)` hits a valid text block outside all `ImageSlot` bounds.
+ */
+private fun Modifier.readerPageParagraphLongPress(
+    key: Any?,
+    page: ReaderPage,
+    onBlockLongPressed: (blockIndex: Int) -> Unit,
+): Modifier = pointerInput(key) {
+    awaitEachGesture {
+        val down = awaitFirstDown(
+            requireUnconsumed = false,
+            pass = PointerEventPass.Main,
+        )
+        if (down.isConsumed) return@awaitEachGesture
+        val candidateBlock = hitTestReaderPageTextBlock(
+            page = page,
+            xPx = down.position.x,
+            yPx = down.position.y,
+        ) ?: return@awaitEachGesture
+
+        val pointerId = down.id
+        val touchSlop = viewConfiguration.touchSlop
+        val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis
+
+        var cancelledOrReleasedBeforeTimeout = false
+        withTimeoutOrNull(longPressTimeoutMs) {
+            while (true) {
+                val event = awaitPointerEvent(pass = PointerEventPass.Main)
+                if (event.changes.count { it.pressed } > 1) {
+                    cancelledOrReleasedBeforeTimeout = true
+                    break
+                }
+                val change = event.changes.firstOrNull { it.id == pointerId }
+                if (change == null || !change.pressed || change.isConsumed) {
+                    cancelledOrReleasedBeforeTimeout = true
+                    break
+                }
+                val dx = change.position.x - down.position.x
+                val dy = change.position.y - down.position.y
+                if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
+                    cancelledOrReleasedBeforeTimeout = true
+                    break
+                }
+            }
+        }
+
+        if (!cancelledOrReleasedBeforeTimeout) {
+            onBlockLongPressed(candidateBlock)
+            while (true) {
+                val event = awaitPointerEvent(pass = PointerEventPass.Main)
+                val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                change.consume()
+                if (!change.pressed) break
+            }
+        }
+    }
+}
+
 private fun buildHighlightedScrollText(
     displayText: String,
     indentLength: Int,
+    isTtsBlock: Boolean = false,
+    ttsStartChar: Int = -1,
+    ttsEndCharExclusive: Int = -1,
     isFocalBlock: Boolean,
     focalStartChar: Int,
     focalEndCharExclusive: Int,
     palette: ReaderVisualPalette,
 ): AnnotatedString {
-    if (!isFocalBlock || focalStartChar < 0 || focalEndCharExclusive <= focalStartChar) {
-        return AnnotatedString(displayText)
-    }
-    val spanStart = (indentLength + focalStartChar).coerceIn(0, displayText.length)
-    val spanEnd = (indentLength + focalEndCharExclusive).coerceIn(spanStart, displayText.length)
-    if (spanEnd <= spanStart) {
+    val hasTtsSpan = isTtsBlock && ttsStartChar >= 0 && ttsEndCharExclusive > ttsStartChar
+    val hasFocalSpan = isFocalBlock && focalStartChar >= 0 && focalEndCharExclusive > focalStartChar
+    if (!hasTtsSpan && !hasFocalSpan) {
         return AnnotatedString(displayText)
     }
     return buildAnnotatedString {
         append(displayText)
-        addStyle(
-            style = SpanStyle(
-                background = palette.focalKeywordBgColor,
-                color = palette.primaryInkColor,
-                fontWeight = FontWeight.Bold,
-                textDecoration = TextDecoration.Underline,
-            ),
-            start = spanStart,
-            end = spanEnd,
-        )
+        if (hasTtsSpan) {
+            val spanStart = (indentLength + ttsStartChar).coerceIn(0, displayText.length)
+            val spanEnd = (indentLength + ttsEndCharExclusive).coerceIn(spanStart, displayText.length)
+            if (spanEnd > spanStart) {
+                addStyle(
+                    style = SpanStyle(
+                        background = palette.ttsSentenceBgColor,
+                        color = palette.primaryInkColor,
+                        textDecoration = TextDecoration.Underline,
+                    ),
+                    start = spanStart,
+                    end = spanEnd,
+                )
+            }
+        }
+        if (hasFocalSpan) {
+            val spanStart = (indentLength + focalStartChar).coerceIn(0, displayText.length)
+            val spanEnd = (indentLength + focalEndCharExclusive).coerceIn(spanStart, displayText.length)
+            if (spanEnd > spanStart) {
+                addStyle(
+                    style = SpanStyle(
+                        background = palette.focalKeywordBgColor,
+                        color = palette.primaryInkColor,
+                        fontWeight = FontWeight.Bold,
+                        textDecoration = TextDecoration.Underline,
+                    ),
+                    start = spanStart,
+                    end = spanEnd,
+                )
+            }
+        }
     }
 }
