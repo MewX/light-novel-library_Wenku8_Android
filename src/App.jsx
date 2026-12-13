@@ -308,13 +308,17 @@ const Hero = ({ onSelectScreenshot }) => {
                                 从 Play Store 安装
                             </a>
                             <a
-                                href="https://buymeacoffee.com/mewx"
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="w-full inline-flex items-center justify-center gap-2 px-4 py-3.5 rounded-full whitespace-nowrap bg-[var(--md-warm-container)] text-[var(--md-on-warm-container)] font-semibold text-sm sm:text-[15px] border border-amber-500/20 m3-spring hover:scale-[1.03] hover:rounded-[20px]"
+                                href={DIRECT_APK_PATH}
+                                download={LATEST_RELEASE?.fileName || undefined}
+                                title={
+                                    LATEST_RELEASE?.sha256
+                                        ? `直链下载 ${LATEST_RELEASE.fileName} · SHA-256: ${LATEST_RELEASE.sha256}`
+                                        : '下载直装版 APK'
+                                }
+                                className="w-full inline-flex items-center justify-center gap-2 px-4 py-3.5 rounded-full whitespace-nowrap bg-emerald-500/15 text-emerald-800 dark:bg-emerald-400/15 dark:text-emerald-200 border border-emerald-500/30 font-semibold text-sm sm:text-[15px] m3-spring hover:scale-[1.03] hover:rounded-[20px] hover:bg-emerald-600 hover:text-white hover:border-emerald-600 dark:hover:bg-emerald-400 dark:hover:text-slate-950"
                             >
-                                <Coffee size={18} className="shrink-0" />
-                                赞助服务器
+                                <HardDriveDownload size={18} className="shrink-0" />
+                                下载直装 APK
                             </a>
                             <a
                                 href="https://github.com/MewX/light-novel-library_Wenku8_Android"
@@ -329,6 +333,14 @@ const Hero = ({ onSelectScreenshot }) => {
 
                         {/* Secondary Quick Links — Equal-Width 4-Column Grid */}
                         <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-2.5 max-w-[620px] mx-auto lg:mx-0 text-xs sm:text-sm">
+                            <a
+                                href="https://buymeacoffee.com/mewx"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-full whitespace-nowrap bg-[var(--md-warm-container)] text-[var(--md-on-warm-container)] border border-amber-500/30 font-semibold m3-emphasized hover:brightness-95 dark:hover:brightness-110"
+                            >
+                                <Coffee size={14} className="shrink-0" /> 赞助服务器
+                            </a>
                             <a
                                 href="https://t.me/wk8app"
                                 target="_blank"
@@ -353,33 +365,26 @@ const Hero = ({ onSelectScreenshot }) => {
                             >
                                 <User size={14} className="shrink-0" /> mewx.org
                             </a>
-                            <a
-                                href="https://web.archive.org/web/*/wenku8.mewx.org"
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-full whitespace-nowrap bg-[var(--md-surface-container)] text-[var(--md-on-surface-variant)] border border-[var(--md-outline-variant)] font-medium m3-emphasized hover:bg-[var(--md-surface-container-high)] hover:text-[var(--md-on-surface)]"
-                            >
-                                <Archive size={14} className="shrink-0" /> 旧版网页
-                            </a>
                         </div>
 
-                        <div className="mt-6 flex flex-wrap items-center justify-center lg:justify-start gap-3 text-xs sm:text-sm text-[var(--md-on-surface-variant)]">
-                            <a
-                                href={DIRECT_APK_PATH}
-                                download={LATEST_RELEASE?.fileName || undefined}
+                        {/* Release Status & Archive Metadata Strip */}
+                        <div className="mt-5 flex flex-wrap items-center justify-center lg:justify-start gap-x-3.5 gap-y-2 text-xs sm:text-sm text-[var(--md-on-surface-variant)]">
+                            <span
                                 title={
                                     LATEST_RELEASE?.sha256
-                                        ? `直链下载 ${LATEST_RELEASE.fileName} · SHA-256: ${LATEST_RELEASE.sha256}`
-                                        : '下载直装版 APK'
+                                        ? `${LATEST_RELEASE.fileName} · SHA-256: ${LATEST_RELEASE.sha256}`
+                                        : undefined
                                 }
-                                className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 font-mono font-semibold hover:bg-emerald-500/20 m3-emphasized"
+                                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--md-surface-container)] border border-[var(--md-outline-variant)]/80 font-mono text-xs font-medium text-[var(--md-on-surface)]"
                             >
                                 <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                                <HardDriveDownload size={14} className="shrink-0" />
                                 {LATEST_RELEASE?.versionName
-                                    ? `直装 APK 下载 · v${LATEST_RELEASE.versionName}${DIRECT_APK_SIZE_MB ? ` (${DIRECT_APK_SIZE_MB} MB)` : ''}`
-                                    : 'v2.0 正式发布 · 下载 APK'}
-                            </a>
+                                    ? `最新直装版 v${LATEST_RELEASE.versionName}${DIRECT_APK_SIZE_MB ? ` (${DIRECT_APK_SIZE_MB} MB)` : ''}`
+                                    : 'v2.0 正式发布'}
+                            </span>
+                            <span className="opacity-75">
+                                Android 7.0+ · 原位升级保留全部 1.x 数据
+                            </span>
                             <a
                                 href="https://github.com/MewX/light-novel-library_Wenku8_Android/releases"
                                 target="_blank"
@@ -389,9 +394,15 @@ const Hero = ({ onSelectScreenshot }) => {
                                 历史版本
                                 <ExternalLink size={12} className="shrink-0" />
                             </a>
-                            <span className="opacity-75">
-                                Android 7.0+ · 原位升级保留全部 1.x 数据
-                            </span>
+                            <a
+                                href="https://web.archive.org/web/*/wenku8.mewx.org"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 opacity-75 hover:opacity-100 underline underline-offset-2 transition-opacity"
+                            >
+                                <Archive size={12} className="shrink-0" />
+                                旧版网页
+                            </a>
                         </div>
                     </div>
 

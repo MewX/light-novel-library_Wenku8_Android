@@ -107,7 +107,7 @@ export const COMMUNITY_CREDITS = [
     {
         title: '2.0 Vibe Coding 世代重构',
         description:
-            '2.0 版本 (:app-v2) 100% 采用 Kotlin + Jetpack Compose (Material 3 Expressive) 从零重写，由 Gemini Carbon (High) 完成全栈架构、视觉规范、阅读引擎、数据迁移与自动化测试。',
+            '2.0 版本 (:app-v2) 100% 采用 Kotlin + Jetpack Compose (Material 3 Expressive) 从零重写，由 Gemini 4 Carbon (High) 完成全栈架构、视觉规范、阅读引擎、数据迁移与自动化测试。',
         tag: 'Vibe Coded',
     },
     {
