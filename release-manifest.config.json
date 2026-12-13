@@ -3,30 +3,30 @@
   "primaryOrigin": "https://wenku8.mewx.org",
   "mirrorOrigins": [],
   "current": {
-    "versionCode": 114,
-    "versionName": "2.3.1",
-    "fileName": "app-default-release.v2.3.1.114.apk",
-    "sourceGithubUrl": "https://github.com/MewX/light-novel-library_Wenku8_Android/releases/download/v2.3.1/app-default-release.v2.3.1.114.apk",
-    "sha256": "adace2a5155f12dc48ceb914f8ac2c252e678de0fe9c2640042d4e1e77373052",
-    "sizeBytes": 13023164,
-    "releaseNotesSc": "更新内容：\n- 语音朗读（TTS）支持后台与息屏持续播放：接入系统媒体播放服务，新增锁屏与通知栏媒体播控卡片（附带自适应模糊背景的书籍封面），支持蓝牙耳机/线控切歌、断开耳机自动暂停，以及点击媒体卡片直达当前朗读页\n- 后台自动跨章续播与进度同步：息屏或切至后台听书时可自动跳过纯插图章并实时保存阅读进度，重回阅读器自动对齐最新章节；定时关闭改用单调时钟，息屏休眠不漂移\n- TTS 设置增强：新增锁屏与耳机「上一曲/下一曲」动作设置（支持按句或按章切换，并随本地备份同步），新增通知权限检查与电池后台白名单快捷跳转，完善各品牌防断播指引\n- 修复底部弹窗触控失效：解决部分场景（含大字体与离线缓存弹窗）向上拖动弹窗后内部按钮无法点击的问题，底部弹窗默认完整展开便于直接操作\n- 稳定性与闪退修复：优化大书库与大量缓存下的数据库分页与分批查询，修复 Android 8.1–10 列表拖动闪退、Android 15–17 后台音频焦点丢失及预测性返回相关崩溃，并升级 Jetpack Compose 等核心依赖",
+    "versionCode": 115,
+    "versionName": "2.3.2",
+    "fileName": "app-default-release.v2.3.2.115.apk",
+    "sourceGithubUrl": "https://github.com/MewX/light-novel-library_Wenku8_Android/releases/download/v2.3.2/app-v2-default-release.v2.3.2.115.apk",
+    "sha256": "ace439413c96d80938c279895bd507623ca0cb385e5beb6962cf2dfc157ab06c",
+    "sizeBytes": 13667046,
+    "releaseNotesSc": "v2.3.1 -> v2.3.2 更新日志（直装版 / GitHub Release）\n\n语音朗读（TTS）进阶体验升级（#201）\n- 阅读器听书交互增强：\n  - 句级高亮：全部 6 种翻页模式（含竖排文库与上下卷轴）均支持高亮当前朗读的子段落句子。\n  - 防抢页与一键回锚：朗读期间手动翻页、拖拽、拖动进度条或上下滚动浏览时，会立即暂停自动跟滚，并在悬浮条上方显示 「回到朗读位置」 胶囊按钮，点击即可精准回到当前朗读句。\n  - 段落长按快捷菜单：长按任意文本段落可弹出快捷菜单，支持 「从此处开始朗读」、「加入发音替换词典」（可选仅本书有效或全局通用）及 「复制本段」；采用静止松手触发机制，不干扰九宫格翻页、长按插图看大图及墨水屏慢滑翻页。\n- 轻小说「旁白 / 对话」双音色与音色性别识别：\n  - 音色性别识别与筛选：自动识别常见系统引擎、Google 中文、Azure Neural、Kokoro 及第三方引擎的男女声音色，TTS 设置页新增 「女声 / 男声」 筛选与 「轻小说推荐 · 甜美女声」 标注。\n  - 旁白 / 对话分流朗读：自动切分轻小说中的 「…」 / 『…』 / “…” 对话片段并与旁白分开切换音色（自动保护旁白行内 4 字以内的短词引号如「圣剑」，避免误切）；新增 「一键配置轻小说甜美女声搭配」、多段双音色试听以及甜美女声语调微调（+0% ~ +30%）。\n  - 对话男女角色自动识别（实验性）：纯本地依据上下文主语线索切换男女声对话，默认关闭，可在设置中按需开启。\n- 轻小说文本清洗与发音替换词典：\n  - 自动过滤 ——— / *** / ◇ 等装饰分隔线并规范化省略号与书名号，避免机械念出标点。\n  - 新增 「发音替换词典」，支持全局与单书作用域的普通词 / 正则表达式纠音规则，内置轻小说常用纠音预设、支持 JSON 复制导出与合并导入，并同步纳入 .wk8backup.zip 本地备份。\n- 免费远程 / 自建 AI 语音接入与安全护栏：\n  - 支持切换至 「免费远程 / 自建 AI 语音」 后端（基于 Media3 ExoPlayer 播放），自动预合成后续 2 句并内置 64 MB 本地磁盘缓存（复听已缓存段落零消耗），断网或服务异常时自动热切回本机引擎续播当前句。\n  - 内置三种免费 / 开源接入方式与一键预设：\n    1. OpenAI 兼容接口（POST /v1/audio/speech）：内置 Kokoro-FastAPI 甜美女声双音色与 GPT-SoVITS / CosyVoice 自建预设，支持连接测试与 127.0.0.1 局域网地址排错提示；\n    2. Microsoft Azure Speech F0 免费额度（BYOK）：适配官方每月 50 万 Neural 字符永久免费层，内置简中「晓伊甜美少女」/ 繁中「曉臻甜美女聲」双音色预设与情感风格切换；\n    3. Legado 纯声明式 HTTP 模板：支持 JSON 一键导入及常见占位符（{{speakText}}、{{speakSpeed}}、{{voice}} 等），出于安全策略拦截 @js: / <js> 脚本。\n  - 密钥安全、额度保护与按需指引：API / 订阅密钥仅使用本机 Android Keystore（AES-GCM） 加密保存，绝不写入应用备份或日志；新增本月合成字符软上限保护（Azure F0 默认 45 万字符）、「仅 Wi-Fi 使用远程语音」 开关，以及 401 / 403 / 429 首次失败即快速熔断回退本机；各设置分组提供非侵入式 ? 帮助弹窗（含方案对比与 Azure F0 免费密钥获取步骤）。\n\n墨水屏（E-Ink）阅读器修复与优化\n- 极速翻页松手后再切页（#273, #274，感谢 @1571394785）：修复墨水屏极速翻页模式（含墨水屏竖排文库）下拖动时页面跟手滑动的问题，改为松手后再触发翻页，减少墨水屏无效刷新与残影。\n- 手势边界加固：优化快速轻扫松手时的速度判定，并修复缓慢拖动或长按时与插图大图、段落长按菜单的误触冲突。\n\n直装版更新机制与赞助者通行证调整\n- 应用内一键更新开关（直装版专属）：直装版的应用内加速下载与一键安装更新现调整为赞助者权益——验证赞助者通行证后默认开启，可在荣誉通行证控制栏中随时开关 「应用内一键更新」；关闭该开关或未验证赞助者身份时，检测到新版本将跳转浏览器打开官网下载页。\n- 通行证排版优化：收紧赞助者荣誉通行证控制区间距，布局更紧凑清晰。",
     "releaseNotesTc": "",
     "releasePageUrl": "https://wenku8.mewx.org/"
   },
   "retainedReleases": [
+    {
+      "versionCode": 114,
+      "fileName": "app-default-release.v2.3.1.114.apk",
+      "sourceGithubUrl": "https://github.com/MewX/light-novel-library_Wenku8_Android/releases/download/v2.3.1/app-default-release.v2.3.1.114.apk",
+      "sha256": "adace2a5155f12dc48ceb914f8ac2c252e678de0fe9c2640042d4e1e77373052",
+      "sizeBytes": 13023164
+    },
     {
       "versionCode": 113,
       "fileName": "app-default-release.v2.3.0.113.apk",
       "sourceGithubUrl": "https://github.com/MewX/light-novel-library_Wenku8_Android/releases/download/v2.3.0/app-default-release.v2.3.0.113.apk",
       "sha256": "8c5682cdbca2aa590aa529c1f97fbd0403a813e82fd34f37c6ff708b3b1d3737",
       "sizeBytes": 12721219
-    },
-    {
-      "versionCode": 112,
-      "fileName": "app-default-release.v2.2.2.112.apk",
-      "sourceGithubUrl": "https://github.com/MewX/light-novel-library_Wenku8_Android/releases/download/v2.2.2/app-default-release.v2.2.2.112.apk",
-      "sha256": "8659e68712fbc3bdfac326781e0847901cb5dca1b66219b0aa6feb4f7b3725f2",
-      "sizeBytes": 12567147
     }
   ]
 }
