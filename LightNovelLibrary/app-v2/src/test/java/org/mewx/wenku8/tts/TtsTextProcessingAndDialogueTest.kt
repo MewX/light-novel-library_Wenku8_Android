@@ -48,6 +48,56 @@ class TtsTextProcessingAndDialogueTest {
     }
 
     @Test
+    fun voiceGenderClassifier_toleratesNullAndRawNonStringElementsFromJavaSets() {
+        val nullOnlyFeatures = java.util.HashSet<String?>().apply {
+            add(null)
+        }
+        assertEquals(
+            TtsVoiceGender.UNKNOWN,
+            TtsVoiceGenderClassifier.classify("vivo-oem-voice-01", nullOnlyFeatures).gender,
+        )
+
+        val mixedFemaleFeatures = java.util.HashSet<String?>().apply {
+            add(null)
+            add("  gender=FEMALE  ")
+        }
+        assertEquals(
+            TtsVoiceGender.FEMALE,
+            TtsVoiceGenderClassifier.classify("vivo-oem-voice-02", mixedFemaleFeatures).gender,
+        )
+
+        val mixedMaleFeatures = java.util.HashSet<String?>().apply {
+            add(null)
+            add("gender=m")
+        }
+        assertEquals(
+            TtsVoiceGender.MALE,
+            TtsVoiceGenderClassifier.classify("vivo-oem-voice-03", mixedMaleFeatures).gender,
+        )
+
+        @Suppress("UNCHECKED_CAST")
+        val rawJavaFeatures = java.util.HashSet<Any?>().apply {
+            add(null)
+            add(42)
+            add("female")
+        } as Set<String?>
+        assertEquals(
+            TtsVoiceGender.FEMALE,
+            TtsVoiceGenderClassifier.classify("raw-oem-voice", rawJavaFeatures).gender,
+        )
+
+        val described = TtsVoiceFormatter.describeVoiceFields(
+            name = "vivo-oem-voice-04",
+            localeTag = "zh-CN",
+            isNetworkRequired = false,
+            qualityScore = 300,
+            features = mixedFemaleFeatures,
+        )
+        assertEquals(TtsVoiceGender.FEMALE, described.gender)
+        assertTrue(described.isChinese)
+    }
+
+    @Test
     fun textCleaningPipeline_skipsDecorativeDividersAndAppliesGlobalAndBookScopedPronunciationRules() {
         assertTrue(TtsTextProcessingPipeline.isPureDecorativeLine("——————"))
         assertTrue(TtsTextProcessingPipeline.isPureDecorativeLine("  * * *  "))

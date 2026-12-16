@@ -727,9 +727,11 @@ class AndroidTextToSpeechEngineAdapter(
 
     override fun listVoicesForActiveEngine(appLanguage: Wenku8API.AppLanguage): List<TtsVoiceDescriptor> {
         val raw = cachedRawVoices.ifEmpty {
-            runCatching { tts?.voices?.toList().orEmpty() }.getOrDefault(emptyList())
+            runCatching { tts?.voices?.filterNotNull().orEmpty() }.getOrDefault(emptyList())
         }
-        return raw.map { TtsVoiceFormatter.describeVoice(it) }.sortedWith(
+        return raw.mapNotNull { voice ->
+            runCatching { TtsVoiceFormatter.describeVoice(voice) }.getOrNull()
+        }.sortedWith(
             compareBy<TtsVoiceDescriptor>(
                 { if (it.isChinese) 0 else 1 },
                 { if (it.isNetworkRequired) 1 else 0 },
@@ -934,8 +936,10 @@ class AndroidTextToSpeechEngineAdapter(
                     ?: runCatching { engine.defaultEngine.orEmpty() }.getOrDefault("")
                 val resolvedDesc = candidate ?: KnownTtsEngineCatalog.describe(resolvedPkg)
 
-                val rawVoices = runCatching { engine.voices?.toList().orEmpty() }.getOrDefault(emptyList())
-                val descriptors = rawVoices.map { TtsVoiceFormatter.describeVoice(it) }
+                val rawVoices = runCatching { engine.voices?.filterNotNull().orEmpty() }.getOrDefault(emptyList())
+                val descriptors = rawVoices.mapNotNull { voice ->
+                    runCatching { TtsVoiceFormatter.describeVoice(voice) }.getOrNull()
+                }
                 val online = TtsEngineDiscovery.isNetworkConnected(appContext)
                 val selectedVoiceDesc = TtsVoiceFormatter.selectBestVoice(
                     voices = descriptors,
@@ -944,7 +948,7 @@ class AndroidTextToSpeechEngineAdapter(
                     isNetworkAvailable = online,
                 )
                 if (selectedVoiceDesc != null) {
-                    rawVoices.firstOrNull { it.name == selectedVoiceDesc.name }?.let { rawVoice ->
+                    rawVoices.firstOrNull { runCatching { it.name }.getOrNull() == selectedVoiceDesc.name }?.let { rawVoice ->
                         runCatching { engine.voice = rawVoice }
                     }
                 }
@@ -1149,11 +1153,11 @@ class AndroidTextToSpeechEngineAdapter(
         val engine = tts ?: return false
         val targetVoiceName = voiceNameOverride?.trim().orEmpty()
         if (targetVoiceName.isNotEmpty()) {
-            cachedRawVoices.firstOrNull { it.name == targetVoiceName }?.let { rawVoice ->
+            cachedRawVoices.firstOrNull { runCatching { it.name }.getOrNull() == targetVoiceName }?.let { rawVoice ->
                 runCatching { engine.voice = rawVoice }
             }
         } else if (activeVoiceName.isNotEmpty()) {
-            cachedRawVoices.firstOrNull { it.name == activeVoiceName }?.let { rawVoice ->
+            cachedRawVoices.firstOrNull { runCatching { it.name }.getOrNull() == activeVoiceName }?.let { rawVoice ->
                 runCatching { engine.voice = rawVoice }
             }
         }

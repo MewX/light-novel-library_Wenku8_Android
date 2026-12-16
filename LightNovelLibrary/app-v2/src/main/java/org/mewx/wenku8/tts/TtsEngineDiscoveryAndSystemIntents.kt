@@ -223,12 +223,18 @@ object TtsVoiceFormatter {
     }
 
     fun describeVoice(voice: Voice): TtsVoiceDescriptor {
+        val name = runCatching { voice.name.orEmpty() }.getOrDefault("")
         val tag = runCatching { voice.locale?.toLanguageTag().orEmpty() }.getOrDefault("")
         val quality = runCatching { voice.quality }.getOrDefault(Voice.QUALITY_NORMAL)
         val networkRequired = runCatching { voice.isNetworkConnectionRequired }.getOrDefault(false)
-        val features = runCatching { voice.features.orEmpty() }.getOrDefault(emptySet())
+        val features = runCatching {
+            (voice.features as? Iterable<*>)
+                ?.mapNotNull { it as? String }
+                ?.toSet()
+                .orEmpty()
+        }.getOrDefault(emptySet())
         return describeVoiceFields(
-            name = voice.name.orEmpty(),
+            name = name,
             localeTag = tag,
             isNetworkRequired = networkRequired,
             qualityScore = quality,
@@ -241,7 +247,7 @@ object TtsVoiceFormatter {
         localeTag: String,
         isNetworkRequired: Boolean,
         qualityScore: Int = 300,
-        features: Set<String> = emptySet(),
+        features: Set<String?> = emptySet(),
     ): TtsVoiceDescriptor {
         val normTag = localeTag.trim().replace('_', '-')
         val lowerTag = normTag.lowercase(Locale.ROOT)

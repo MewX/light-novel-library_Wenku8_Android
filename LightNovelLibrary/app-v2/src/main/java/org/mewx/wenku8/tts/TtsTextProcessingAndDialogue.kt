@@ -87,7 +87,7 @@ object TtsVoiceGenderClassifier {
 
     fun classify(
         voiceName: String,
-        features: Set<String> = emptySet(),
+        features: Set<String?> = emptySet(),
     ): Classification {
         val raw = voiceName.trim()
         val lower = raw.lowercase(Locale.ROOT)
@@ -118,7 +118,9 @@ object TtsVoiceGenderClassifier {
         }
 
         // 4. Android Voice.features metadata (`gender=female`, `female`, `gender=male`, etc.).
-        val lowerFeatures = features.map { it.trim().lowercase(Locale.ROOT) }
+        // Defensively filter null / non-String entries from Java platform sets returned by OEM TTS engines (#280).
+        val lowerFeatures = (features as Iterable<*>)
+            .mapNotNull { (it as? String)?.trim()?.lowercase(Locale.ROOT) }
         if (lowerFeatures.any { it.contains("female") || it == "gender=f" || it == "f" }) {
             return Classification(
                 gender = TtsVoiceGender.FEMALE,

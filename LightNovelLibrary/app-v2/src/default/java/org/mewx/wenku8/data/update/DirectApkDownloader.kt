@@ -8,6 +8,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
@@ -151,6 +153,11 @@ class DirectApkDownloader(
         }
     }
 
+    private val downloadMutex = Mutex()
+
+    @androidx.annotation.VisibleForTesting
+    internal var beforePromoteHookForTesting: ((partFile: File, finalApkFile: File) -> Unit)? = null
+
     private data class PartResumeMeta(
         val versionCode: Int,
         val sha256: String,
@@ -169,6 +176,15 @@ class DirectApkDownloader(
         releaseInfo: AppUpdateReleaseInfo,
         onProgress: (bytesDownloaded: Long, totalBytes: Long) -> Unit,
     ): DirectApkDownloadOutcome = withContext(ioDispatcher) {
+        downloadMutex.withLock {
+            downloadVerifiedApkSerialized(releaseInfo, onProgress)
+        }
+    }
+
+    private suspend fun downloadVerifiedApkSerialized(
+        releaseInfo: AppUpdateReleaseInfo,
+        onProgress: (bytesDownloaded: Long, totalBytes: Long) -> Unit,
+    ): DirectApkDownloadOutcome {
         val expectedSha256 = releaseInfo.sha256?.trim()?.lowercase(Locale.ROOT)
         val candidateUrls = releaseInfo.allTrustedApkUrls.filter {
             ServerNoticeAndUpdateRepository.isTrustedUpdateApkUrl(
@@ -178,7 +194,7 @@ class DirectApkDownloader(
             )
         }
         if (expectedSha256.isNullOrBlank() || candidateUrls.isEmpty()) {
-            return@withContext DirectApkDownloadOutcome.ArtifactSupersededOrMissing
+            return DirectApkDownloadOutcome.ArtifactSupersededOrMissing
         }
 
         val updatesDir = updatesDirProvider().apply { mkdirs() }
@@ -188,20 +204,15 @@ class DirectApkDownloader(
         val expectedSize = releaseInfo.sizeBytes?.takeIf { it > 0L }
 
         // 1. Reuse already-downloaded, fully verified APK on disk if present.
-        if (finalApkFile.isFile &&
-            (expectedSize == null || finalApkFile.length() == expectedSize) &&
-            computeFileSha256Hex(finalApkFile) == expectedSha256
-        ) {
-            val size = finalApkFile.length()
-            onProgress(size, size)
-            return@withContext DirectApkDownloadOutcome.Success(
-                apkFile = finalApkFile,
-                versionCode = releaseInfo.versionCode,
-                sha256 = expectedSha256,
-                sizeBytes = size,
-            )
-        } else if (finalApkFile.exists()) {
-            finalApkFile.delete()
+        tryReuseVerifiedFinalApk(
+            finalApkFile = finalApkFile,
+            expectedSize = expectedSize,
+            expectedSha256 = expectedSha256,
+            versionCode = releaseInfo.versionCode,
+            onProgress = onProgress,
+        )?.let { return it }
+        if (finalApkFile.exists()) {
+            runCatching { finalApkFile.delete() }
         }
 
         // 2. Validate existing `.part` against `.meta` (`versionCode + sha256`), discarding stale bytes.
@@ -214,8 +225,8 @@ class DirectApkDownloader(
         ) {
             partFile.length().coerceAtLeast(0L)
         } else {
-            partFile.delete()
-            metaFile.delete()
+            runCatching { partFile.delete() }
+            runCatching { metaFile.delete() }
             0L
         }
 
@@ -227,7 +238,7 @@ class DirectApkDownloader(
         ) - validExistingPartBytes
         val availableBytes = availableSpaceBytesProvider(updatesDir)
         if (availableBytes < requiredFreeBytes.coerceAtLeast(0L)) {
-            return@withContext DirectApkDownloadOutcome.InsufficientStorage
+            return DirectApkDownloadOutcome.InsufficientStorage
         }
 
         var definitiveMissingCount = 0
@@ -254,33 +265,98 @@ class DirectApkDownloader(
                         onProgress = onProgress,
                     )
                 } catch (cancelled: CancellationException) {
-                    return@withContext DirectApkDownloadOutcome.Cancelled
+                    return DirectApkDownloadOutcome.Cancelled
                 }
 
                 when (outcome) {
                     SingleAttemptOutcome.Completed -> {
+                        currentCoroutineContext().ensureActive()
+                        if (!partFile.isFile) {
+                            // External OS cache eviction or concurrent cleanup removed `.part` before
+                            // verification: check if a verified `.apk` already exists, else retry (#280).
+                            tryReuseVerifiedFinalApk(
+                                finalApkFile = finalApkFile,
+                                expectedSize = expectedSize,
+                                expectedSha256 = expectedSha256,
+                                versionCode = releaseInfo.versionCode,
+                                onProgress = onProgress,
+                            )?.let { return it }
+                            runCatching {
+                                updatesDir.mkdirs()
+                                metaFile.delete()
+                            }
+                            lastErrorReason = "part_file_evicted"
+                            continue
+                        }
+
                         val sizeOk = expectedSize == null || partFile.length() == expectedSize
                         val actualSha256 = if (sizeOk) computeFileSha256Hex(partFile) else null
-                        if (sizeOk && actualSha256 == expectedSha256) {
-                            promoteVerifiedPartToFinal(
-                                partFile = partFile,
-                                metaFile = metaFile,
+                        if (!partFile.isFile) {
+                            tryReuseVerifiedFinalApk(
                                 finalApkFile = finalApkFile,
-                                updatesDir = updatesDir,
-                                keepVersionCode = releaseInfo.versionCode,
-                            )
-                            val finalSize = finalApkFile.length()
-                            onProgress(finalSize, finalSize)
-                            return@withContext DirectApkDownloadOutcome.Success(
-                                apkFile = finalApkFile,
+                                expectedSize = expectedSize,
+                                expectedSha256 = expectedSha256,
                                 versionCode = releaseInfo.versionCode,
-                                sha256 = expectedSha256,
-                                sizeBytes = finalSize,
-                            )
+                                onProgress = onProgress,
+                            )?.let { return it }
+                            runCatching {
+                                updatesDir.mkdirs()
+                                metaFile.delete()
+                            }
+                            lastErrorReason = "part_file_evicted"
+                            continue
+                        }
+
+                        if (sizeOk && actualSha256 == expectedSha256) {
+                            currentCoroutineContext().ensureActive()
+                            beforePromoteHookForTesting?.invoke(partFile, finalApkFile)
+                            val promoteError = try {
+                                promoteVerifiedPartToFinal(
+                                    partFile = partFile,
+                                    metaFile = metaFile,
+                                    finalApkFile = finalApkFile,
+                                    updatesDir = updatesDir,
+                                    keepVersionCode = releaseInfo.versionCode,
+                                )
+                                null
+                            } catch (ioError: IOException) {
+                                ioError
+                            }
+                            if (promoteError == null) {
+                                val finalSize = finalApkFile.length()
+                                onProgress(finalSize, finalSize)
+                                return DirectApkDownloadOutcome.Success(
+                                    apkFile = finalApkFile,
+                                    versionCode = releaseInfo.versionCode,
+                                    sha256 = expectedSha256,
+                                    sizeBytes = finalSize,
+                                )
+                            }
+
+                            // Promotion failed (e.g. NoSuchFileException after OS cache eviction or
+                            // disk full). Reuse verified final APK if present, report low storage,
+                            // or clean up and retry cleanly without crashing (#280).
+                            tryReuseVerifiedFinalApk(
+                                finalApkFile = finalApkFile,
+                                expectedSize = expectedSize,
+                                expectedSha256 = expectedSha256,
+                                versionCode = releaseInfo.versionCode,
+                                onProgress = onProgress,
+                            )?.let { return it }
+                            runCatching {
+                                partFile.delete()
+                                metaFile.delete()
+                                updatesDir.mkdirs()
+                            }
+                            if (availableSpaceBytesProvider(updatesDir) < estimatedApkBytes) {
+                                return DirectApkDownloadOutcome.InsufficientStorage
+                            }
+                            lastErrorReason = "promote_io_error"
+                            continue
                         } else {
                             // Hash or declared size mismatch -> purge corrupt `.part` and try next mirror.
-                            partFile.delete()
-                            metaFile.delete()
+                            runCatching { partFile.delete() }
+                            runCatching { metaFile.delete() }
                             sawIntegrityMismatch = true
                             lastErrorReason = if (!sizeOk) "size_mismatch" else "sha256_mismatch"
                             break
@@ -306,12 +382,32 @@ class DirectApkDownloader(
         }
 
         if (definitiveMissingCount == candidateUrls.size || sawIntegrityMismatch) {
-            partFile.delete()
-            metaFile.delete()
-            return@withContext DirectApkDownloadOutcome.ArtifactSupersededOrMissing
+            runCatching { partFile.delete() }
+            runCatching { metaFile.delete() }
+            return DirectApkDownloadOutcome.ArtifactSupersededOrMissing
         }
 
-        DirectApkDownloadOutcome.NetworkFailure(lastErrorReason)
+        return DirectApkDownloadOutcome.NetworkFailure(lastErrorReason)
+    }
+
+    private fun tryReuseVerifiedFinalApk(
+        finalApkFile: File,
+        expectedSize: Long?,
+        expectedSha256: String,
+        versionCode: Int,
+        onProgress: (bytesDownloaded: Long, totalBytes: Long) -> Unit,
+    ): DirectApkDownloadOutcome.Success? {
+        if (!finalApkFile.isFile) return null
+        val size = finalApkFile.length()
+        if (expectedSize != null && size != expectedSize) return null
+        if (computeFileSha256Hex(finalApkFile) != expectedSha256) return null
+        onProgress(size, size)
+        return DirectApkDownloadOutcome.Success(
+            apkFile = finalApkFile,
+            versionCode = versionCode,
+            sha256 = expectedSha256,
+            sizeBytes = size,
+        )
     }
 
     private suspend fun executeSingleStreamingAttempt(
@@ -506,6 +602,12 @@ class DirectApkDownloader(
 
         onProgress(totalWritten, totalBytes)
 
+        partFile.parentFile?.mkdirs()
+        if (append && (!partFile.isFile || partFile.length() != initialBytesWritten)) {
+            runCatching { partFile.delete() }
+            throw IOException("Partial APK file missing or size changed before resume")
+        }
+
         response.body.byteStream().use { input ->
             FileOutputStream(partFile, append).use { output ->
                 while (true) {
@@ -557,20 +659,47 @@ class DirectApkDownloader(
         updatesDir: File,
         keepVersionCode: Int,
     ) {
+        updatesDir.mkdirs()
+        if (!partFile.isFile) {
+            throw NoSuchFileException(
+                file = partFile,
+                reason = "The verified .part file no longer exists before promotion.",
+            )
+        }
         if (finalApkFile.exists()) {
             finalApkFile.delete()
         }
         if (!partFile.renameTo(finalApkFile)) {
-            partFile.copyTo(finalApkFile, overwrite = true)
-            partFile.delete()
+            val tempFinal = File(updatesDir, "${finalApkFile.name}.promoting")
+            try {
+                partFile.copyTo(tempFinal, overwrite = true)
+                if (finalApkFile.exists()) {
+                    finalApkFile.delete()
+                }
+                if (!tempFinal.renameTo(finalApkFile)) {
+                    tempFinal.copyTo(finalApkFile, overwrite = true)
+                    runCatching { tempFinal.delete() }
+                }
+            } catch (ioError: IOException) {
+                runCatching { tempFinal.delete() }
+                runCatching { finalApkFile.delete() }
+                throw ioError
+            }
+            runCatching { partFile.delete() }
         }
-        metaFile.delete()
+        if (!finalApkFile.isFile || finalApkFile.length() <= 0L) {
+            runCatching { finalApkFile.delete() }
+            throw IOException("Promoted APK missing or empty after rename/copy")
+        }
+        runCatching { metaFile.delete() }
 
         // Remove superseded older update artifacts so `cacheDir/updates/` never accumulates multiple APKs.
-        updatesDir.listFiles()?.forEach { child ->
-            val code = parseVersionCodeFromArtifactName(child.name) ?: return@forEach
-            if (code < keepVersionCode) {
-                child.delete()
+        runCatching {
+            updatesDir.listFiles()?.forEach { child ->
+                val code = parseVersionCodeFromArtifactName(child.name) ?: return@forEach
+                if (code < keepVersionCode) {
+                    runCatching { child.delete() }
+                }
             }
         }
     }

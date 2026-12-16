@@ -92,12 +92,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -1268,11 +1270,12 @@ private fun BookshelfHeaderSection(
 }
 
 @Composable
-private fun ContinueReadingCarouselSection(
+internal fun ContinueReadingCarouselSection(
     items: List<BookshelfItemModel>,
     onCardClick: (BookshelfItemModel) -> Unit,
     onContinueReadingClick: (BookshelfItemModel) -> Unit,
 ) {
+    if (items.isEmpty()) return
     val layoutDirection = LocalLayoutDirection.current
     val isEinkMode = LocalEinkMode.current
     val fontScale = LocalDensity.current.fontScale
@@ -1325,77 +1328,89 @@ private fun ContinueReadingCarouselSection(
                 }
             }
         } else {
-            val carouselState = rememberCarouselState { items.size }
-            val itemSpacing = 12.dp
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(cardHeight),
-            ) {
-                val isNarrowCarousel = maxWidth < 332.dp
-                val evenSplitWidth =
-                    (maxWidth - itemSpacing * (items.size - 1).coerceAtLeast(0)) / items.size.coerceAtLeast(1)
-                val preferredItemWidth = maxOf(
-                    if (isNarrowCarousel) 244.dp else 284.dp,
-                    evenSplitWidth,
-                )
-
-                HorizontalMultiBrowseCarousel(
-                    state = carouselState,
-                    preferredItemWidth = preferredItemWidth,
-                    itemSpacing = itemSpacing,
-                    minSmallItemWidth = if (isNarrowCarousel) 44.dp else 56.dp,
-                    maxSmallItemWidth = 104.dp,
+            // Preserve the user's scrolled item index (clamped to valid range) across `items.size`
+            // changes, while keying the CarouselState + HorizontalMultiBrowseCarousel by
+            // `items.size` so shrinking the list immediately discards stale pager slots and
+            // stale keyline strategies before recomposition can index out of bounds (#280).
+            var preservedItemIndex by rememberSaveable { mutableIntStateOf(0) }
+            val clampedInitialItem = preservedItemIndex.coerceIn(0, items.lastIndex)
+            key(items.size) {
+                val carouselState = rememberCarouselState(initialItem = clampedInitialItem) { items.size }
+                LaunchedEffect(carouselState) {
+                    snapshotFlow { carouselState.currentItem }
+                        .collect { current -> preservedItemIndex = current }
+                }
+                val itemSpacing = 12.dp
+                BoxWithConstraints(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .testTag(BookshelfTestTags.CONTINUE_READING_CAROUSEL),
-                ) { index ->
-                    val item = items[index]
-                    val drawInfo = carouselItemDrawInfo
-                    val isMostlyExpanded =
-                        drawInfo.maxSize <= 0f || drawInfo.size >= drawInfo.maxSize * 0.85f
+                        .fillMaxWidth()
+                        .height(cardHeight),
+                ) {
+                    val isNarrowCarousel = maxWidth < 332.dp
+                    val evenSplitWidth =
+                        (maxWidth - itemSpacing * (items.size - 1).coerceAtLeast(0)) / items.size.coerceAtLeast(1)
+                    val preferredItemWidth = maxOf(
+                        if (isNarrowCarousel) 244.dp else 284.dp,
+                        evenSplitWidth,
+                    )
 
-                    Card(
-                        onClick = { onCardClick(item) },
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        ),
-                        shape = carouselCardShape,
+                    HorizontalMultiBrowseCarousel(
+                        state = carouselState,
+                        preferredItemWidth = preferredItemWidth,
+                        itemSpacing = itemSpacing,
+                        minSmallItemWidth = if (isNarrowCarousel) 44.dp else 56.dp,
+                        maxSmallItemWidth = 104.dp,
                         modifier = Modifier
                             .fillMaxSize()
-                            .maskClip(carouselCardShape)
-                            .then(
-                                if (isEinkMode) {
-                                    Modifier.maskBorder(
-                                        BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                        carouselCardShape,
-                                    )
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .testTag(BookshelfTestTags.CONTINUE_READING_ITEM_PREFIX + item.aid),
-                    ) {
-                        ContinueReadingCardBody(
-                            item = item,
-                            carouselCardShape = carouselCardShape,
-                            isMostlyExpanded = isMostlyExpanded,
-                            isNarrowCard = isNarrowCarousel,
-                            onContinueReadingClick = onContinueReadingClick,
+                            .testTag(BookshelfTestTags.CONTINUE_READING_CAROUSEL),
+                    ) { index ->
+                        val item = items.getOrNull(index) ?: return@HorizontalMultiBrowseCarousel
+                        val drawInfo = carouselItemDrawInfo
+                        val isMostlyExpanded =
+                            drawInfo.maxSize <= 0f || drawInfo.size >= drawInfo.maxSize * 0.85f
+
+                        Card(
+                            onClick = { onCardClick(item) },
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            ),
+                            shape = carouselCardShape,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer {
-                                    // Material3's `HorizontalMultiBrowseCarousel` centers `maskRect` inside
-                                    // `[0, itemMainAxisSize]`. Shifting inner content to `maskRect.left`
-                                    // makes partially-collapsed cards expand from the left edge so the flush
-                                    // book cover is always shown first instead of centered text!
-                                    translationX = if (layoutDirection == LayoutDirection.Rtl) {
-                                        -(size.width - drawInfo.maskRect.right)
+                                .maskClip(carouselCardShape)
+                                .then(
+                                    if (isEinkMode) {
+                                        Modifier.maskBorder(
+                                            BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                            carouselCardShape,
+                                        )
                                     } else {
-                                        drawInfo.maskRect.left
-                                    }
-                                },
-                        )
+                                        Modifier
+                                    },
+                                )
+                                .testTag(BookshelfTestTags.CONTINUE_READING_ITEM_PREFIX + item.aid),
+                        ) {
+                            ContinueReadingCardBody(
+                                item = item,
+                                carouselCardShape = carouselCardShape,
+                                isMostlyExpanded = isMostlyExpanded,
+                                isNarrowCard = isNarrowCarousel,
+                                onContinueReadingClick = onContinueReadingClick,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        // Material3's `HorizontalMultiBrowseCarousel` centers `maskRect` inside
+                                        // `[0, itemMainAxisSize]`. Shifting inner content to `maskRect.left`
+                                        // makes partially-collapsed cards expand from the left edge so the flush
+                                        // book cover is always shown first instead of centered text!
+                                        translationX = if (layoutDirection == LayoutDirection.Rtl) {
+                                            -(size.width - drawInfo.maskRect.right)
+                                        } else {
+                                            drawInfo.maskRect.left
+                                        }
+                                    },
+                            )
+                        }
                     }
                 }
             }

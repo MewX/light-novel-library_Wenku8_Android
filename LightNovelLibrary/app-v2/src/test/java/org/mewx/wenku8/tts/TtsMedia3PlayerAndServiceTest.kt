@@ -10,7 +10,9 @@ import android.media.session.MediaSession as PlatformMediaSession
 import android.net.Uri
 import android.os.Build
 import android.os.Looper
+import android.view.KeyEvent
 import androidx.annotation.OptIn
+import androidx.core.app.ServiceCompat
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.BitmapLoader
@@ -377,6 +379,142 @@ class TtsMedia3PlayerAndServiceTest {
             assertNotNull(extractMediaSessionToken(readyNotif))
             assertEquals(3, readyNotif.actions?.size ?: 0)
             assertFalse(shadowService.isForegroundStopped)
+        } finally {
+            controller.destroy()
+            coordinator.shutdown()
+        }
+    }
+
+    @Test
+    fun ttsPlaybackService_promotesSynchronouslyWhenIsPlaybackOngoingRemainsTrueAfterDetach() {
+        val adapter = DeferrableInitSpeechAdapter(autoCompleteInit = true)
+        val ch1 = sampleAst(501, "第一章 晨曦")
+        val coordinator = TtsPlaybackCoordinator(
+            engineAdapter = adapter,
+            mainDispatcher = Dispatchers.Main.immediate,
+            elapsedRealtimeClockMs = { 5_000L },
+        )
+        TtsPlaybackService.testCoordinatorOverride = coordinator
+        TtsPlaybackService.testBitmapLoaderOverride = RecordingCoverBitmapLoader()
+
+        val controller = Robolectric.buildService(TtsPlaybackService::class.java)
+        val service = controller.create().get()
+        try {
+            coordinator.startReadingSession(ch1, 0, Wenku8API.AppLanguage.SC, novelTitle = "星辰之书")
+            val startIntent = Intent(service, TtsPlaybackService::class.java).apply {
+                action = TtsPlaybackService.ACTION_START_FOREGROUND_TTS
+            }
+            service.onStartCommand(startIntent, 0, 1)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            val shadowService = Shadows.shadowOf(service)
+            assertTrue("Media3 should mark playback ongoing after initial FGS start", service.isPlaybackOngoing)
+            assertFalse(shadowService.isForegroundStopped)
+
+            // Simulate Media3's pause/user-engaged timeout calling stopForeground(DETACH):
+            // Service leaves foreground while Media3's sticky `isPlaybackOngoing` stays true (#280).
+            coordinator.pausePlayback()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            ServiceCompat.stopForeground(service, ServiceCompat.STOP_FOREGROUND_DETACH)
+            assertTrue(shadowService.isForegroundStopped)
+            assertTrue(
+                "Media3 1.11.1 keeps sticky isPlaybackOngoing=true after stopForeground(DETACH)",
+                service.isPlaybackOngoing,
+            )
+
+            // Background resume delivers ACTION_START_FOREGROUND_TTS while isPlaybackOngoing is
+            // already true: startForeground() MUST be invoked SYNCHRONOUSLY before Looper.idle()
+            // so Android 12–17 never throws ForegroundServiceDidNotStartInTimeException!
+            coordinator.resumePlayback()
+            service.onStartCommand(startIntent, 0, 2)
+            assertFalse(
+                "Service must promote to foreground synchronously inside onStartCommand before Looper drains",
+                shadowService.isForegroundStopped,
+            )
+            val syncNotif = shadowService.lastForegroundNotification
+            assertNotNull(syncNotif)
+            assertEquals(TtsPlaybackService.TTS_NOTIFICATION_ID, shadowService.lastForegroundNotificationId)
+            assertEquals(
+                "Warm synchronous promotion should reuse cached Media3 notification with 3 controls",
+                3,
+                syncNotif!!.actions?.size ?: 0,
+            )
+
+            // Once main looper drains, Media3 refreshes notification cleanly with 3 controls & token.
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(shadowService.isForegroundStopped)
+            val refreshedNotif = shadowService.lastForegroundNotification!!
+            assertEquals(3, refreshedNotif.actions?.size ?: 0)
+            assertNotNull(extractMediaSessionToken(refreshedNotif))
+        } finally {
+            controller.destroy()
+            coordinator.shutdown()
+        }
+    }
+
+    @Test
+    fun ttsPlaybackService_actionMediaButton_promotesSynchronouslyWhenPausedAndStopsWhenSessionClosed() {
+        val adapter = DeferrableInitSpeechAdapter(autoCompleteInit = true)
+        val ch1 = sampleAst(501, "第一章 晨曦")
+        val coordinator = TtsPlaybackCoordinator(
+            engineAdapter = adapter,
+            mainDispatcher = Dispatchers.Main.immediate,
+            elapsedRealtimeClockMs = { 5_000L },
+        )
+        TtsPlaybackService.testCoordinatorOverride = coordinator
+        TtsPlaybackService.testBitmapLoaderOverride = RecordingCoverBitmapLoader()
+
+        val controller = Robolectric.buildService(TtsPlaybackService::class.java)
+        val service = controller.create().get()
+        try {
+            coordinator.startReadingSession(ch1, 0, Wenku8API.AppLanguage.SC, novelTitle = "星辰之书")
+            val startIntent = Intent(service, TtsPlaybackService::class.java).apply {
+                action = TtsPlaybackService.ACTION_START_FOREGROUND_TTS
+            }
+            service.onStartCommand(startIntent, 0, 1)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            val shadowService = Shadows.shadowOf(service)
+            // Pause and detach from foreground to mirror a paused notification after timeout.
+            coordinator.pausePlayback()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            val playActionIntent = Shadows.shadowOf(
+                shadowService.lastForegroundNotification!!.actions[1].actionIntent,
+            ).savedIntent
+            assertEquals(Intent.ACTION_MEDIA_BUTTON, playActionIntent.action)
+            ServiceCompat.stopForeground(service, ServiceCompat.STOP_FOREGROUND_DETACH)
+            assertTrue(shadowService.isForegroundStopped)
+
+            // Delivering Media3's PendingIntent.getForegroundService(ACTION_MEDIA_BUTTON) must
+            // promote synchronously BEFORE Looper drains, then resume playback cleanly.
+            service.onStartCommand(playActionIntent, 0, 2)
+            assertFalse(
+                "ACTION_MEDIA_BUTTON must call startForeground synchronously before async handler runs",
+                shadowService.isForegroundStopped,
+            )
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(coordinator.uiState.value.isSpeaking)
+            assertFalse(shadowService.isForegroundStopped)
+
+            // Now close the session completely and simulate a stale ACTION_MEDIA_BUTTON tap:
+            // must still satisfy startForeground synchronously, then stop foreground & stopSelf!
+            coordinator.stopAndDismiss()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            ServiceCompat.stopForeground(service, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            val staleMediaIntent = Intent(Intent.ACTION_MEDIA_BUTTON).apply {
+                putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
+            }
+            service.onStartCommand(staleMediaIntent, 0, 3)
+            assertFalse(
+                "Stale ACTION_MEDIA_BUTTON must still promote synchronously to satisfy FGS contract",
+                shadowService.isForegroundStopped,
+            )
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(
+                "Stale ACTION_MEDIA_BUTTON on closed session must tear down foreground notification cleanly",
+                shadowService.isForegroundStopped,
+            )
+            assertTrue(shadowService.isStoppedBySelf)
         } finally {
             controller.destroy()
             coordinator.shutdown()

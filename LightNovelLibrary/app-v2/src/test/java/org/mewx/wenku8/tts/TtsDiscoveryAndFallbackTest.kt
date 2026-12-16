@@ -1,5 +1,6 @@
 package org.mewx.wenku8.tts
 
+import android.speech.tts.Voice
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -8,6 +9,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.mewx.wenku8.api.Wenku8API
 import org.robolectric.RobolectricTestRunner
+import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
 class TtsDiscoveryAndFallbackTest {
@@ -120,6 +122,41 @@ class TtsDiscoveryAndFallbackTest {
             isNetworkAvailable = false,
         )
         assertEquals("cmn-tw-x-ctc-local", tcPick?.name)
+    }
+
+    @Test
+    fun voiceFormatter_describeVoice_toleratesNullElementsInAndroidVoiceFeaturesSet() {
+        val featuresWithNullAndFemale = java.util.HashSet<String?>().apply {
+            add(null)
+            add("gender=female")
+        }
+        val femaleVoice = Voice(
+            "vivo-tts-voice-female",
+            Locale.SIMPLIFIED_CHINESE,
+            Voice.QUALITY_HIGH,
+            Voice.LATENCY_NORMAL,
+            false,
+            featuresWithNullAndFemale,
+        )
+        val femaleDescriptor = TtsVoiceFormatter.describeVoice(femaleVoice)
+        assertEquals("vivo-tts-voice-female", femaleDescriptor.name)
+        assertEquals(TtsVoiceGender.FEMALE, femaleDescriptor.gender)
+        assertTrue(femaleDescriptor.isChinese)
+
+        val featuresOnlyNull = java.util.HashSet<String?>().apply {
+            add(null)
+        }
+        val opaqueVoice = Voice(
+            "vivo-tts-voice-opaque",
+            Locale.SIMPLIFIED_CHINESE,
+            Voice.QUALITY_NORMAL,
+            Voice.LATENCY_NORMAL,
+            false,
+            featuresOnlyNull,
+        )
+        val opaqueDescriptor = TtsVoiceFormatter.describeVoice(opaqueVoice)
+        assertEquals("vivo-tts-voice-opaque", opaqueDescriptor.name)
+        assertEquals(TtsVoiceGender.UNKNOWN, opaqueDescriptor.gender)
     }
 
     @Test

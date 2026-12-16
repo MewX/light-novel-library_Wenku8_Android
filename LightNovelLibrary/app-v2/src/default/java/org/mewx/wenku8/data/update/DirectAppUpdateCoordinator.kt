@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -326,12 +327,14 @@ class DirectAppUpdateCoordinator(
             totalBytes = estimatedTotal,
         )
 
-        activeDownloadJob?.cancel()
+        val previousJob = activeDownloadJob
+        previousJob?.cancel()
         activeDownloadJob = coordinatorScope.launch(ioDispatcher) {
             runDirectDownloadPipeline(
                 downloader = downloader,
                 bridge = bridge,
                 initialRelease = initialRelease,
+                previousJobToJoin = previousJob,
             )
         }
         return true
@@ -498,8 +501,11 @@ class DirectAppUpdateCoordinator(
         downloader: DirectApkDownloadGateway,
         bridge: DirectApkPlatformBridge,
         initialRelease: AppUpdateReleaseInfo?,
+        previousJobToJoin: Job? = null,
     ) {
+        val currentJob = currentCoroutineContext()[Job]
         try {
+            previousJobToJoin?.join()
             routeHelper?.awaitEdgeRouteSettleIfComparing(manualRouteWaitMs)
 
             var activeRelease = initialRelease
@@ -640,7 +646,9 @@ class DirectAppUpdateCoordinator(
         } catch (_: CancellationException) {
             restoreUpdateAvailableOrIdle()
         } finally {
-            activeDownloadJob = null
+            if (activeDownloadJob === currentJob) {
+                activeDownloadJob = null
+            }
         }
     }
 

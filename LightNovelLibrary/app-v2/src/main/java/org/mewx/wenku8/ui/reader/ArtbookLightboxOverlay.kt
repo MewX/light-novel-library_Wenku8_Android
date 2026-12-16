@@ -1876,7 +1876,7 @@ fun ArtbookLightboxOverlay(
                 }
                 .testTag(ArtbookTestTags.PAGER),
         ) { entryIndex ->
-            val entry = entries[entryIndex]
+            val entry = entries.getOrNull(entryIndex) ?: return@HorizontalPager
             val entryPlaceholderBitmap = if (entry is ArtbookEntry.Single &&
                 entry.primaryImageIndex == initialClampedIndex &&
                 entry.imageUrl == initialImageUrl

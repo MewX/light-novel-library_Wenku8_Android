@@ -1,5 +1,6 @@
 package org.mewx.wenku8.tts
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -10,6 +11,8 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
 import android.os.Build
+import android.os.Bundle
+import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import androidx.annotation.OptIn
@@ -20,10 +23,13 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.MediaStyleNotificationHelper
+import com.google.common.collect.ImmutableList
 import org.mewx.wenku8.MainActivity
 import org.mewx.wenku8.R
 import org.mewx.wenku8.Wenku8V2Application
@@ -98,6 +104,9 @@ class TtsPlaybackService : MediaSessionService() {
     private var artworkBitmapLoader: TtsCoverArtworkBitmapLoader? = null
     private var noisyReceiverRegistered: Boolean = false
     private var boundCoordinator: TtsPlaybackCoordinator? = null
+    private var lastMedia3Notification: Notification? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingInactiveMediaButtonStopRunnable: Runnable? = null
 
     private val becomingNoisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -119,7 +128,16 @@ class TtsPlaybackService : MediaSessionService() {
             .apply {
                 setSmallIcon(R.drawable.ic_notification_tts)
             }
-        setMediaNotificationProvider(notificationProvider)
+        setMediaNotificationProvider(
+            CachingMediaNotificationProvider(
+                delegate = notificationProvider,
+                onNotificationBuilt = { built ->
+                    if (built.notificationId == TTS_NOTIFICATION_ID) {
+                        lastMedia3Notification = built.notification
+                    }
+                },
+            ),
+        )
         setListener(
             object : Listener {
                 override fun onForegroundServiceStartNotAllowedException() {
@@ -158,26 +176,52 @@ class TtsPlaybackService : MediaSessionService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val result = super.onStartCommand(intent, flags, startId)
-        if (intent?.action == ACTION_START_FOREGROUND_TTS) {
-            val state = boundCoordinator?.uiState?.value
-            val stillActive = state?.isPlaybackActiveForForegroundService == true
-            if (!stillActive) {
-                // Satisfy startForegroundService() contract before immediately tearing down.
-                promoteToForegroundSafely(state)
-                runCatching {
-                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        when (intent?.action) {
+            ACTION_START_FOREGROUND_TTS -> {
+                cancelPendingInactiveMediaButtonStop()
+                val state = boundCoordinator?.uiState?.value
+                val stillActive = state?.isPlaybackActiveForForegroundService == true
+                if (!stillActive) {
+                    lastMedia3Notification = null
+                    // Satisfy startForegroundService() contract before immediately tearing down.
+                    promoteToForegroundSafely(state, preferCachedMediaNotification = false)
+                    runCatching {
+                        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                    }
+                    stopSelf(startId)
+                } else {
+                    // Always satisfy startForegroundService() synchronously FIRST, even when
+                    // Media3's sticky `isPlaybackOngoing` is already true (Media3 1.11.1 does not
+                    // reset `startedInForeground` after `stopForeground(DETACH)`, and
+                    // `triggerNotificationUpdate()` executes asynchronously) (#280).
+                    val media3AlreadyConnected = isPlaybackOngoing
+                    promoteToForegroundSafely(
+                        state = state,
+                        preferCachedMediaNotification = media3AlreadyConnected,
+                    )
+                    // Only ask Media3 to refresh when its internal MediaController has already
+                    // connected; calling `triggerNotificationUpdate()` before initial connection
+                    // causes Media3's `MediaNotificationManager` to call `removeNotification()`.
+                    if (media3AlreadyConnected) {
+                        runCatching { triggerNotificationUpdate() }
+                    }
                 }
-                stopSelf(startId)
-            } else if (isPlaybackOngoing) {
-                // Media3's MediaNotificationManager is already connected and owns the foreground
-                // notification; refresh via Media3 directly so we keep its rich action buttons.
-                runCatching { triggerNotificationUpdate() }
-            } else {
-                // Fresh start while Media3's internal MediaController connects asynchronously:
-                // promote immediately with a MediaStyle bootstrap notification on the same ID so
-                // Android 12–17 WIU & startForegroundService() contracts are met synchronously,
-                // then MediaNotificationManager automatically upgrades ID 26501 once connected.
-                promoteToForegroundSafely(state)
+            }
+
+            Intent.ACTION_MEDIA_BUTTON -> {
+                // Media3's DefaultActionFactory dispatches paused-state Play/Prev/Next actions via
+                // PendingIntent.getForegroundService(ACTION_MEDIA_BUTTON) and posts handling
+                // asynchronously to the session handler. Promote synchronously here so Android's
+                // 5s FGS deadline can never expire if playback fails to become ongoing (#280).
+                val state = boundCoordinator?.uiState?.value
+                val sessionOpen = state?.isSessionOpen == true
+                promoteToForegroundSafely(
+                    state = state,
+                    preferCachedMediaNotification = isPlaybackOngoing && sessionOpen,
+                )
+                if (!sessionOpen) {
+                    scheduleInactiveMediaButtonStop(startId)
+                }
             }
         }
         return result
@@ -194,6 +238,8 @@ class TtsPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        cancelPendingInactiveMediaButtonStop()
+        lastMedia3Notification = null
         unregisterBecomingNoisyReceiver()
         clearListener()
         mediaSession?.let { session ->
@@ -243,14 +289,67 @@ class TtsPlaybackService : MediaSessionService() {
         }
     }
 
+    private fun scheduleInactiveMediaButtonStop(startId: Int) {
+        cancelPendingInactiveMediaButtonStop()
+        val stopRunnable = Runnable {
+            pendingInactiveMediaButtonStopRunnable = null
+            val latest = boundCoordinator?.uiState?.value
+            if (latest?.isSessionOpen != true && latest?.isPlaybackActiveForForegroundService != true) {
+                lastMedia3Notification = null
+                runCatching {
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                }
+                stopSelf(startId)
+            }
+        }
+        pendingInactiveMediaButtonStopRunnable = stopRunnable
+        mainHandler.post(stopRunnable)
+    }
+
+    private fun cancelPendingInactiveMediaButtonStop() {
+        pendingInactiveMediaButtonStopRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingInactiveMediaButtonStopRunnable = null
+    }
+
     /**
-     * Immediately satisfies Android 12–17's `startForegroundService()` contract with a lightweight
-     * `MediaStyle` bootstrap notification using the exact same [TTS_NOTIFICATION_ID] and platform
-     * [MediaSession] token as Media3's notification provider (preserving Android 13–17
-     * `POST_NOTIFICATIONS` media exemption), catching `SecurityException` and
+     * Immediately satisfies Android 12–17's `startForegroundService()` contract on
+     * [TTS_NOTIFICATION_ID], preferring the latest Media3 notification during warm resumes to avoid
+     * control-button flicker, or falling back to a lightweight `MediaStyle` bootstrap notification
+     * using the exact same ID and platform [MediaSession] token (preserving Android 13–17
+     * `POST_NOTIFICATIONS` media exemption), while catching `SecurityException` and
      * `ForegroundServiceStartNotAllowedException` cleanly.
      */
-    private fun promoteToForegroundSafely(state: ReaderTtsUiState?) {
+    private fun promoteToForegroundSafely(
+        state: ReaderTtsUiState?,
+        preferCachedMediaNotification: Boolean = false,
+    ) {
+        val notification = if (preferCachedMediaNotification) {
+            lastMedia3Notification ?: buildBootstrapForegroundNotification(state)
+        } else {
+            buildBootstrapForegroundNotification(state)
+        }
+
+        val foregroundServiceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        } else {
+            0
+        }
+        try {
+            ServiceCompat.startForeground(
+                this,
+                TTS_NOTIFICATION_ID,
+                notification,
+                foregroundServiceType,
+            )
+        } catch (_: SecurityException) {
+            boundCoordinator?.onForegroundPromotionDenied(isMissingPermission = true)
+        } catch (_: IllegalStateException) {
+            // Includes API 31+ ForegroundServiceStartNotAllowedException.
+            boundCoordinator?.onForegroundPromotionDenied(isMissingPermission = false)
+        }
+    }
+
+    private fun buildBootstrapForegroundNotification(state: ReaderTtsUiState?): Notification {
         val title = state?.chapterTitle?.takeIf { it.isNotBlank() }
             ?: state?.novelTitle?.takeIf { it.isNotBlank() }
             ?: getString(R.string.tts_notification_default_title)
@@ -272,26 +371,39 @@ class TtsPlaybackService : MediaSessionService() {
         mediaSession?.let { session ->
             builder.setStyle(MediaStyleNotificationHelper.MediaStyle(session))
         }
-        val notification = builder.build()
+        return builder.build()
+    }
 
-        val foregroundServiceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-        } else {
-            0
+    private class CachingMediaNotificationProvider(
+        private val delegate: MediaNotification.Provider,
+        private val onNotificationBuilt: (MediaNotification) -> Unit,
+    ) : MediaNotification.Provider {
+        override fun createNotification(
+            mediaSession: MediaSession,
+            mediaButtonPreferences: ImmutableList<CommandButton>,
+            actionFactory: MediaNotification.ActionFactory,
+            onNotificationChangedCallback: MediaNotification.Provider.Callback,
+        ): MediaNotification {
+            val wrappedCallback = MediaNotification.Provider.Callback { updated ->
+                onNotificationBuilt(updated)
+                onNotificationChangedCallback.onNotificationChanged(updated)
+            }
+            return delegate.createNotification(
+                mediaSession,
+                mediaButtonPreferences,
+                actionFactory,
+                wrappedCallback,
+            ).also(onNotificationBuilt)
         }
-        try {
-            ServiceCompat.startForeground(
-                this,
-                TTS_NOTIFICATION_ID,
-                notification,
-                foregroundServiceType,
-            )
-        } catch (_: SecurityException) {
-            boundCoordinator?.onForegroundPromotionDenied(isMissingPermission = true)
-        } catch (_: IllegalStateException) {
-            // Includes API 31+ ForegroundServiceStartNotAllowedException.
-            boundCoordinator?.onForegroundPromotionDenied(isMissingPermission = false)
-        }
+
+        override fun handleCustomCommand(
+            session: MediaSession,
+            action: String,
+            extras: Bundle,
+        ): Boolean = delegate.handleCustomCommand(session, action, extras)
+
+        override fun getNotificationChannelInfo(): MediaNotification.Provider.NotificationChannelInfo =
+            delegate.getNotificationChannelInfo()
     }
 
     private fun registerBecomingNoisyReceiver() {

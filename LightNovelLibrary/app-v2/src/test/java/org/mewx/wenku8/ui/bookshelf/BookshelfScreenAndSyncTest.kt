@@ -20,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
 import androidx.room.Room
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
@@ -59,6 +60,7 @@ import org.mewx.wenku8.data.remote.parser.WenkuXmlParsers
 import org.mewx.wenku8.data.remote.transport.WenkuTransport
 import org.mewx.wenku8.data.repository.AccountAuthGateway
 import org.mewx.wenku8.data.repository.BookshelfFilter
+import org.mewx.wenku8.data.repository.BookshelfItemModel
 import org.mewx.wenku8.data.repository.BookshelfRepository
 import org.mewx.wenku8.data.repository.BookshelfSortMode
 import org.mewx.wenku8.data.repository.BookshelfViewMode
@@ -1219,6 +1221,84 @@ class BookshelfScreenAndSyncTest {
                 kotlin.math.abs(coverBounds.top - cardBounds.top) <= 1.5f &&
                 kotlin.math.abs(coverBounds.bottom - cardBounds.bottom) <= 1.5f,
         )
+    }
+
+    @Test
+    fun continueReadingCarousel_shrinkingFromFourToThreeTwoOneWhileScrolledToEndDoesNotCrash() {
+        fun sampleItem(aid: Int, title: String, permille: Int): BookshelfItemModel = BookshelfItemModel(
+            novel = NovelEntity(
+                aid = aid,
+                title = title,
+                author = "作者$aid",
+                inBookshelf = true,
+                shelfSortOrder = aid,
+            ),
+            coverUrl = "",
+            readingProgress = ReadingProgressEntity(
+                aid = aid,
+                vid = aid * 10,
+                cid = aid * 10 + 1,
+                volumeTitle = "第一卷",
+                chapterTitle = "第一章",
+                progressPermille = permille,
+                updatedAtMs = aid.toLong() * 1_000L,
+            ),
+            cachedChapterCount = 1,
+            totalChapterCount = 5,
+            tags = emptyList(),
+            isActivelySyncingOrDownloading = false,
+            bookProgressPermille = permille,
+        )
+
+        val initialFour = listOf(
+            sampleItem(301, "轻小说一", 800),
+            sampleItem(302, "轻小说二", 600),
+            sampleItem(303, "轻小说三", 400),
+            sampleItem(304, "轻小说四", 200),
+        )
+        var carouselItems by mutableStateOf(initialFour)
+        val clickedAids = mutableListOf<Int>()
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.CLASSIC_BLUE) {
+                ContinueReadingCarouselSection(
+                    items = carouselItems,
+                    onCardClick = { clickedAids.add(it.aid) },
+                    onContinueReadingClick = {},
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Scroll all the way to the last item (index 3) so PagerLazyLayoutItemProvider holds slot 3.
+        repeat(4) {
+            composeTestRule.onNodeWithTag(BookshelfTestTags.CONTINUE_READING_CAROUSEL)
+                .performTouchInput { swipeLeft() }
+            composeTestRule.waitForIdle()
+        }
+
+        // Shrink 4 -> 3 -> 2 -> 1 -> 0 -> 3 cleanly without IndexOutOfBoundsException (#280).
+        composeTestRule.runOnIdle { carouselItems = initialFour.take(3) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(BookshelfTestTags.CONTINUE_READING_CAROUSEL).assertIsDisplayed()
+
+        composeTestRule.runOnIdle { carouselItems = initialFour.take(2) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(BookshelfTestTags.CONTINUE_READING_CAROUSEL).assertIsDisplayed()
+
+        composeTestRule.runOnIdle { carouselItems = initialFour.take(1) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(BookshelfTestTags.CONTINUE_READING_ITEM_PREFIX + 301)
+            .assertIsDisplayed()
+            .performClick()
+        assertEquals(listOf(301), clickedAids)
+
+        composeTestRule.runOnIdle { carouselItems = emptyList() }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.runOnIdle { carouselItems = initialFour.take(3) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(BookshelfTestTags.CONTINUE_READING_CAROUSEL).assertIsDisplayed()
     }
 
     @Test

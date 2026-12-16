@@ -1,13 +1,19 @@
 package org.mewx.wenku8.data.update
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.SocketEffect
+import okhttp3.Call
 import okhttp3.Dns
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -458,5 +464,192 @@ class DirectApkDownloaderTest {
         assertEquals(2, server.requestCount)
         assertFalse(DirectApkDownloader.apkFileForVersion(updatesDir, 120).exists())
         assertFalse(DirectApkDownloader.partFileForVersion(updatesDir, 120).exists())
+    }
+
+    @Test
+    fun evictedPartFileBeforePromoteRecoversOnRetryWithoutUncaughtException() = runTest(UnconfinedTestDispatcher()) {
+        val updatesDir = tempFolder.newFolder("updates_evicted_part_retry")
+        val payload = testPayload(64 * 1024, seed = 21)
+        val expectedHash = sha256Hex(payload)
+
+        // Attempt 1 downloads full payload, then `.part` vanishes right before promotion;
+        // Attempt 2 re-downloads cleanly and succeeds.
+        repeat(2) {
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .body(Buffer().write(payload))
+                    .setHeader("Content-Length", payload.size.toString())
+                    .build(),
+            )
+        }
+
+        var promoteHookCalls = 0
+        val downloader = DirectApkDownloader(
+            callFactory = OkHttpClient.Builder().followRedirects(false).build(),
+            updatesDirProvider = { updatesDir },
+            allowedHosts = setOf(server.hostName.lowercase(Locale.ROOT)),
+            allowCleartextForTesting = true,
+            availableSpaceBytesProvider = { 500L * 1024L * 1024L },
+            ioDispatcher = UnconfinedTestDispatcher(),
+        ).apply {
+            beforePromoteHookForTesting = { partFile, _ ->
+                promoteHookCalls++
+                if (promoteHookCalls == 1) {
+                    assertTrue(partFile.delete())
+                }
+            }
+        }
+        val release = AppUpdateReleaseInfo(
+            versionCode = 121,
+            apkUrl = server.url("/releases/wenku8-v2.3.1.121.apk").toString(),
+            sha256 = expectedHash,
+            sizeBytes = payload.size.toLong(),
+        )
+
+        val outcome = downloader.downloadVerifiedApk(release) { _, _ -> }
+        assertTrue("Downloader must recover cleanly on retry, was $outcome", outcome is DirectApkDownloadOutcome.Success)
+        val success = outcome as DirectApkDownloadOutcome.Success
+        assertArrayEquals(payload, success.apkFile.readBytes())
+        assertEquals(2, promoteHookCalls)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun persistentMissingPartFileDuringPromoteReturnsStructuredFailureInsteadOfCrashing() =
+        runTest(UnconfinedTestDispatcher()) {
+            val updatesDir = tempFolder.newFolder("updates_evicted_part_fail")
+            val payload = testPayload(32 * 1024, seed = 33)
+            val expectedHash = sha256Hex(payload)
+
+            repeat(3) {
+                server.enqueue(
+                    MockResponse.Builder()
+                        .code(200)
+                        .body(Buffer().write(payload))
+                        .setHeader("Content-Length", payload.size.toString())
+                        .build(),
+                )
+            }
+
+            val downloader = DirectApkDownloader(
+                callFactory = OkHttpClient.Builder().followRedirects(false).build(),
+                updatesDirProvider = { updatesDir },
+                allowedHosts = setOf(server.hostName.lowercase(Locale.ROOT)),
+                allowCleartextForTesting = true,
+                availableSpaceBytesProvider = { 500L * 1024L * 1024L },
+                ioDispatcher = UnconfinedTestDispatcher(),
+            ).apply {
+                beforePromoteHookForTesting = { partFile, _ ->
+                    partFile.delete()
+                }
+            }
+            val release = AppUpdateReleaseInfo(
+                versionCode = 122,
+                apkUrl = server.url("/releases/wenku8-v2.3.2.122.apk").toString(),
+                sha256 = expectedHash,
+                sizeBytes = payload.size.toLong(),
+            )
+
+            val outcome = downloader.downloadVerifiedApk(release) { _, _ -> }
+            assertTrue("Expected NetworkFailure instead of uncaught NoSuchFileException, got $outcome", outcome is DirectApkDownloadOutcome.NetworkFailure)
+            assertEquals("promote_io_error", (outcome as DirectApkDownloadOutcome.NetworkFailure).debugReason)
+            assertEquals(3, server.requestCount)
+        }
+
+    @Test
+    fun missingPartFileReusesAlreadyVerifiedFinalApkWithoutExtraNetworkCall() =
+        runTest(UnconfinedTestDispatcher()) {
+            val updatesDir = tempFolder.newFolder("updates_evicted_part_reuse_final")
+            val payload = testPayload(24 * 1024, seed = 45)
+            val expectedHash = sha256Hex(payload)
+
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .body(Buffer().write(payload))
+                    .setHeader("Content-Length", payload.size.toString())
+                    .build(),
+            )
+
+            val downloader = DirectApkDownloader(
+                callFactory = OkHttpClient.Builder().followRedirects(false).build(),
+                updatesDirProvider = { updatesDir },
+                allowedHosts = setOf(server.hostName.lowercase(Locale.ROOT)),
+                allowCleartextForTesting = true,
+                availableSpaceBytesProvider = { 500L * 1024L * 1024L },
+                ioDispatcher = UnconfinedTestDispatcher(),
+            ).apply {
+                beforePromoteHookForTesting = { partFile, finalApkFile ->
+                    // Simulate another process/job already promoting finalApkFile and removing `.part`.
+                    finalApkFile.writeBytes(payload)
+                    partFile.delete()
+                }
+            }
+            val release = AppUpdateReleaseInfo(
+                versionCode = 123,
+                apkUrl = server.url("/releases/wenku8-v2.3.3.123.apk").toString(),
+                sha256 = expectedHash,
+                sizeBytes = payload.size.toLong(),
+            )
+
+            val outcome = downloader.downloadVerifiedApk(release) { _, _ -> }
+            assertTrue("Expected Success reusing verified finalApkFile, got $outcome", outcome is DirectApkDownloadOutcome.Success)
+            assertArrayEquals(payload, (outcome as DirectApkDownloadOutcome.Success).apkFile.readBytes())
+            assertEquals(1, server.requestCount)
+        }
+
+    @Test
+    fun concurrentDownloadsForSameReleaseSerializeCleanlyAndReuseVerifiedApk() = runBlocking {
+        val updatesDir = tempFolder.newFolder("updates_concurrent_mutex")
+        val payload = testPayload(96 * 1024, seed = 55)
+        val expectedHash = sha256Hex(payload)
+
+        server.enqueue(
+            MockResponse.Builder()
+                .code(200)
+                .body(Buffer().write(payload))
+                .setHeader("Content-Length", payload.size.toString())
+                .build(),
+        )
+
+        val firstCallStarted = CompletableDeferred<Unit>()
+        val baseClient = OkHttpClient.Builder().followRedirects(false).build()
+        val delayingCallFactory = Call.Factory { request: Request ->
+            firstCallStarted.complete(Unit)
+            Thread.sleep(60L)
+            baseClient.newCall(request)
+        }
+
+        val downloader = DirectApkDownloader(
+            callFactory = delayingCallFactory,
+            updatesDirProvider = { updatesDir },
+            allowedHosts = setOf(server.hostName.lowercase(Locale.ROOT)),
+            allowCleartextForTesting = true,
+            availableSpaceBytesProvider = { 500L * 1024L * 1024L },
+            ioDispatcher = Dispatchers.IO,
+        )
+        val release = AppUpdateReleaseInfo(
+            versionCode = 124,
+            apkUrl = server.url("/releases/wenku8-v2.3.3.124.apk").toString(),
+            sha256 = expectedHash,
+            sizeBytes = payload.size.toLong(),
+        )
+
+        val job1 = async(Dispatchers.IO) { downloader.downloadVerifiedApk(release) { _, _ -> } }
+        firstCallStarted.await()
+        val job2 = async(Dispatchers.IO) { downloader.downloadVerifiedApk(release) { _, _ -> } }
+
+        val outcome1 = job1.await()
+        val outcome2 = job2.await()
+        assertTrue(outcome1 is DirectApkDownloadOutcome.Success)
+        assertTrue(outcome2 is DirectApkDownloadOutcome.Success)
+        assertArrayEquals(payload, (outcome1 as DirectApkDownloadOutcome.Success).apkFile.readBytes())
+        assertArrayEquals(payload, (outcome2 as DirectApkDownloadOutcome.Success).apkFile.readBytes())
+        assertEquals(
+            "Mutex serialization must allow second caller to reuse verified APK with 0 extra HTTP requests",
+            1,
+            server.requestCount,
+        )
     }
 }

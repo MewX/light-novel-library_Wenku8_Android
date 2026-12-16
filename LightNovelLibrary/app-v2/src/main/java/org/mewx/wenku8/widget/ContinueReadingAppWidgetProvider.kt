@@ -10,16 +10,21 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.view.View
 import android.widget.RemoteViews
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.mewx.wenku8.MainActivity
 import org.mewx.wenku8.R
 import org.mewx.wenku8.Wenku8V2Application
 import org.mewx.wenku8.data.local.db.Wenku8Database
 import org.mewx.wenku8.ui.detail.ReaderLaunchRequest
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 
 /**
@@ -268,6 +273,50 @@ private fun decodeDownsampledWidgetCover(file: File): Bitmap? {
     }.getOrNull()
 }
 
+internal const val WIDGET_UPDATE_TIMEOUT_MS: Long = 8_000L
+
+/**
+ * Executes asynchronous `BroadcastReceiver.goAsync()` work safely inside Android's 10-second
+ * broadcast window (`#280`):
+ * - Bounds suspend work via [withTimeoutOrNull] at [timeoutMs] (default 8 s).
+ * - Arms a parallel deadline watchdog so [onFinish] still fires at [timeoutMs] even if a blocking
+ *   SQLite / Bitmap / Binder call is stalled in kernel I/O under Doze.
+ * - Guarantees [onFinish] executes at most once via [AtomicBoolean] and swallows
+ *   `IllegalStateException: Broadcast already finished` if Android already timed out the broadcast.
+ * - Catches transient background DB/IPC errors cleanly so a widget refresh never crashes the app.
+ */
+internal fun runBoundedAsyncBroadcast(
+    scope: CoroutineScope,
+    timeoutMs: Long = WIDGET_UPDATE_TIMEOUT_MS,
+    onFinish: () -> Unit,
+    work: suspend () -> Unit,
+): Job {
+    val finished = AtomicBoolean(false)
+    fun finishOnceSafely() {
+        if (finished.compareAndSet(false, true)) {
+            runCatching { onFinish() }
+        }
+    }
+    val watchdogJob = scope.launch {
+        delay(timeoutMs)
+        finishOnceSafely()
+    }
+    return scope.launch {
+        try {
+            withTimeoutOrNull(timeoutMs) {
+                work()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            // Best-effort background widget refresh; never crash host process on transient DB/IPC errors.
+        } finally {
+            watchdogJob.cancel()
+            finishOnceSafely()
+        }
+    }
+}
+
 /**
  * Official Android Home-Screen Widget (`4×2` resizable) displaying the user's active light novel
  * cover, chapter progress bar, and 1-tap `继续阅读` deep-link into `UnifiedReaderScreen`.
@@ -282,19 +331,20 @@ class ContinueReadingAppWidgetProvider : AppWidgetProvider() {
         if (appWidgetIds.isEmpty()) return
         val appContext = context.applicationContext
         val application = appContext as? Wenku8V2Application ?: return
-        val pendingResult = goAsync()
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            try {
-                val snapshot = resolveContinueReadingWidgetSnapshot(
-                    database = application.appContainer.database,
-                    internalFilesDir = appContext.filesDir,
-                )
-                val views = buildContinueReadingRemoteViews(appContext, snapshot)
-                for (widgetId in appWidgetIds) {
-                    appWidgetManager.updateAppWidget(widgetId, views)
-                }
-            } finally {
-                pendingResult.finish()
+        val pendingResult: PendingResult? = goAsync()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        runBoundedAsyncBroadcast(
+            scope = scope,
+            timeoutMs = WIDGET_UPDATE_TIMEOUT_MS,
+            onFinish = { pendingResult?.finish() },
+        ) {
+            val snapshot = resolveContinueReadingWidgetSnapshot(
+                database = application.appContainer.database,
+                internalFilesDir = appContext.filesDir,
+            )
+            val views = buildContinueReadingRemoteViews(appContext, snapshot)
+            for (widgetId in appWidgetIds) {
+                runCatching { appWidgetManager.updateAppWidget(widgetId, views) }
             }
         }
     }
@@ -345,7 +395,7 @@ object ContinueReadingWidgetUpdater {
                 action = AppWidgetManager.ACTION_APPWIDGET_UPDATE
                 putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, widgetIds)
             }
-            appContext.sendBroadcast(updateIntent)
+            runCatching { appContext.sendBroadcast(updateIntent) }
         }
     }
 }

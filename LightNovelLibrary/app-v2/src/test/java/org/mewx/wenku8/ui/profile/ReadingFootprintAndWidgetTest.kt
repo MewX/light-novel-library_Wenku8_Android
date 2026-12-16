@@ -17,8 +17,15 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -45,11 +52,13 @@ import org.mewx.wenku8.widget.buildContinueReadingRemoteViews
 import org.mewx.wenku8.widget.buildWidgetLaunchIntent
 import org.mewx.wenku8.widget.parseWidgetReaderLaunchRequest
 import org.mewx.wenku8.widget.resolveContinueReadingWidgetSnapshot
+import org.mewx.wenku8.widget.runBoundedAsyncBroadcast
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.FileOutputStream
 import java.time.LocalDate
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp")
@@ -692,6 +701,85 @@ class ReadingFootprintAndWidgetTest {
             }
         } finally {
             tempFilesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun runBoundedAsyncBroadcast_finishesOnce_swallowsAlreadyFinished_enforcesWatchdog_andCatchesErrors() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            // 1. Normal completion calls onFinish exactly once.
+            val normalFinishes = AtomicInteger(0)
+            var workCompleted = false
+            runBoundedAsyncBroadcast(
+                scope = scope,
+                timeoutMs = 2_000L,
+                onFinish = { normalFinishes.incrementAndGet() },
+            ) {
+                workCompleted = true
+            }.join()
+            assertTrue(workCompleted)
+            assertEquals(1, normalFinishes.get())
+
+            // 2. If Android already finished PendingResult (`Broadcast already finished`), swallow cleanly (#280).
+            val alreadyFinishedAttempts = AtomicInteger(0)
+            runBoundedAsyncBroadcast(
+                scope = scope,
+                timeoutMs = 2_000L,
+                onFinish = {
+                    alreadyFinishedAttempts.incrementAndGet()
+                    throw IllegalStateException("Broadcast already finished")
+                },
+            ) {
+                // Fast no-op work
+            }.join()
+            assertEquals(1, alreadyFinishedAttempts.get())
+
+            // 3a. Cancellable suspend work exceeding timeout is bounded by withTimeoutOrNull and finishes once.
+            val cancellableFinishes = AtomicInteger(0)
+            runBoundedAsyncBroadcast(
+                scope = scope,
+                timeoutMs = 80L,
+                onFinish = { cancellableFinishes.incrementAndGet() },
+            ) {
+                delay(5_000L)
+            }.join()
+            assertEquals(1, cancellableFinishes.get())
+
+            // 3b. Stalled/non-cancellable blocking work exceeding timeout still fires deadline
+            //     watchdog once BEFORE blocked I/O returns, and never calls onFinish twice.
+            val timeoutFinishes = AtomicInteger(0)
+            val watchdogFired = CompletableDeferred<Unit>()
+            val unblockIoLatch = java.util.concurrent.CountDownLatch(1)
+            val stalledJob = runBoundedAsyncBroadcast(
+                scope = scope,
+                timeoutMs = 80L,
+                onFinish = {
+                    timeoutFinishes.incrementAndGet()
+                    watchdogFired.complete(Unit)
+                },
+            ) {
+                // Simulate blocking SQLite / Bitmap / Binder I/O that ignores coroutine cancellation.
+                unblockIoLatch.await(2, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            withTimeout(2_000L) { watchdogFired.await() }
+            assertEquals("Deadline watchdog must finish broadcast once even while I/O is blocked", 1, timeoutFinishes.get())
+            unblockIoLatch.countDown()
+            stalledJob.join()
+            assertEquals("onFinish must still execute at most once after blocked I/O returns", 1, timeoutFinishes.get())
+
+            // 4. Transient DB/Binder exception inside work is caught cleanly and still calls onFinish once.
+            val errorFinishes = AtomicInteger(0)
+            runBoundedAsyncBroadcast(
+                scope = scope,
+                timeoutMs = 2_000L,
+                onFinish = { errorFinishes.incrementAndGet() },
+            ) {
+                throw RuntimeException("Simulated transient SQLite lock error")
+            }.join()
+            assertEquals(1, errorFinishes.get())
+        } finally {
+            scope.cancel()
         }
     }
 }
