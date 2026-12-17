@@ -27,6 +27,9 @@ import {
     Maximize2,
     HardDriveDownload,
     Wifi,
+    Copy,
+    ChevronDown,
+    ChevronUp,
 } from 'lucide-react';
 import {
     SCREENSHOTS,
@@ -103,6 +106,7 @@ const NAV_LINKS = [
     { href: '#features', label: '2.0 特性' },
     { href: '#news', label: '开发日志' },
     { href: '#staff', label: '制作团队' },
+    { href: '#download', label: '下载' },
     { href: '#comments', label: '留言板' },
     { href: '/privacy/', label: '隐私政策' },
 ];
@@ -308,13 +312,7 @@ const Hero = ({ onSelectScreenshot }) => {
                                 从 Play Store 安装
                             </a>
                             <a
-                                href={DIRECT_APK_PATH}
-                                download={LATEST_RELEASE?.fileName || undefined}
-                                title={
-                                    LATEST_RELEASE?.sha256
-                                        ? `直链下载 ${LATEST_RELEASE.fileName} · SHA-256: ${LATEST_RELEASE.sha256}`
-                                        : '下载直装版 APK'
-                                }
+                                href="#download"
                                 className="w-full inline-flex items-center justify-center gap-2 px-4 py-3.5 rounded-full whitespace-nowrap bg-emerald-500/15 text-emerald-800 dark:bg-emerald-400/15 dark:text-emerald-200 border border-emerald-500/30 font-semibold text-sm sm:text-[15px] m3-spring hover:scale-[1.03] hover:rounded-[20px] hover:bg-emerald-600 hover:text-white hover:border-emerald-600 dark:hover:bg-emerald-400 dark:hover:text-slate-950"
                             >
                                 <HardDriveDownload size={18} className="shrink-0" />
@@ -369,19 +367,15 @@ const Hero = ({ onSelectScreenshot }) => {
 
                         {/* Release Status & Archive Metadata Strip */}
                         <div className="mt-5 flex flex-wrap items-center justify-center lg:justify-start gap-x-3.5 gap-y-2 text-xs sm:text-sm text-[var(--md-on-surface-variant)]">
-                            <span
-                                title={
-                                    LATEST_RELEASE?.sha256
-                                        ? `${LATEST_RELEASE.fileName} · SHA-256: ${LATEST_RELEASE.sha256}`
-                                        : undefined
-                                }
-                                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--md-surface-container)] border border-[var(--md-outline-variant)]/80 font-mono text-xs font-medium text-[var(--md-on-surface)]"
+                            <a
+                                href="#download"
+                                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--md-surface-container)] border border-[var(--md-outline-variant)]/80 font-mono text-xs font-medium text-[var(--md-on-surface)] hover:border-emerald-500/50 m3-emphasized"
                             >
                                 <span className="w-2 h-2 rounded-full bg-emerald-500" />
                                 {LATEST_RELEASE?.versionName
                                     ? `最新直装版 v${LATEST_RELEASE.versionName}${DIRECT_APK_SIZE_MB ? ` (${DIRECT_APK_SIZE_MB} MB)` : ''}`
                                     : 'v2.0 正式发布'}
-                            </span>
+                            </a>
                             <span className="opacity-75">
                                 Android 7.0+ · 原位升级保留全部 1.x 数据
                             </span>
@@ -1166,6 +1160,240 @@ const StaffSection = () => (
     </section>
 );
 
+// --- Direct APK Download & Release Notes Section ---
+
+const parseReleaseNotesLines = (rawNotes) => {
+    if (typeof rawNotes !== 'string' || !rawNotes.trim()) return [];
+    return rawNotes
+        .split(/\r?\n/)
+        .map((line) => line.replace(/\s+$/, ''))
+        .filter((line) => line.trim().length > 0)
+        .map((line) => {
+            const trimmed = line.trim();
+            if (/^\s{2,}[-*]\s+/.test(line) || /^\s{2,}\d+\.\s+/.test(line)) {
+                return { kind: 'subitem', text: trimmed.replace(/^[-*]\s+/, '') };
+            }
+            if (/^[-*]\s+/.test(trimmed)) {
+                return { kind: 'item', text: trimmed.replace(/^[-*]\s+/, '') };
+            }
+            return { kind: 'heading', text: trimmed };
+        });
+};
+
+const RELEASE_NOTES_LINES = parseReleaseNotesLines(LATEST_RELEASE?.releaseNotesSc);
+
+const DownloadSection = () => {
+    const [copiedSha, setCopiedSha] = useState(false);
+    const [notesExpanded, setNotesExpanded] = useState(false);
+    const sha256 = LATEST_RELEASE?.sha256 || '';
+    const hasLongNotes = RELEASE_NOTES_LINES.length > 8;
+    const visibleNotes =
+        hasLongNotes && !notesExpanded
+            ? RELEASE_NOTES_LINES.slice(0, 8)
+            : RELEASE_NOTES_LINES;
+
+    const handleCopySha = useCallback(() => {
+        if (!sha256 || typeof navigator === 'undefined' || !navigator.clipboard) return;
+        navigator.clipboard
+            .writeText(sha256)
+            .then(() => {
+                setCopiedSha(true);
+                window.setTimeout(() => setCopiedSha(false), 2000);
+            })
+            .catch(() => {});
+    }, [sha256]);
+
+    return (
+        <section
+            id="download"
+            className="py-20 bg-[var(--md-background)] scroll-mt-20"
+        >
+            <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
+                <div className="flex items-center gap-3 mb-8">
+                    <div className="p-2.5 rounded-2xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                        <HardDriveDownload size={22} />
+                    </div>
+                    <div>
+                        <h2 className="text-2xl sm:text-3xl font-extrabold text-[var(--md-on-surface)]">
+                            获取安装包
+                        </h2>
+                        <p className="text-xs sm:text-sm text-[var(--md-on-surface-variant)]">
+                            Cloudflare 边缘高速直链分发，支持从 1.x 及旧版 2.x 原位无损覆盖升级
+                        </p>
+                    </div>
+                </div>
+
+                <div className="p-6 md:p-8 rounded-[28px] bg-[var(--md-surface)] border border-[var(--md-outline-variant)] shadow-sm space-y-6">
+                    {/* Version Badges & SHA-256 Verification */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 pb-5 border-b border-[var(--md-outline-variant)]/70">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 border border-emerald-500/25 font-mono text-xs font-bold">
+                                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                                {LATEST_RELEASE?.versionName
+                                    ? `v${LATEST_RELEASE.versionName}`
+                                    : 'v2.0'}
+                                {LATEST_RELEASE?.versionCode
+                                    ? ` (Build ${LATEST_RELEASE.versionCode})`
+                                    : ''}
+                            </span>
+                            {DIRECT_APK_SIZE_MB && (
+                                <span className="px-2.5 py-1 rounded-full bg-[var(--md-surface-container)] text-[var(--md-on-surface-variant)] font-mono text-xs">
+                                    {DIRECT_APK_SIZE_MB} MB
+                                </span>
+                            )}
+                            <span className="px-2.5 py-1 rounded-full bg-[var(--md-surface-container)] text-[var(--md-on-surface-variant)] text-xs">
+                                Android 7.0+ · 通用架构
+                            </span>
+                        </div>
+
+                        {sha256 && (
+                            <button
+                                type="button"
+                                onClick={handleCopySha}
+                                title={`点击复制完整 SHA-256: ${sha256}`}
+                                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--md-surface-container)] hover:bg-[var(--md-surface-container-high)] border border-[var(--md-outline-variant)]/80 font-mono text-[11px] text-[var(--md-on-surface-variant)] m3-emphasized cursor-pointer"
+                            >
+                                {copiedSha ? (
+                                    <>
+                                        <Check size={12} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                        <span className="text-emerald-700 dark:text-emerald-300 font-semibold">
+                                            已复制 SHA-256
+                                        </span>
+                                    </>
+                                ) : (
+                                    <>
+                                        <Copy size={12} className="shrink-0" />
+                                        <span>SHA-256: {sha256.slice(0, 12)}…</span>
+                                    </>
+                                )}
+                            </button>
+                        )}
+                    </div>
+
+                    {/* Auto-Synced Release Notes (above final download CTA) */}
+                    {visibleNotes.length > 0 && (
+                        <div className="rounded-2xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline-variant)]/70 p-4 sm:p-5">
+                            <div className="flex items-center justify-between gap-2 mb-3">
+                                <span className="text-xs font-bold uppercase tracking-wider text-[var(--md-primary)]">
+                                    本版本更新说明
+                                </span>
+                                {LATEST_RELEASE?.fileName && (
+                                    <span className="font-mono text-[11px] text-[var(--md-on-surface-variant)] opacity-80 truncate">
+                                        {LATEST_RELEASE.fileName}
+                                    </span>
+                                )}
+                            </div>
+                            <div className="space-y-1.5 text-xs sm:text-sm leading-relaxed text-[var(--md-on-surface-variant)]">
+                                {visibleNotes.map((entry, idx) => {
+                                    if (entry.kind === 'heading') {
+                                        return (
+                                            <p
+                                                key={idx}
+                                                className={`${
+                                                    idx > 0 ? 'pt-2' : ''
+                                                } font-semibold text-[var(--md-on-surface)]`}
+                                            >
+                                                {entry.text}
+                                            </p>
+                                        );
+                                    }
+                                    if (entry.kind === 'subitem') {
+                                        return (
+                                            <p key={idx} className="pl-5 text-xs sm:text-[13px] opacity-90">
+                                                · {entry.text}
+                                            </p>
+                                        );
+                                    }
+                                    return (
+                                        <p key={idx} className="pl-2">
+                                            • {entry.text}
+                                        </p>
+                                    );
+                                })}
+                            </div>
+                            {hasLongNotes && (
+                                <button
+                                    type="button"
+                                    onClick={() => setNotesExpanded((prev) => !prev)}
+                                    className="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-[var(--md-primary)] hover:underline cursor-pointer"
+                                >
+                                    {notesExpanded ? (
+                                        <>
+                                            收起更新说明 <ChevronUp size={14} />
+                                        </>
+                                    ) : (
+                                        <>
+                                            展开全部更新说明（共 {RELEASE_NOTES_LINES.length} 条）{' '}
+                                            <ChevronDown size={14} />
+                                        </>
+                                    )}
+                                </button>
+                            )}
+                        </div>
+                    )}
+
+                    {/* Final Download CTAs */}
+                    <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-3">
+                        <a
+                            href={DIRECT_APK_PATH}
+                            download={LATEST_RELEASE?.fileName || undefined}
+                            title={
+                                sha256
+                                    ? `直链下载 ${LATEST_RELEASE.fileName} · SHA-256: ${sha256}`
+                                    : '下载直装版 APK'
+                            }
+                            className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-full bg-emerald-600 text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400 font-semibold text-sm sm:text-[15px] shadow-lg shadow-emerald-600/20 m3-spring hover:scale-[1.02] hover:rounded-[20px]"
+                        >
+                            <HardDriveDownload size={18} className="shrink-0" />
+                            {LATEST_RELEASE?.versionName
+                                ? `立即下载直装 APK · v${LATEST_RELEASE.versionName}${DIRECT_APK_SIZE_MB ? ` (${DIRECT_APK_SIZE_MB} MB)` : ''}`
+                                : '立即下载直装 APK'}
+                        </a>
+                        <a
+                            href="https://play.google.com/store/apps/details?id=org.mewx.wenku8"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-full bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] font-semibold text-sm sm:text-[15px] m3-spring hover:scale-[1.02] hover:rounded-[20px]"
+                        >
+                            <Download size={17} className="shrink-0" />
+                            从 Play Store 安装
+                        </a>
+                        <a
+                            href="https://github.com/MewX/light-novel-library_Wenku8_Android/releases"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center justify-center gap-1.5 px-4 py-3 rounded-full text-xs sm:text-sm font-medium text-[var(--md-on-surface-variant)] hover:text-[var(--md-primary)] hover:bg-[var(--md-surface-container)] m3-emphasized"
+                        >
+                            GitHub 历史版本
+                            <ExternalLink size={13} className="shrink-0" />
+                        </a>
+                    </div>
+
+                    {/* Installation & Distribution Notes */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 text-xs leading-relaxed text-[var(--md-on-surface-variant)]">
+                        <div className="p-3.5 rounded-2xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline-variant)]/60">
+                            <p className="font-semibold text-[var(--md-on-surface)] mb-1">
+                                安装与无损覆盖升级
+                            </p>
+                            <p>
+                                直装包与旧版使用同一包名与官方签名，可直接覆盖 1.x / 2.x 旧版本并完整保留本地书架、缓存与阅读进度；国产系统首次安装时请在系统提示中允许「安装未知来源应用」。
+                            </p>
+                        </div>
+                        <div className="p-3.5 rounded-2xl bg-[var(--md-surface-container-low)] border border-[var(--md-outline-variant)]/60">
+                            <p className="font-semibold text-[var(--md-on-surface)] mb-1">
+                                直装版与 Play 版说明
+                            </p>
+                            <p>
+                                两者功能与本地备份格式完全互通。直装版不依赖 Google Play 服务，适合国内 Android 手机与墨水屏阅读器；海外或 GMS 设备推荐通过 Play Store 自动托管更新。
+                            </p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+    );
+};
+
 // --- Disqus Comments Section (Preserves existing thread URL & identifier) ---
 
 const DisqusComments = () => {
@@ -1202,7 +1430,7 @@ const DisqusComments = () => {
     }, []);
 
     return (
-        <section id="comments" className="py-20 bg-[var(--md-background)]">
+        <section id="comments" className="py-20 bg-[var(--md-surface-container-low)]">
             <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
                 <div className="flex items-center gap-3 mb-8">
                     <div className="p-2.5 rounded-2xl bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)]">
@@ -1315,6 +1543,7 @@ const App = () => {
                 />
                 <NewsSection onOpenDrawer={() => setIsNewsDrawerOpen(true)} />
                 <StaffSection />
+                <DownloadSection />
                 <DisqusComments />
             </main>
             <Footer />
