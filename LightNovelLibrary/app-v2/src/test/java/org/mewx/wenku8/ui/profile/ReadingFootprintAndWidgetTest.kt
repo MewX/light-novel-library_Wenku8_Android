@@ -2,6 +2,7 @@ package org.mewx.wenku8.ui.profile
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.view.View
 import android.widget.FrameLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -44,14 +45,21 @@ import org.mewx.wenku8.data.local.db.entity.ReadingProgressEntity
 import org.mewx.wenku8.data.local.db.entity.ReadingSessionEntity
 import org.mewx.wenku8.data.local.db.entity.VolumeEntity
 import org.mewx.wenku8.ui.detail.ReaderLaunchRequest
+import org.mewx.wenku8.ui.navigation.Wenku8DeepLinks
 import org.mewx.wenku8.ui.theme.Wenku8ExpressiveTheme
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.mewx.wenku8.widget.ContinueReadingAppWidgetProvider
+import org.mewx.wenku8.widget.ContinueReadingWidgetLayoutMode
 import org.mewx.wenku8.widget.ContinueReadingWidgetSnapshot
 import org.mewx.wenku8.widget.buildContinueReadingRemoteViews
 import org.mewx.wenku8.widget.buildWidgetLaunchIntent
+import org.mewx.wenku8.widget.computeDynamicMultiRowCoverWidthDp
+import org.mewx.wenku8.widget.computeDynamicSingleCoverWidthDp
+import org.mewx.wenku8.widget.decodeWidgetCoverBitmap
 import org.mewx.wenku8.widget.parseWidgetReaderLaunchRequest
+import org.mewx.wenku8.widget.resolveContinueReadingWidgetBooks
 import org.mewx.wenku8.widget.resolveContinueReadingWidgetSnapshot
+import org.mewx.wenku8.widget.resolveWidgetRenderSpec
 import org.mewx.wenku8.widget.runBoundedAsyncBroadcast
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -683,14 +691,17 @@ class ReadingFootprintAndWidgetTest {
                 val inflatedView = remoteViews.apply(context, hostParent)
                 val titleView = inflatedView.findViewById<TextView>(R.id.widget_novel_title)
                 val chapterView = inflatedView.findViewById<TextView>(R.id.widget_chapter_subtitle)
+                val percentView = inflatedView.findViewById<TextView>(R.id.widget_progress_percent)
                 val progressBar = inflatedView.findViewById<ProgressBar>(R.id.widget_progress_bar)
 
                 assertEquals("奥尔克森王国史", titleView.text.toString())
-                assertEquals("第一卷 · 第一章 国境的大河 (75%)", chapterView.text.toString())
+                assertEquals("第一卷 · 第一章 国境的大河", chapterView.text.toString())
+                assertEquals("75%", percentView.text.toString())
                 assertEquals(750, progressBar.progress)
 
-                // Round-trip deep-link Intent -> ReaderLaunchRequest
+                // Round-trip deep-link Intent -> ReaderLaunchRequest (and verify non-collision with share deep links)
                 val deepLinkIntent = buildWidgetLaunchIntent(context, activeSnap)
+                assertNull(Wenku8DeepLinks.parseShareBookIntentAid(deepLinkIntent))
                 val parsedRequest = parseWidgetReaderLaunchRequest(deepLinkIntent)
                 assertNotNull(parsedRequest)
                 assertEquals(4525, parsedRequest!!.aid)
@@ -780,6 +791,244 @@ class ReadingFootprintAndWidgetTest {
             assertEquals(1, errorFinishes.get())
         } finally {
             scope.cancel()
+        }
+    }
+
+    @Test
+    fun continueReadingWidget_responsiveSizingMatrix_adapts2x1Through4x4_andSingleBookTallHero() {
+        // 1. Verify sizing policy across all grid buckets & book counts
+        val spec2x1 = resolveWidgetRenderSpec(widthDp = 140, heightDp = 72, availableBookCount = 4)
+        assertEquals(ContinueReadingWidgetLayoutMode.COMPACT_2X1, spec2x1.mode)
+        assertEquals(1, spec2x1.maxBooks)
+
+        val spec3x1 = resolveWidgetRenderSpec(widthDp = 220, heightDp = 80, availableBookCount = 4)
+        assertEquals(ContinueReadingWidgetLayoutMode.WIDE_1_ROW, spec3x1.mode)
+        assertEquals(false, spec3x1.showWideRowCta)
+
+        val spec4x1 = resolveWidgetRenderSpec(widthDp = 310, heightDp = 80, availableBookCount = 4)
+        assertEquals(ContinueReadingWidgetLayoutMode.WIDE_1_ROW, spec4x1.mode)
+        assertEquals(true, spec4x1.showWideRowCta)
+
+        // Tall widget with ONLY 1 book must switch to dedicated Single-Book Hero layout!
+        val spec2x2Single = resolveWidgetRenderSpec(widthDp = 150, heightDp = 165, availableBookCount = 1)
+        assertEquals(ContinueReadingWidgetLayoutMode.SINGLE_HERO_NARROW, spec2x2Single.mode)
+        assertEquals(1, spec2x2Single.maxBooks)
+
+        val spec4x2Single = resolveWidgetRenderSpec(widthDp = 320, heightDp = 175, availableBookCount = 1)
+        assertEquals(ContinueReadingWidgetLayoutMode.SINGLE_HERO_WIDE, spec4x2Single.mode)
+        assertEquals(1, spec4x2Single.maxBooks)
+
+        // Tall widget with multiple books scales 2 -> 3 -> 4 rows and adds slim header only >= 200dp
+        val spec4x2Multi = resolveWidgetRenderSpec(widthDp = 320, heightDp = 175, availableBookCount = 4)
+        assertEquals(ContinueReadingWidgetLayoutMode.MULTI_BOOK, spec4x2Multi.mode)
+        assertEquals(2, spec4x2Multi.maxBooks)
+        assertEquals(false, spec4x2Multi.showMultiHeader)
+
+        val spec4x3Multi = resolveWidgetRenderSpec(widthDp = 320, heightDp = 250, availableBookCount = 4)
+        assertEquals(ContinueReadingWidgetLayoutMode.MULTI_BOOK, spec4x3Multi.mode)
+        assertEquals(3, spec4x3Multi.maxBooks)
+        assertEquals(true, spec4x3Multi.showMultiHeader)
+
+        val spec4x4Multi = resolveWidgetRenderSpec(widthDp = 320, heightDp = 340, availableBookCount = 4)
+        assertEquals(ContinueReadingWidgetLayoutMode.MULTI_BOOK, spec4x4Multi.mode)
+        assertEquals(4, spec4x4Multi.maxBooks)
+        assertEquals(true, spec4x4Multi.showMultiHeader)
+
+        // Verify dynamic cover width formulas stay in sane proportional bounds
+        assertTrue(computeDynamicSingleCoverWidthDp(spec2x1) in 36f..60f)
+        assertTrue(computeDynamicSingleCoverWidthDp(spec4x2Single) in 72f..135f)
+        assertTrue(computeDynamicMultiRowCoverWidthDp(spec4x3Multi, visibleRowCount = 2) in 32f..68f)
+
+        // 2. Verify appwidget-provider XML declares 2x1 minimum resize bounds & 4x1 default target
+        val widgetInfoXml = File("src/main/res/xml/continue_reading_widget_info.xml").readText()
+        assertTrue(widgetInfoXml.contains("android:minWidth=\"110dp\""))
+        assertTrue(widgetInfoXml.contains("android:minHeight=\"40dp\""))
+        assertTrue(widgetInfoXml.contains("android:minResizeWidth=\"110dp\""))
+        assertTrue(widgetInfoXml.contains("android:minResizeHeight=\"40dp\""))
+        assertTrue(widgetInfoXml.contains("android:targetCellWidth=\"4\""))
+        assertTrue(widgetInfoXml.contains("android:targetCellHeight=\"1\""))
+
+        // 3. Inflate EVERY responsive layout bucket into a real Android View hierarchy!
+        val sampleBooks = (1..4).map { idx ->
+            ContinueReadingWidgetSnapshot.ActiveBook(
+                aid = 1000 + idx,
+                novelTitle = "轻小说测试作品 $idx",
+                vid = idx * 10,
+                volumeTitle = "第${idx}卷",
+                cid = idx * 100 + 1,
+                chapterTitle = "第${idx}章 起点",
+                paragraphIndex = idx * 5,
+                charOffset = 0,
+                progressPermille = idx * 200,
+                localCoverFile = null,
+            )
+        }
+        val host = FrameLayout(context)
+
+        // 2x1 Compact: shows 1 book with concise chapter title (no volume prefix) & no CTA button
+        val compactView = buildContinueReadingRemoteViews(context, sampleBooks, widthDp = 140, heightDp = 72)
+            .apply(context, host)
+        assertEquals("轻小说测试作品 1", compactView.findViewById<TextView>(R.id.widget_novel_title).text.toString())
+        assertEquals("第1章 起点", compactView.findViewById<TextView>(R.id.widget_chapter_subtitle).text.toString())
+        assertEquals("20%", compactView.findViewById<TextView>(R.id.widget_progress_percent).text.toString())
+        assertNull(compactView.findViewById<TextView>(R.id.widget_cta_button))
+
+        // 3x1 Narrow Wide-1-Row: hides CTA pill so progress bar has room
+        val narrowWideView = buildContinueReadingRemoteViews(context, sampleBooks, widthDp = 220, heightDp = 80)
+            .apply(context, host)
+        assertEquals(View.GONE, narrowWideView.findViewById<TextView>(R.id.widget_cta_button).visibility)
+
+        // 4x2 Single-Book Tall Hero (only 1 continue-reading book!)
+        val heroWideView = buildContinueReadingRemoteViews(context, sampleBooks.take(1), widthDp = 320, heightDp = 175)
+            .apply(context, host)
+        assertEquals("轻小说测试作品 1", heroWideView.findViewById<TextView>(R.id.widget_novel_title).text.toString())
+        assertEquals("第1卷 · 第1章 起点", heroWideView.findViewById<TextView>(R.id.widget_chapter_subtitle).text.toString())
+        assertEquals(View.VISIBLE, heroWideView.findViewById<TextView>(R.id.widget_badge_text).visibility)
+        assertEquals(View.VISIBLE, heroWideView.findViewById<TextView>(R.id.widget_cta_button).visibility)
+
+        // 2x2 Single-Book Narrow Tall Hero
+        val heroNarrowView = buildContinueReadingRemoteViews(context, sampleBooks.take(1), widthDp = 150, heightDp = 165)
+            .apply(context, host)
+        assertEquals("轻小说测试作品 1", heroNarrowView.findViewById<TextView>(R.id.widget_novel_title).text.toString())
+        assertEquals(View.VISIBLE, heroNarrowView.findViewById<TextView>(R.id.widget_cta_button).visibility)
+
+        // 4x2 Multi-Book (4 available -> displays top 2 rows, hides header & rows 2..3)
+        val multi4x2View = buildContinueReadingRemoteViews(context, sampleBooks, widthDp = 320, heightDp = 175)
+            .apply(context, host)
+        assertEquals(View.GONE, multi4x2View.findViewById<View>(R.id.widget_multi_header).visibility)
+        assertEquals(View.VISIBLE, multi4x2View.findViewById<View>(R.id.widget_book_row_0).visibility)
+        assertEquals(View.VISIBLE, multi4x2View.findViewById<View>(R.id.widget_book_row_1).visibility)
+        assertEquals(View.GONE, multi4x2View.findViewById<View>(R.id.widget_book_row_2).visibility)
+        assertEquals(View.GONE, multi4x2View.findViewById<View>(R.id.widget_book_row_3).visibility)
+        assertEquals("轻小说测试作品 1", multi4x2View.findViewById<TextView>(R.id.widget_book_title_0).text.toString())
+        assertEquals("轻小说测试作品 2", multi4x2View.findViewById<TextView>(R.id.widget_book_title_1).text.toString())
+        assertEquals("40%", multi4x2View.findViewById<TextView>(R.id.widget_book_percent_1).text.toString())
+
+        // 4x3 Multi-Book with ONLY 2 books -> shows header + 2 equal-weight rows, hides rows 2..3!
+        val multi4x3TwoBooks = buildContinueReadingRemoteViews(context, sampleBooks.take(2), widthDp = 320, heightDp = 250)
+            .apply(context, host)
+        assertEquals(View.VISIBLE, multi4x3TwoBooks.findViewById<View>(R.id.widget_multi_header).visibility)
+        assertEquals(View.VISIBLE, multi4x3TwoBooks.findViewById<View>(R.id.widget_book_row_0).visibility)
+        assertEquals(View.VISIBLE, multi4x3TwoBooks.findViewById<View>(R.id.widget_book_row_1).visibility)
+        assertEquals(View.GONE, multi4x3TwoBooks.findViewById<View>(R.id.widget_book_row_2).visibility)
+        assertEquals(View.GONE, multi4x3TwoBooks.findViewById<View>(R.id.widget_book_divider_2).visibility)
+
+        // 4x4 Multi-Book with 4 books -> shows header + all 4 rows!
+        val multi4x4View = buildContinueReadingRemoteViews(context, sampleBooks, widthDp = 320, heightDp = 340)
+            .apply(context, host)
+        assertEquals(View.VISIBLE, multi4x4View.findViewById<View>(R.id.widget_multi_header).visibility)
+        assertEquals(View.VISIBLE, multi4x4View.findViewById<View>(R.id.widget_book_row_3).visibility)
+        assertEquals("轻小说测试作品 4", multi4x4View.findViewById<TextView>(R.id.widget_book_title_3).text.toString())
+        assertEquals("80%", multi4x4View.findViewById<TextView>(R.id.widget_book_percent_3).text.toString())
+
+        // Empty state hides progress row cleanly
+        val emptyView = buildContinueReadingRemoteViews(context, emptyList(), widthDp = 320, heightDp = 175)
+            .apply(context, host)
+        assertEquals(View.GONE, emptyView.findViewById<View>(R.id.widget_progress_row).visibility)
+    }
+
+    @Test
+    fun continueReadingWidget_multiBookResolver_computesWholeBookProgress_distinctIntents_andRoundedCover() = runBlocking {
+        val tempRoot = File(context.cacheDir, "widget_multi_test_files").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        try {
+            // Seed 3 novels with distinct timestamps; novel 5101 has 4 chapters (at chapter 2 @ 50% -> 38% whole book!)
+            database.novelDao().upsertNovels(
+                listOf(
+                    NovelEntity(aid = 5101, title = "狼与香辛料", author = "支仓冻砂", inBookshelf = true),
+                    NovelEntity(aid = 5102, title = "败北女角太多了！", author = "雨森焚火", inBookshelf = true),
+                    NovelEntity(aid = 5103, title = "奇诺之旅", author = "时雨泽惠一", inBookshelf = true),
+                ),
+            )
+            database.tocDao().upsertVolumes(
+                listOf(VolumeEntity(aid = 5101, vid = 10, volumeTitle = "第一卷", volumeOrder = 0)),
+            )
+            database.tocDao().upsertChapters(
+                listOf(
+                    ChapterEntity(cid = 101, aid = 5101, vid = 10, chapterTitle = "序章", chapterOrder = 0),
+                    ChapterEntity(cid = 102, aid = 5101, vid = 10, chapterTitle = "第一幕", chapterOrder = 1),
+                    ChapterEntity(cid = 103, aid = 5101, vid = 10, chapterTitle = "第二幕", chapterOrder = 2),
+                    ChapterEntity(cid = 104, aid = 5101, vid = 10, chapterTitle = "终幕", chapterOrder = 3),
+                ),
+            )
+            database.readingProgressDao().upsertProgressList(
+                listOf(
+                    ReadingProgressEntity(
+                        aid = 5101,
+                        vid = 10,
+                        cid = 102,
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一幕",
+                        paragraphIndex = 8,
+                        charOffset = 0,
+                        progressPermille = 500, // 1.5 / 4.0 = 375 permille -> 38%
+                        updatedAtMs = 3_000L,
+                    ),
+                    ReadingProgressEntity(
+                        aid = 5102,
+                        vid = 20,
+                        cid = 201,
+                        volumeTitle = "第二卷",
+                        chapterTitle = "第一章",
+                        paragraphIndex = 12,
+                        charOffset = 4,
+                        progressPermille = 600,
+                        updatedAtMs = 2_000L,
+                    ),
+                    ReadingProgressEntity(
+                        aid = 5103,
+                        vid = 30,
+                        cid = 301,
+                        volumeTitle = "第三卷",
+                        chapterTitle = "某国之旅",
+                        paragraphIndex = 3,
+                        charOffset = 0,
+                        progressPermille = 250,
+                        updatedAtMs = 1_000L,
+                    ),
+                ),
+            )
+
+            // Seed a real local cover JPEG for 5101 under `saves/imgs/5101.jpg`
+            val coverFile = File(tempRoot, "saves/imgs/5101.jpg").apply { parentFile?.mkdirs() }
+            val rawBmp = Bitmap.createBitmap(200, 300, Bitmap.Config.ARGB_8888)
+            FileOutputStream(coverFile).use { out -> rawBmp.compress(Bitmap.CompressFormat.JPEG, 90, out) }
+            rawBmp.recycle()
+
+            val books = resolveContinueReadingWidgetBooks(
+                database = database,
+                assetRoots = listOf(tempRoot),
+                maxBooks = 4,
+            )
+            assertEquals(listOf(5101, 5102, 5103), books.map { it.aid })
+            assertEquals(375, books[0].progressPermille)
+            assertEquals("38%", books[0].progressPercentLabel)
+            assertNotNull(books[0].localCoverFile)
+
+            // Distinct Intent URIs guarantee multi-book PendingIntents never collide!
+            val intent1 = buildWidgetLaunchIntent(context, books[0])
+            val intent2 = buildWidgetLaunchIntent(context, books[1])
+            assertTrue("Multi-book launch intents must have distinct data URIs", intent1.data != intent2.data)
+            assertNull(Wenku8DeepLinks.parseShareBookIntentAid(intent1))
+            assertEquals(5101, parseWidgetReaderLaunchRequest(intent1)?.aid)
+            assertEquals(5102, parseWidgetReaderLaunchRequest(intent2)?.aid)
+
+            // Rounded aspect-cropped bitmap decode produces exact requested dimensions cleanly
+            val cropped = decodeWidgetCoverBitmap(
+                localCoverFile = books[0].localCoverFile,
+                aid = 5101,
+                targetW = 96,
+                targetH = 136,
+                cornerRadiusPx = 12f,
+            )
+            assertNotNull(cropped)
+            assertEquals(96, cropped!!.width)
+            assertEquals(136, cropped.height)
+            cropped.recycle()
+        } finally {
+            tempRoot.deleteRecursively()
         }
     }
 }

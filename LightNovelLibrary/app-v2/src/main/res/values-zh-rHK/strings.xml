@@ -654,8 +654,10 @@
     <string name="footprint_bookmarks_delete_desc">刪除書籤</string>
 
     <string name="widget_continue_reading_label">輕小說文庫 · 繼續閱讀</string>
-    <string name="widget_continue_reading_description">在桌面顯示最近閱讀的輕小說封面、章節進度，一鍵直達閱讀器斷點續讀</string>
+    <string name="widget_continue_reading_description">在桌面顯示最近閱讀的輕小說封面與進度，支援 2×1 精簡卡片及拉高顯示多本書籍，一鍵直達閱讀器</string>
     <string name="widget_continue_badge">繼續閱讀 · 輕小說文庫</string>
+    <string name="widget_continue_short_badge">繼續閱讀</string>
+    <string name="widget_continue_open_shelf_short">書架</string>
     <string name="widget_continue_empty_title">輕小說文庫</string>
     <string name="widget_continue_empty_subtitle">點此開啟本地書架或探索最新輕小說</string>
     <string name="widget_continue_action_resume">繼續閱讀</string>

@@ -121,6 +121,29 @@ interface ReadingProgressDao {
     )
     suspend fun getMostRecentHistoryWithNovel(): ReadingHistoryWithNovel?
 
+    @Query(
+        """
+        SELECT
+            rp.aid AS aid,
+            rp.vid AS vid,
+            rp.cid AS cid,
+            rp.volume_title AS volume_title,
+            rp.chapter_title AS chapter_title,
+            rp.paragraph_index AS paragraph_index,
+            rp.char_offset AS char_offset,
+            rp.progress_permille AS progress_permille,
+            rp.updated_at_ms AS updated_at_ms,
+            n.title AS novel_title,
+            n.author AS novel_author,
+            n.in_bookshelf AS in_bookshelf
+        FROM reading_progress rp
+        INNER JOIN novels n ON n.aid = rp.aid
+        ORDER BY rp.updated_at_ms DESC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getRecentHistoryWithNovels(limit: Int = 4): List<ReadingHistoryWithNovel>
+
     @Query("SELECT * FROM reading_progress")
     fun observeAllProgress(): Flow<List<ReadingProgressEntity>>
 

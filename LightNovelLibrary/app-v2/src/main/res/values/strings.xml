@@ -654,8 +654,10 @@
     <string name="footprint_bookmarks_delete_desc">删除书签</string>
 
     <string name="widget_continue_reading_label">轻小说文库 · 继续阅读</string>
-    <string name="widget_continue_reading_description">在桌面展示最近阅读的轻小说封面、章节进度，一键直达阅读器断点续读</string>
+    <string name="widget_continue_reading_description">在桌面展示最近阅读的轻小说封面与进度，支持 2×1 精简卡片及拉高展示多本书籍，一键直达阅读器</string>
     <string name="widget_continue_badge">继续阅读 · 轻小说文库</string>
+    <string name="widget_continue_short_badge">继续阅读</string>
+    <string name="widget_continue_open_shelf_short">书架</string>
     <string name="widget_continue_empty_title">轻小说文库</string>
     <string name="widget_continue_empty_subtitle">点此打开本地书架或发现最新轻小说</string>
     <string name="widget_continue_action_resume">继续阅读</string>
