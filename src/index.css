@@ -106,7 +106,7 @@ body {
 
 /* Expressive spring transition helper */
 .m3-spring {
-  transition-property: transform, background-color, border-color, color, box-shadow, opacity, border-radius;
+  transition-property: transform, background-color, border-color, color, box-shadow, opacity;
   transition-duration: 320ms;
   transition-timing-function: var(--md-motion-spring);
 }

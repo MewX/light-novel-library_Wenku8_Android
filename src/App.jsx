@@ -306,14 +306,14 @@ const Hero = ({ onSelectScreenshot }) => {
                                 href="https://play.google.com/store/apps/details?id=org.mewx.wenku8"
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="w-full inline-flex items-center justify-center gap-2 px-4 py-3.5 rounded-full whitespace-nowrap bg-[var(--md-primary)] text-[var(--md-on-primary)] font-semibold text-sm sm:text-[15px] shadow-lg shadow-blue-600/25 m3-spring hover:scale-[1.03] hover:rounded-[20px]"
+                                className="w-full inline-flex items-center justify-center gap-2 px-4 py-3.5 rounded-full whitespace-nowrap bg-[var(--md-primary)] text-[var(--md-on-primary)] font-semibold text-sm sm:text-[15px] shadow-lg shadow-blue-600/25 m3-spring hover:scale-[1.03]"
                             >
                                 <Download size={18} className="shrink-0" />
                                 从 Play Store 安装
                             </a>
                             <a
                                 href="#download"
-                                className="w-full inline-flex items-center justify-center gap-2 px-4 py-3.5 rounded-full whitespace-nowrap bg-emerald-500/15 text-emerald-800 dark:bg-emerald-400/15 dark:text-emerald-200 border border-emerald-500/30 font-semibold text-sm sm:text-[15px] m3-spring hover:scale-[1.03] hover:rounded-[20px] hover:bg-emerald-600 hover:text-white hover:border-emerald-600 dark:hover:bg-emerald-400 dark:hover:text-slate-950"
+                                className="w-full inline-flex items-center justify-center gap-2 px-4 py-3.5 rounded-full whitespace-nowrap bg-emerald-500/15 text-emerald-800 dark:bg-emerald-400/15 dark:text-emerald-200 border border-emerald-500/30 font-semibold text-sm sm:text-[15px] m3-spring hover:scale-[1.03] hover:bg-emerald-600 hover:text-white hover:border-emerald-600 dark:hover:bg-emerald-400 dark:hover:text-slate-950"
                             >
                                 <HardDriveDownload size={18} className="shrink-0" />
                                 下载直装 APK
@@ -1041,7 +1041,7 @@ const NewsSection = ({ onOpenDrawer }) => {
                     <button
                         type="button"
                         onClick={onOpenDrawer}
-                        className="group inline-flex items-center gap-2.5 px-8 py-4 rounded-full bg-[var(--md-primary)] text-[var(--md-on-primary)] text-base font-bold shadow-lg shadow-blue-600/20 m3-spring hover:scale-[1.03] hover:rounded-[20px] cursor-pointer"
+                        className="group inline-flex items-center gap-2.5 px-8 py-4 rounded-full bg-[var(--md-primary)] text-[var(--md-on-primary)] text-base font-bold shadow-lg shadow-blue-600/20 m3-spring hover:scale-[1.03] cursor-pointer"
                     >
                         查看完整更新记录（共 {BLOG_POSTS.length} 条）
                         <ArrowRight
@@ -1342,7 +1342,7 @@ const DownloadSection = () => {
                                     ? `直链下载 ${LATEST_RELEASE.fileName} · SHA-256: ${sha256}`
                                     : '下载直装版 APK'
                             }
-                            className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-full bg-emerald-600 text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400 font-semibold text-sm sm:text-[15px] shadow-lg shadow-emerald-600/20 m3-spring hover:scale-[1.02] hover:rounded-[20px]"
+                            className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-full bg-emerald-600 text-white hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400 font-semibold text-sm sm:text-[15px] shadow-lg shadow-emerald-600/20 m3-spring hover:scale-[1.02]"
                         >
                             <HardDriveDownload size={18} className="shrink-0" />
                             {LATEST_RELEASE?.versionName
@@ -1353,7 +1353,7 @@ const DownloadSection = () => {
                             href="https://play.google.com/store/apps/details?id=org.mewx.wenku8"
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-full bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] font-semibold text-sm sm:text-[15px] m3-spring hover:scale-[1.02] hover:rounded-[20px]"
+                            className="inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-full bg-[var(--md-primary-container)] text-[var(--md-on-primary-container)] font-semibold text-sm sm:text-[15px] m3-spring hover:scale-[1.02]"
                         >
                             <Download size={17} className="shrink-0" />
                             从 Play Store 安装
