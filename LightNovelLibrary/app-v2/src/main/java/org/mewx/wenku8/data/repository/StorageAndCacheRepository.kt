@@ -144,6 +144,7 @@ class StorageAndCacheRepository(
         const val CUSTOM_DIR_NAME: String = "custom"
         const val IMGS_DIR_NAME: String = "imgs"
         const val SAVES_DIR_NAME: String = "saves"
+        const val NOVEL_DIR_NAME: String = "novel"
 
         /**
          * Validates TrueType / OpenType / TrueType Collection magic headers:
@@ -209,10 +210,13 @@ class StorageAndCacheRepository(
          * Shared reference-safe chapter cache cleaner used by [StorageAndCacheRepository],
          * [BookshelfRepository], and `NovelDetailScreen`.
          *
-         * Deletes `chapter_contents` rows for [cids] in SQLite-safe chunks, purges offline/cached
-         * illustrations that are no longer referenced by any remaining cached chapter, and
-         * optionally removes stray non-bookshelf cover files once a non-bookshelf novel has zero
-         * remaining cached chapters. Never modifies reading progress, bookmarks, or shelf entries.
+         * Deletes `chapter_contents` rows for [cids] in SQLite-safe chunks, removes any migrated
+         * legacy v1 XML copies (`filesDir/saves/novel/{cid}.xml`) inside the app-private primary
+         * root so cleared chapters free disk space and are never flagged as unmigrated again
+         * (#282), purges offline/cached illustrations that are no longer referenced by any
+         * remaining cached chapter, and optionally removes stray non-bookshelf cover files once a
+         * non-bookshelf novel has zero remaining cached chapters. Never modifies external fallback
+         * `/sdcard/wenku8` files, reading progress, bookmarks, or shelf entries.
          */
         internal suspend fun clearCachedChaptersInternal(
             database: Wenku8Database,
@@ -231,6 +235,7 @@ class StorageAndCacheRepository(
             val metaRows = database.chapterContentDao().getCachedChapterCacheMetaByCids(targetCids)
             if (metaRows.isEmpty()) return CustomCacheCleanResult()
 
+            val deletedCids = metaRows.map { it.cid }
             val affectedAids = metaRows.mapTo(LinkedHashSet()) { it.aid }
             val reclaimedTextBytes = metaRows.sumOf { it.byteLength.coerceAtLeast(0).toLong() }
             val candidateImageUrls = LinkedHashSet<String>()
@@ -241,10 +246,19 @@ class StorageAndCacheRepository(
             }
 
             val deletedChapters = database.chapterContentDao()
-                .deleteChapterContentsByCids(metaRows.map { it.cid })
+                .deleteChapterContentsByCids(deletedCids)
 
             var deletedFileCount = 0
             var reclaimedFileBytes = 0L
+
+            assetRoots.firstOrNull()?.let { primaryInternalRoot ->
+                val (legacyXmlCount, legacyXmlBytes) = purgeLegacyChapterXmlFiles(
+                    cids = deletedCids,
+                    primaryInternalRoot = primaryInternalRoot,
+                )
+                deletedFileCount += legacyXmlCount
+                reclaimedFileBytes += legacyXmlBytes
+            }
 
             if (candidateImageUrls.isNotEmpty() && (assetRoots.isNotEmpty() || cacheRoot != null || appContext != null)) {
                 val stillLiveFileNames = buildLiveImageFileNameSet(database)
@@ -299,6 +313,36 @@ class StorageAndCacheRepository(
                 reclaimedBytes = reclaimedTextBytes + reclaimedFileBytes,
                 purgedCoverCount = purgedCovers,
             )
+        }
+
+        /**
+         * Deletes app-private legacy v1 chapter XML copies (`filesDir/saves/novel/{cid}.xml`)
+         * corresponding to chapters explicitly removed from Room `chapter_contents` (#282).
+         *
+         * Strictly scoped to [primaryInternalRoot] (`context.filesDir`) so external shared-storage
+         * fallback trees (`/sdcard/wenku8/`) are never modified.
+         */
+        internal suspend fun purgeLegacyChapterXmlFiles(
+            cids: Collection<Int>,
+            primaryInternalRoot: File,
+        ): Pair<Int, Long> {
+            val legacyNovelDir = File(File(primaryInternalRoot, SAVES_DIR_NAME), NOVEL_DIR_NAME)
+            if (!legacyNovelDir.isDirectory) return 0 to 0L
+            var count = 0
+            var bytes = 0L
+            for (cid in cids) {
+                currentCoroutineContext().ensureActive()
+                if (cid <= 0) continue
+                val candidate = File(legacyNovelDir, "$cid.xml")
+                if (candidate.isFile) {
+                    val len = candidate.length().coerceAtLeast(0L)
+                    if (runCatching { candidate.delete() }.getOrDefault(false)) {
+                        count++
+                        bytes += len
+                    }
+                }
+            }
+            return count to bytes
         }
 
         private fun measureImageFilesOnDisk(
@@ -420,8 +464,25 @@ class StorageAndCacheRepository(
             }
         }
 
-        // 3. Prune non-bookshelf transient novel metadata rows
+        // 3. Prune non-bookshelf transient novel metadata rows (and any app-private legacy chapter
+        //    XML copies whose `chapter_contents` rows are cascade-deleted with those novels, #282).
+        val prunableAids = database.novelDao().getPrunableNonBookshelfNovelIds()
+        val cascadeDeletedCids = if (prunableAids.isNotEmpty()) {
+            database.chapterContentDao().getCachedChapterIdsForNovels(prunableAids)
+        } else {
+            emptyList()
+        }
         val prunedRows = database.novelDao().deleteAllNonBookshelfNovels()
+        if (cascadeDeletedCids.isNotEmpty()) {
+            assetRootsProvider().firstOrNull()?.let { primaryInternalRoot ->
+                val (legacyXmlCount, legacyXmlBytes) = purgeLegacyChapterXmlFiles(
+                    cids = cascadeDeletedCids,
+                    primaryInternalRoot = primaryInternalRoot,
+                )
+                deletedCount += legacyXmlCount
+                reclaimedBytes += legacyXmlBytes
+            }
+        }
 
         CacheCleanSummary(
             deletedFileCount = deletedCount,

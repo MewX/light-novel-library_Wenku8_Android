@@ -30,6 +30,8 @@ import org.mewx.wenku8.data.local.db.entity.ReadingProgressEntity
 import org.mewx.wenku8.data.local.db.entity.SearchHistoryEntity
 import org.mewx.wenku8.data.local.db.entity.VolumeEntity
 import org.mewx.wenku8.data.local.preferences.UserPreferencesRepository
+import org.mewx.wenku8.data.repository.CustomCacheCleanRequest
+import org.mewx.wenku8.data.repository.StorageAndCacheRepository
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -788,5 +790,113 @@ class LegacyV1StorageMigratorTest {
                 releaseLatch.countDown()
                 appScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
             }
+        }
+
+    @Test
+    fun clearingMigratedChaptersDeletesAppPrivateLegacyXmlsAndPreventsFalseMigrationGap() =
+        runTest(UnconfinedTestDispatcher()) {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val internalFilesDir = tempFolder.newFolder("clear_legacy_internal_files")
+            val externalFallbackDir = tempFolder.newFolder("clear_legacy_external_fallback")
+            val cacheDir = tempFolder.newFolder("clear_legacy_cache")
+
+            val savesDir = File(internalFilesDir, "saves").apply { mkdirs() }
+            val introDir = File(savesDir, "intro").apply { mkdirs() }
+            val novelDir = File(savesDir, "novel").apply { mkdirs() }
+            val externalNovelDir = File(externalFallbackDir, "saves/novel").apply { mkdirs() }
+
+            File(savesDir, "bookshelf_local.wk8").writeText("1306")
+            File(introDir, "1306-intro.xml").writeText(
+                """
+                <metadata>
+                <data name="Title" aid="1306"><![CDATA[奇诺之旅]]></data>
+                <data name="Author" value="时雨泽惠一"/>
+                </metadata>
+                """.trimIndent(),
+            )
+            File(introDir, "1306-volume.xml").writeText(
+                """
+                <package>
+                <volume vid="41000"><![CDATA[第一卷]]>
+                <chapter cid="41001"><![CDATA[第一章]]></chapter>
+                <chapter cid="41002"><![CDATA[第二章]]></chapter>
+                <chapter cid="41003"><![CDATA[第三章]]></chapter>
+                <chapter cid="41004"><![CDATA[第四章]]></chapter>
+                </volume>
+                </package>
+                """.trimIndent(),
+            )
+            val xml41001 = File(novelDir, "41001.xml").apply { writeText("第一章正文内容") }
+            val xml41002 = File(novelDir, "41002.xml").apply { writeText("第二章正文内容") }
+            val xml41003 = File(novelDir, "41003.xml").apply { writeText("第三章正文内容") }
+            val externalXml41001 = File(externalNovelDir, "41001.xml").apply { writeText("外部存储副本") }
+
+            val prefsRepo = UserPreferencesRepository(
+                PreferenceDataStoreFactory.create(scope = backgroundScope) {
+                    tempFolder.newFile("clear_legacy_prefs.preferences_pb")
+                },
+            )
+            val migrator = LegacyV1StorageMigrator(database, prefsRepo)
+            val coordinator = LegacyMigrationCoordinator(
+                appContext = context,
+                applicationScope = backgroundScope,
+                migrator = migrator,
+                userPreferencesRepository = prefsRepo,
+                assetRootsProvider = { listOf(internalFilesDir) },
+            )
+
+            // 1. Complete initial internal migration -> all 3 chapters migrated, zero gap reported.
+            coordinator.runAutomaticInternalMigrationCheck()
+            assertEquals(3, database.chapterContentDao().getCachedChapterIdsForNovel(1306).size)
+            val syncedGap = migrator.inspectMigrationGap(InternalFileSaveSource(internalFilesDir))
+            assertEquals(0, syncedGap.missingOfflineChapterCount)
+            assertFalse(syncedGap.hasAnyRecoverableGapForManualImport)
+
+            // Seed an unmigrated legacy XML (41004.xml, NOT in Room) to verify cache clear never
+            // deletes unmigrated legacy files!
+            val unmigratedXml41004 = File(novelDir, "41004.xml").apply { writeText("尚未迁移的第四章") }
+
+            val storageRepo = StorageAndCacheRepository(
+                database = database,
+                cacheRootProvider = { cacheDir },
+                assetRootsProvider = { listOf(internalFilesDir, externalFallbackDir) },
+                ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            )
+
+            // 2. Delete chapter 41001 via Custom Cache Clean -> deletes Room row & app-private
+            //    saves/novel/41001.xml, while keeping external /sdcard/wenku8 copy untouched!
+            val expectedXml41001Bytes = xml41001.length()
+            val customCleanRes = storageRepo.runCustomCacheClean(
+                CustomCacheCleanRequest(selectedChapterCids = setOf(41001, 41004)),
+            )
+            assertEquals(1, customCleanRes.deletedChaptersCount)
+            assertEquals(1, customCleanRes.deletedFileCount)
+            assertTrue(customCleanRes.reclaimedBytes >= expectedXml41001Bytes)
+            assertNull(database.chapterContentDao().getChapterHeader(41001))
+            assertFalse("App-private legacy XML must be removed on cache clear (#282)", xml41001.exists())
+            assertTrue("External fallback XML must never be modified", externalXml41001.exists())
+            assertTrue("Unmigrated legacy XML not in Room must remain untouched", unmigratedXml41004.exists())
+            assertTrue("Unselected chapter XML must remain untouched", xml41002.exists())
+            assertTrue("Unselected chapter XML must remain untouched", xml41003.exists())
+
+            // 3. Delete chapter 41002 via direct single-chapter clear, and remove the unmigrated fixture.
+            unmigratedXml41004.delete()
+            val singleClearRes = storageRepo.clearCachedChapters(listOf(41002))
+            assertEquals(1, singleClearRes.deletedChaptersCount)
+            assertFalse("App-private legacy XML must be removed on single-chapter clear (#282)", xml41002.exists())
+            assertTrue("Remaining cached chapter XML must stay", xml41003.exists())
+
+            // 4. Re-scanning internal storage reports ZERO missing chapters and manual recovery
+            //    does NOT resurrect 41001 or 41002!
+            val gapAfterClean = migrator.inspectMigrationGap(InternalFileSaveSource(internalFilesDir))
+            assertEquals(0, gapAfterClean.missingOfflineChapterCount)
+            assertFalse(gapAfterClean.hasAnyRecoverableGapForManualImport)
+
+            val manualReport = migrator.migrateFromSource(
+                source = InternalFileSaveSource(internalFilesDir),
+                mode = LegacyMigrationMode.MANUAL_IMPORT,
+            )
+            assertEquals(0, manualReport.migratedChaptersCount)
+            assertEquals(listOf(41003), database.chapterContentDao().getCachedChapterIdsForNovel(1306))
         }
 }

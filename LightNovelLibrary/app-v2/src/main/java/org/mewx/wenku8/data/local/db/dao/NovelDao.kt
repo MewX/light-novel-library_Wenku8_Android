@@ -197,6 +197,17 @@ interface NovelDao {
 
     @Query(
         """
+        SELECT aid FROM novels
+        WHERE in_bookshelf = 0
+          AND aid NOT IN (SELECT aid FROM reading_progress)
+          AND aid NOT IN (SELECT DISTINCT aid FROM bookmarks_notes)
+          AND aid NOT IN (SELECT DISTINCT aid FROM review_drafts)
+        """,
+    )
+    suspend fun getPrunableNonBookshelfNovelIds(): List<Int>
+
+    @Query(
+        """
         SELECT COUNT(*) FROM novels
         WHERE in_bookshelf = 0
           AND aid NOT IN (SELECT aid FROM reading_progress)

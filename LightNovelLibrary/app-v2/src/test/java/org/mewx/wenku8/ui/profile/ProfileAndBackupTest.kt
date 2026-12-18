@@ -2759,10 +2759,39 @@ class ProfileAndBackupTest {
             try {
                 val cacheDir = tempFolder.newFolder("safety_cache_root")
                 val filesDir = tempFolder.newFolder("safety_files_root")
+                val legacyNovelDir = File(filesDir, "saves/novel").apply { mkdirs() }
 
                 db.novelDao().upsertNovel(NovelEntity(aid = 2002, title = "纯临时浏览作品", inBookshelf = false))
                 db.novelDao().upsertNovel(NovelEntity(aid = 2003, title = "非书架但有进度", inBookshelf = false))
                 db.novelDao().upsertNovel(NovelEntity(aid = 2004, title = "非书架但有书签", inBookshelf = false))
+                db.chapterContentDao().upsertChapterContents(
+                    listOf(
+                        ChapterContentEntity(
+                            cid = 20021,
+                            aid = 2002,
+                            contentLang = "SC",
+                            contentText = "临时浏览缓存章节",
+                            byteLength = 24,
+                            imageUrlsJson = "[]",
+                            imageCount = 0,
+                            sha256Checksum = "t20021",
+                            downloadedAtMs = 1_000L,
+                        ),
+                        ChapterContentEntity(
+                            cid = 30001,
+                            aid = 2003,
+                            contentLang = "SC",
+                            contentText = "有进度书籍缓存章节",
+                            byteLength = 27,
+                            imageUrlsJson = "[]",
+                            imageCount = 0,
+                            sha256Checksum = "t30001",
+                            downloadedAtMs = 1_000L,
+                        ),
+                    ),
+                )
+                val transientLegacyXml = File(legacyNovelDir, "20021.xml").apply { writeText("旧版临时缓存正文") }
+                val protectedLegacyXml = File(legacyNovelDir, "30001.xml").apply { writeText("旧版受保护正文") }
 
                 db.readingProgressDao().upsertProgress(
                     ReadingProgressEntity(
@@ -2805,8 +2834,11 @@ class ProfileAndBackupTest {
                 val summary = repo.runFastCacheClean()
                 assertEquals(1, summary.prunedTransientNovelRows)
                 assertNull("Pure transient browse row should be pruned", db.novelDao().getNovelByAid(2002))
+                assertNull("Cascade-deleted transient chapter should be gone", db.chapterContentDao().getChapterHeader(20021))
+                assertFalse("Cascade-deleted transient chapter's private legacy XML must be purged (#282)", transientLegacyXml.exists())
                 assertNotNull("Non-bookshelf novel with reading progress MUST survive fast clean", db.novelDao().getNovelByAid(2003))
                 assertNotNull("Reading progress MUST survive fast clean", db.readingProgressDao().getProgressForNovel(2003))
+                assertTrue("Protected novel's legacy XML must remain untouched", protectedLegacyXml.exists())
                 assertNotNull("Non-bookshelf novel with bookmarks MUST survive fast clean", db.novelDao().getNovelByAid(2004))
                 assertEquals(1, db.bookmarkNoteDao().observeTotalBookmarkNoteCount().first())
             } finally {

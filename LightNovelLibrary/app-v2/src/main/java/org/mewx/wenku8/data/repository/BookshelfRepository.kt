@@ -1059,9 +1059,6 @@ class BookshelfRepository(
 
         database.withTransaction {
             database.novelDao().removeNovelsFromBookshelf(targetAids)
-            if (deleteOfflineCache) {
-                database.chapterContentDao().deleteChapterContentsForNovels(targetAids)
-            }
 
             val existingLedgerEntries = ledgerDao.getEntriesForAids(targetAids)
             if (removeFromCloudIfSignedIn) {
@@ -1105,6 +1102,20 @@ class BookshelfRepository(
                         expectedState = CloudBookcaseLedgerEntity.STATE_PENDING_ADD,
                     )
                 }
+            }
+        }
+        if (deleteOfflineCache) {
+            val cachedCids = database.chapterContentDao().getCachedChapterIdsForNovels(targetAids)
+            if (cachedCids.isNotEmpty()) {
+                StorageAndCacheRepository.clearCachedChaptersInternal(
+                    database = database,
+                    cids = cachedCids,
+                    assetRoots = assetRootsProvider(),
+                    cacheRoot = cacheRootProvider(),
+                    appContext = appContext,
+                    purgeNonBookshelfCoverIfEmptied = true,
+                    coverUrlProvider = catalogGateway::resolveCoverUrl,
+                )
             }
         }
         org.mewx.wenku8.util.AnalyticsTracker.logBookshelfRemove(

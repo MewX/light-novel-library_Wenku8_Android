@@ -733,7 +733,8 @@ class BookshelfScreenAndSyncTest {
                 val savedIllust = File(tempFilesDir, "saves/imgs/$legacyName")
                 assertTrue("Smart update must persist offline illustration into saves/imgs/", savedIllust.isFile)
 
-                // Also seed a matching Artbook cache file AND an unrelated book's offline illustration
+                // Also seed a matching Artbook cache file, app-private legacy XMLs, an external fallback XML,
+                // and an unrelated book's offline illustration + legacy XML.
                 val artbookIllust = File(tempCacheDir, "artbook_images/$legacyName").apply {
                     parentFile?.mkdirs()
                     writeBytes(validJpeg)
@@ -741,14 +742,64 @@ class BookshelfScreenAndSyncTest {
                 val otherBookIllust = File(tempFilesDir, "saves/imgs/pictures999999.jpg").apply {
                     writeBytes(validJpeg)
                 }
+                val legacyNovelDir = File(tempFilesDir, "saves/novel").apply { mkdirs() }
+                val legacyXml501 = File(legacyNovelDir, "501.xml").apply { writeText("旧版第一章") }
+                val legacyXml502 = File(legacyNovelDir, "502.xml").apply { writeText("旧版插图章") }
+                val otherBookLegacyXml = File(legacyNovelDir, "9999.xml").apply { writeText("其他书章节") }
+                val externalFallbackDir = File(tempRoot, "external_fallback").apply { mkdirs() }
+                val externalLegacyXml501 = File(externalFallbackDir, "saves/novel/501.xml").apply {
+                    parentFile?.mkdirs()
+                    writeText("外部目录副本")
+                }
 
-                // 2. Clearing cached chapters for novel 1749 must delete SQLite rows AND local image files!
-                repository.clearCachedChaptersForNovels(listOf(1749))
+                val multiRootRepo = BookshelfRepository(
+                    database = database,
+                    catalogGateway = gateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    assetRootsProvider = { listOf(tempFilesDir, externalFallbackDir) },
+                    cacheRootProvider = { tempCacheDir },
+                )
+
+                // 2. Clearing cached chapters for novel 1749 must delete SQLite rows, local image files,
+                //    AND app-private legacy XMLs (#282) without touching external fallback or other books!
+                multiRootRepo.clearCachedChaptersForNovels(listOf(1749))
                 assertNull(database.chapterContentDao().getChapterHeader(501))
                 assertNull(database.chapterContentDao().getChapterHeader(502))
                 assertFalse("saves/imgs file must be purged on cache clear", savedIllust.exists())
                 assertFalse("artbook_images file must be purged on cache clear", artbookIllust.exists())
+                assertFalse("App-private legacy XML 501 must be purged on shelf cache clear (#282)", legacyXml501.exists())
+                assertFalse("App-private legacy XML 502 must be purged on shelf cache clear (#282)", legacyXml502.exists())
                 assertTrue("Unrelated book's illustration must remain untouched", otherBookIllust.exists())
+                assertTrue("Unrelated book's legacy XML must remain untouched", otherBookLegacyXml.exists())
+                assertTrue("External fallback legacy XML must remain untouched", externalLegacyXml501.exists())
+
+                // 3. Removing a novel from bookshelf with deleteOfflineCache = true must route through
+                //    the same reference-safe cleaner (purging SQLite rows, illustrations, and private legacy XMLs).
+                database.chapterContentDao().upsertChapterContent(
+                    ChapterContentEntity(
+                        cid = 503,
+                        aid = 1749,
+                        contentLang = "SC",
+                        contentText = "第三话",
+                        byteLength = 9,
+                        imageUrlsJson = "[\"$illustUrl\"]",
+                        imageCount = 1,
+                        sha256Checksum = "def",
+                        downloadedAtMs = 2_000L,
+                    ),
+                )
+                savedIllust.writeBytes(validJpeg)
+                val legacyXml503 = File(legacyNovelDir, "503.xml").apply { writeText("旧版第三话") }
+                multiRootRepo.removeNovelsFromBookshelf(
+                    aids = listOf(1749),
+                    removeFromCloudIfSignedIn = false,
+                    deleteOfflineCache = true,
+                )
+                assertFalse(database.novelDao().getNovelByAid(1749)!!.inBookshelf)
+                assertNull(database.chapterContentDao().getChapterHeader(503))
+                assertFalse("removeNovelsFromBookshelf(deleteOfflineCache=true) must purge illustrations", savedIllust.exists())
+                assertFalse("removeNovelsFromBookshelf(deleteOfflineCache=true) must purge app-private legacy XML", legacyXml503.exists())
+                assertTrue("Other book's legacy XML must remain untouched", otherBookLegacyXml.exists())
             } finally {
                 tempRoot.deleteRecursively()
             }
