@@ -93,8 +93,10 @@ import org.mewx.wenku8.R
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.data.local.db.Wenku8Database
 import org.mewx.wenku8.data.local.db.dao.OrderedChapterWithVolume
+import org.mewx.wenku8.data.local.db.entity.BookmarkNoteEntity
 import org.mewx.wenku8.data.local.db.entity.ChapterContentEntity
 import org.mewx.wenku8.data.local.db.entity.NovelEntity
+import org.mewx.wenku8.data.local.db.entity.ReadingProgressEntity
 import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.data.remote.api.OnlineSearchField
@@ -7132,6 +7134,566 @@ class UnifiedReaderScreenTest {
         } finally {
             blackBgFile.delete()
         }
+    }
+
+    @Test
+    fun externalBookmarkPeek_pagedMode_preservesProgressOnPageFlipAndExit_andHighlightsParagraph() {
+        seedTwoChapterNovel()
+        val originalUpdatedAtMs = 123_456L
+        runBlocking {
+            database.readingProgressDao().upsertProgress(
+                ReadingProgressEntity(
+                    aid = 1587,
+                    vid = 501,
+                    cid = 6002,
+                    volumeTitle = "第一卷",
+                    chapterTitle = "第二章 异世界",
+                    paragraphIndex = 12,
+                    charOffset = 3,
+                    progressPermille = 600,
+                    updatedAtMs = originalUpdatedAtMs,
+                ),
+            )
+        }
+        var backDispatcher: androidx.activity.OnBackPressedDispatcher? = null
+        var exitCount = 0
+
+        composeTestRule.setContent {
+            backDispatcher = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current
+                ?.onBackPressedDispatcher
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                UnifiedReaderScreen(
+                    launchRequest = ReaderLaunchRequest(
+                        aid = 1587,
+                        vid = 501,
+                        cid = 6001,
+                        novelTitle = "无职转生",
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一章 序章",
+                        initialParagraphIndex = 6,
+                        initialCharOffset = 0,
+                        preserveReadingProgress = true,
+                    ),
+                    database = database,
+                    catalogGateway = fakeGateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    preferences = Wenku8UserPreferences(),
+                    onReaderTypographyChanged = { _, _, _, _ -> },
+                    onNavigateBack = { exitCount += 1 },
+                    lineBreaker = DeterministicCellLineBreaker,
+                    ioDispatcher = Dispatchers.Main.immediate,
+                    computeDispatcher = Dispatchers.Main.immediate,
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.BOOKMARK_PEEK_RETURN_BUTTON)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ReaderTestTags.BOOKMARK_PEEK_PILL).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.BOOKMARK_PEEK_RETURN_BUTTON).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.BOOKMARK_PEEK_COMMIT_BUTTON).assertIsDisplayed()
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(
+                    "${ReaderTestTags.FOCAL_HIGHLIGHTED_BLOCK_PREFIX}6",
+                    useUnmergedTree = true,
+                )
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+
+        // Flip forward to read surrounding context -> DB reading_progress must stay untouched
+        composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER).performTouchInput {
+            click(Offset(width * 0.88f, centerY))
+        }
+        composeTestRule.waitForIdle()
+
+        val afterFlip = runBlocking { database.readingProgressDao().getProgressForNovel(1587) }
+        assertNotNull(afterFlip)
+        assertEquals(6002, afterFlip!!.cid)
+        assertEquals(12, afterFlip.paragraphIndex)
+        assertEquals(3, afterFlip.charOffset)
+        assertEquals(originalUpdatedAtMs, afterFlip.updatedAtMs)
+
+        // Pressing Back from an external Bookmarks Hub launch exits directly while keeping origin safe
+        composeTestRule.runOnIdle { backDispatcher!!.onBackPressed() }
+        composeTestRule.waitForIdle()
+        assertEquals(1, exitCount)
+        val afterExit = runBlocking { database.readingProgressDao().getProgressForNovel(1587) }
+        assertEquals(6002, afterExit!!.cid)
+        assertEquals(12, afterExit.paragraphIndex)
+        assertEquals(originalUpdatedAtMs, afterExit.updatedAtMs)
+    }
+
+    @Test
+    fun externalBookmarkPeek_continuousScrollMode_preservesProgressOnScrub_andCommitsWhenConfirmed() {
+        seedTwoChapterNovel()
+        val originalUpdatedAtMs = 234_567L
+        runBlocking {
+            database.readingProgressDao().upsertProgress(
+                ReadingProgressEntity(
+                    aid = 1587,
+                    vid = 501,
+                    cid = 6002,
+                    volumeTitle = "第一卷",
+                    chapterTitle = "第二章 异世界",
+                    paragraphIndex = 12,
+                    charOffset = 0,
+                    progressPermille = 600,
+                    updatedAtMs = originalUpdatedAtMs,
+                ),
+            )
+        }
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                UnifiedReaderScreen(
+                    launchRequest = ReaderLaunchRequest(
+                        aid = 1587,
+                        vid = 501,
+                        cid = 6001,
+                        novelTitle = "无职转生",
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一章 序章",
+                        initialParagraphIndex = 4,
+                        initialCharOffset = 0,
+                        preserveReadingProgress = true,
+                    ),
+                    database = database,
+                    catalogGateway = fakeGateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    preferences = Wenku8UserPreferences(
+                        readerPageTurnMode = ReaderPageTurnMode.CONTINUOUS_SCROLL,
+                    ),
+                    onReaderTypographyChanged = { _, _, _, _ -> },
+                    onNavigateBack = {},
+                    lineBreaker = DeterministicCellLineBreaker,
+                    ioDispatcher = Dispatchers.Main.immediate,
+                    computeDispatcher = Dispatchers.Main.immediate,
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ReaderTestTags.BOOKMARK_PEEK_PILL).assertIsDisplayed()
+
+        // Tap center -> HUD opens and shows full-context Bookmark Peek banner instead of compact pill
+        composeTestRule.onNodeWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST).performTouchInput {
+            click(center)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.BOOKMARK_PEEK_HUD_BANNER).assertIsDisplayed()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.BOOKMARK_PEEK_PILL).assertCountEquals(0)
+
+        // Scrub slider while in peek mode -> reading_progress remains frozen and no 5s undo pill pops
+        composeTestRule.onNodeWithTag(ReaderTestTags.HUD_SCRUBBER_SLIDER).performTouchInput {
+            down(Offset(width * 0.1f, centerY))
+            moveTo(Offset(width * 0.8f, centerY))
+            up()
+        }
+        composeTestRule.waitForIdle()
+
+        val afterScrub = runBlocking { database.readingProgressDao().getProgressForNovel(1587) }
+        assertEquals(6002, afterScrub!!.cid)
+        assertEquals(originalUpdatedAtMs, afterScrub.updatedAtMs)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.UNDO_JUMP_PILL).assertCountEquals(0)
+
+        // Explicitly confirm "从此继续阅读" -> commits current Chapter 1 position and exits peek mode
+        composeTestRule.onNodeWithTag(ReaderTestTags.BOOKMARK_PEEK_COMMIT_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.BOOKMARK_PEEK_HUD_BANNER).assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.BOOKMARK_PEEK_PILL).assertCountEquals(0)
+        val afterCommit = runBlocking { database.readingProgressDao().getProgressForNovel(1587) }
+        assertEquals(6001, afterCommit!!.cid)
+    }
+
+    @Test
+    fun externalBookmarkPeek_returnToOrigin_restoresOriginChapterAndResumesNormalPersistence() {
+        seedTwoChapterNovel()
+        runBlocking {
+            database.readingProgressDao().upsertProgress(
+                ReadingProgressEntity(
+                    aid = 1587,
+                    vid = 501,
+                    cid = 6002,
+                    volumeTitle = "第一卷",
+                    chapterTitle = "第二章 异世界",
+                    paragraphIndex = 10,
+                    charOffset = 0,
+                    progressPermille = 500,
+                    updatedAtMs = 345_678L,
+                ),
+            )
+        }
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                UnifiedReaderScreen(
+                    launchRequest = ReaderLaunchRequest(
+                        aid = 1587,
+                        vid = 501,
+                        cid = 6001,
+                        novelTitle = "无职转生",
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一章 序章",
+                        initialParagraphIndex = 3,
+                        initialCharOffset = 0,
+                        preserveReadingProgress = true,
+                    ),
+                    database = database,
+                    catalogGateway = fakeGateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    preferences = Wenku8UserPreferences(),
+                    onReaderTypographyChanged = { _, _, _, _ -> },
+                    onNavigateBack = {},
+                    lineBreaker = DeterministicCellLineBreaker,
+                    ioDispatcher = Dispatchers.Main.immediate,
+                    computeDispatcher = Dispatchers.Main.immediate,
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.BOOKMARK_PEEK_RETURN_BUTTON)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+
+        // Click "返回原进度" -> exits peek mode and returns to Chapter 2 (6002)
+        composeTestRule.onNodeWithTag(ReaderTestTags.BOOKMARK_PEEK_RETURN_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.BOOKMARK_PEEK_PILL).assertCountEquals(0)
+        assertEquals(6002, runBlocking { database.readingProgressDao().getProgressForNovel(1587)?.cid })
+
+        // Subsequent normal chapter navigation persists again as normal reading
+        composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER).performTouchInput {
+            click(center)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.HUD_PREV_CHAPTER_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(6001, runBlocking { database.readingProgressDao().getProgressForNovel(1587)?.cid })
+    }
+
+    @Test
+    fun externalBookmarkPeek_withoutPriorProgress_doesNotCreateHistoryUntilCommitted() {
+        seedTwoChapterNovel()
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                UnifiedReaderScreen(
+                    launchRequest = ReaderLaunchRequest(
+                        aid = 1587,
+                        vid = 501,
+                        cid = 6001,
+                        novelTitle = "无职转生",
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一章 序章",
+                        initialParagraphIndex = 5,
+                        initialCharOffset = 0,
+                        preserveReadingProgress = true,
+                    ),
+                    database = database,
+                    catalogGateway = fakeGateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    preferences = Wenku8UserPreferences(),
+                    onReaderTypographyChanged = { _, _, _, _ -> },
+                    onNavigateBack = {},
+                    lineBreaker = DeterministicCellLineBreaker,
+                    ioDispatcher = Dispatchers.Main.immediate,
+                    computeDispatcher = Dispatchers.Main.immediate,
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag(ReaderTestTags.BOOKMARK_PEEK_PILL).assertIsDisplayed()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.BOOKMARK_PEEK_RETURN_BUTTON).assertCountEquals(0)
+        composeTestRule.onNodeWithTag(ReaderTestTags.BOOKMARK_PEEK_COMMIT_BUTTON).assertIsDisplayed()
+
+        // Flip forward while peeking -> still zero reading_progress row created
+        composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER).performTouchInput {
+            click(Offset(width * 0.88f, centerY))
+        }
+        composeTestRule.waitForIdle()
+        assertNull(runBlocking { database.readingProgressDao().getProgressForNovel(1587) })
+
+        // Explicitly commit -> now writes reading_progress cleanly
+        composeTestRule.onNodeWithTag(ReaderTestTags.BOOKMARK_PEEK_COMMIT_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        val committed = runBlocking { database.readingProgressDao().getProgressForNovel(1587) }
+        assertNotNull(committed)
+        assertEquals(6001, committed!!.cid)
+    }
+
+    @Test
+    fun inReaderBookmarkSheet_sequentialJumpsPreserveOriginalProgress_andSystemBackReturnsToOriginFirst() {
+        seedTwoChapterNovel()
+        runBlocking {
+            database.bookmarkNoteDao().upsertBookmarkNote(
+                BookmarkNoteEntity(
+                    id = 701L,
+                    aid = 1587,
+                    vid = 501,
+                    cid = 6001,
+                    chapterTitle = "第一卷 · 第一章 序章",
+                    startParagraph = 3,
+                    startChar = 0,
+                    endParagraph = 3,
+                    endChar = 10,
+                    snippetText = "书签甲摘录",
+                    createdAtMs = 2_000L,
+                ),
+            )
+            database.bookmarkNoteDao().upsertBookmarkNote(
+                BookmarkNoteEntity(
+                    id = 702L,
+                    aid = 1587,
+                    vid = 501,
+                    cid = 6001,
+                    chapterTitle = "第一卷 · 第一章 序章",
+                    startParagraph = 14,
+                    startChar = 0,
+                    endParagraph = 14,
+                    endChar = 10,
+                    snippetText = "书签乙摘录",
+                    createdAtMs = 1_000L,
+                ),
+            )
+        }
+        var backDispatcher: androidx.activity.OnBackPressedDispatcher? = null
+        var exitCount = 0
+
+        composeTestRule.setContent {
+            backDispatcher = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current
+                ?.onBackPressedDispatcher
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                UnifiedReaderScreen(
+                    launchRequest = ReaderLaunchRequest(
+                        aid = 1587,
+                        vid = 501,
+                        cid = 6002,
+                        novelTitle = "无职转生",
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第二章 异世界",
+                    ),
+                    database = database,
+                    catalogGateway = fakeGateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    preferences = Wenku8UserPreferences(),
+                    onReaderTypographyChanged = { _, _, _, _ -> },
+                    onNavigateBack = { exitCount += 1 },
+                    lineBreaker = DeterministicCellLineBreaker,
+                    ioDispatcher = Dispatchers.Main.immediate,
+                    computeDispatcher = Dispatchers.Main.immediate,
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(6002, runBlocking { database.readingProgressDao().getProgressForNovel(1587)?.cid })
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.BOOKMARK_PEEK_PILL).assertCountEquals(0)
+
+        // 1. Open Bookmarks Sheet -> jump to Bookmark A (cid = 6001, paragraph 3)
+        composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER).performTouchInput {
+            click(center)
+        }
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_BOOKMARKS).performClick()
+        composeTestRule.onNodeWithTag("${ReaderTestTags.BOOKMARK_ITEM_PREFIX}0").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag(ReaderTestTags.BOOKMARK_PEEK_PILL).assertIsDisplayed()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.UNDO_JUMP_PILL).assertCountEquals(0)
+        assertEquals(6002, runBlocking { database.readingProgressDao().getProgressForNovel(1587)?.cid })
+
+        // 2. While still peeking, open Bookmarks Sheet again -> jump to Bookmark B (cid = 6001, paragraph 14)
+        composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER).performTouchInput {
+            click(center)
+        }
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_BOOKMARKS).performClick()
+        composeTestRule.onNodeWithTag("${ReaderTestTags.BOOKMARK_ITEM_PREFIX}1").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(6002, runBlocking { database.readingProgressDao().getProgressForNovel(1587)?.cid })
+
+        // 3. First system Back returns to original Chapter 2 instead of closing the reader
+        composeTestRule.runOnIdle { backDispatcher!!.onBackPressed() }
+        composeTestRule.waitForIdle()
+        assertEquals(0, exitCount)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.BOOKMARK_PEEK_PILL).assertCountEquals(0)
+        assertEquals(6002, runBlocking { database.readingProgressDao().getProgressForNovel(1587)?.cid })
+
+        // 4. Second system Back exits the reader cleanly
+        composeTestRule.runOnIdle { backDispatcher!!.onBackPressed() }
+        composeTestRule.waitForIdle()
+        assertEquals(1, exitCount)
+    }
+
+    @Test
+    fun bookmarkPeek_minimizePillHidesFloatingChromeWhilePreservingProgress_andHudRestoresBanner() {
+        seedTwoChapterNovel()
+        val originalUpdatedAtMs = 555_000L
+        runBlocking {
+            database.readingProgressDao().upsertProgress(
+                ReadingProgressEntity(
+                    aid = 1587,
+                    vid = 501,
+                    cid = 6002,
+                    volumeTitle = "第一卷",
+                    chapterTitle = "第二章 异世界",
+                    paragraphIndex = 8,
+                    charOffset = 0,
+                    progressPermille = 400,
+                    updatedAtMs = originalUpdatedAtMs,
+                ),
+            )
+        }
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                UnifiedReaderScreen(
+                    launchRequest = ReaderLaunchRequest(
+                        aid = 1587,
+                        vid = 501,
+                        cid = 6001,
+                        novelTitle = "无职转生",
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一章 序章",
+                        initialParagraphIndex = 4,
+                        initialCharOffset = 0,
+                        preserveReadingProgress = true,
+                    ),
+                    database = database,
+                    catalogGateway = fakeGateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    preferences = Wenku8UserPreferences(),
+                    onReaderTypographyChanged = { _, _, _, _ -> },
+                    onNavigateBack = {},
+                    lineBreaker = DeterministicCellLineBreaker,
+                    ioDispatcher = Dispatchers.Main.immediate,
+                    computeDispatcher = Dispatchers.Main.immediate,
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.BOOKMARK_PEEK_MINIMIZE_BUTTON)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+
+        // Minimize compact pill -> unobstructed immersive canvas while progress stays frozen
+        composeTestRule.onNodeWithTag(ReaderTestTags.BOOKMARK_PEEK_MINIMIZE_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.BOOKMARK_PEEK_PILL).assertCountEquals(0)
+
+        composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER).performTouchInput {
+            click(Offset(width * 0.88f, centerY))
+        }
+        composeTestRule.waitForIdle()
+        val afterFlip = runBlocking { database.readingProgressDao().getProgressForNovel(1587) }
+        assertEquals(6002, afterFlip!!.cid)
+        assertEquals(originalUpdatedAtMs, afterFlip.updatedAtMs)
+
+        // Tap center to reveal HUD -> full Bookmark Peek banner is always accessible
+        composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER).performTouchInput {
+            click(center)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.BOOKMARK_PEEK_HUD_BANNER).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.BOOKMARK_PEEK_RETURN_BUTTON).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.BOOKMARK_PEEK_COMMIT_BUTTON).assertIsDisplayed()
+    }
+
+    @Test
+    fun bookmarkPeek_startingTts_exitsPeekModeAndCommitsCurrentPosition() {
+        seedTwoChapterNovel()
+        runBlocking {
+            database.readingProgressDao().upsertProgress(
+                ReadingProgressEntity(
+                    aid = 1587,
+                    vid = 501,
+                    cid = 6002,
+                    volumeTitle = "第一卷",
+                    chapterTitle = "第二章 异世界",
+                    paragraphIndex = 8,
+                    charOffset = 0,
+                    progressPermille = 400,
+                    updatedAtMs = 777_000L,
+                ),
+            )
+        }
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                UnifiedReaderScreen(
+                    launchRequest = ReaderLaunchRequest(
+                        aid = 1587,
+                        vid = 501,
+                        cid = 6001,
+                        novelTitle = "无职转生",
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一章 序章",
+                        initialParagraphIndex = 4,
+                        initialCharOffset = 0,
+                        preserveReadingProgress = true,
+                    ),
+                    database = database,
+                    catalogGateway = fakeGateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    preferences = Wenku8UserPreferences(),
+                    onReaderTypographyChanged = { _, _, _, _ -> },
+                    onNavigateBack = {},
+                    lineBreaker = DeterministicCellLineBreaker,
+                    ioDispatcher = Dispatchers.Main.immediate,
+                    computeDispatcher = Dispatchers.Main.immediate,
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.BOOKMARK_PEEK_PILL)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+
+        // Open HUD and start TTS from the peeked chapter -> exits peek mode and commits progress
+        composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER).performTouchInput {
+            click(center)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TTS).performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.BOOKMARK_PEEK_PILL).assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.BOOKMARK_PEEK_HUD_BANNER).assertCountEquals(0)
+        assertEquals(6001, runBlocking { database.readingProgressDao().getProgressForNovel(1587)?.cid })
     }
 }
 

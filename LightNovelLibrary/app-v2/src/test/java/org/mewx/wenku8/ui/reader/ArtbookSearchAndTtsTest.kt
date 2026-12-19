@@ -845,12 +845,13 @@ class ArtbookSearchAndTtsTest {
             composeTestRule.waitForIdle()
             assertEquals(8102, runBlocking { database.readingProgressDao().getProgressForNovel(3096)?.cid })
 
-            // 3. Open Bookmarks Sheet from Chapter 2 and jump back to the saved bookmark!
+            // 3. Open Bookmarks Sheet from Chapter 2 and peek back at the saved bookmark (`#283`):
+            // the target paragraph is highlighted in Chapter 1 while persisted `reading_progress`
+            // remains strictly preserved at Chapter 2 (`8102`) until the user explicitly commits!
             composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_BOOKMARKS).performClick()
             composeTestRule.onNodeWithTag("${ReaderTestTags.BOOKMARK_ITEM_PREFIX}0").performClick()
             composeTestRule.waitForIdle()
 
-            assertEquals(8101, runBlocking { database.readingProgressDao().getProgressForNovel(3096)?.cid })
             composeTestRule.waitUntil(timeoutMillis = 5_000L) {
                 composeTestRule
                     .onAllNodesWithTag(
@@ -860,6 +861,17 @@ class ArtbookSearchAndTtsTest {
                     .fetchSemanticsNodes()
                     .isNotEmpty()
             }
+            assertEquals(
+                "Peeking a bookmark in mode=$mode must not overwrite Chapter 2 reading progress",
+                8102,
+                runBlocking { database.readingProgressDao().getProgressForNovel(3096)?.cid },
+            )
+            composeTestRule.onNodeWithTag(ReaderTestTags.BOOKMARK_PEEK_PILL).assertIsDisplayed()
+
+            // Explicitly committing reading progress from the bookmark pill updates DB to Chapter 1
+            composeTestRule.onNodeWithTag(ReaderTestTags.BOOKMARK_PEEK_COMMIT_BUTTON).performClick()
+            composeTestRule.waitForIdle()
+            assertEquals(8101, runBlocking { database.readingProgressDao().getProgressForNovel(3096)?.cid })
         }
     }
 

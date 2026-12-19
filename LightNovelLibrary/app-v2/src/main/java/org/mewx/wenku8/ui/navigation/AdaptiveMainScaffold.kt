@@ -283,7 +283,7 @@ private fun ScaffoldSceneState.saveableKey(): String = when (this) {
     is ScaffoldSceneState.ReviewThread -> "scene_review_thread_${aid}_${thread.rid}"
     is ScaffoldSceneState.Reader -> {
         "scene_reader_${request.aid}_${request.vid}_${request.cid}_${request.startWithTts}_" +
-            "${request.initialParagraphIndex}_${request.initialCharOffset}"
+            "${request.initialParagraphIndex}_${request.initialCharOffset}_${request.preserveReadingProgress}"
     }
     ScaffoldSceneState.NetworkDiagnostics -> "scene_diagnostics"
 }
@@ -308,6 +308,7 @@ internal val ReaderLaunchRequestNullableSaver: Saver<ReaderLaunchRequest?, Any> 
                 request.startWithTts,
                 request.initialParagraphIndex,
                 request.initialCharOffset,
+                request.preserveReadingProgress,
             )
         }
     },
@@ -323,6 +324,11 @@ internal val ReaderLaunchRequestNullableSaver: Saver<ReaderLaunchRequest?, Any> 
         val startWithTts = saved[6] as? Boolean ?: return@Saver null
         val initialParagraphIndex = saved[7] as? Int ?: return@Saver null
         val initialCharOffset = saved[8] as? Int ?: return@Saver null
+        val preserveReadingProgress = if (saved.size >= 10) {
+            saved[9] as? Boolean ?: return@Saver null
+        } else {
+            false
+        }
         ReaderLaunchRequest(
             aid = aid,
             vid = vid,
@@ -333,6 +339,7 @@ internal val ReaderLaunchRequestNullableSaver: Saver<ReaderLaunchRequest?, Any> 
             startWithTts = startWithTts,
             initialParagraphIndex = initialParagraphIndex,
             initialCharOffset = initialCharOffset,
+            preserveReadingProgress = preserveReadingProgress,
         )
     },
 )

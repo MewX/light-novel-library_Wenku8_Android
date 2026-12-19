@@ -728,6 +728,7 @@ fun ReadingFootprintScreen(
                                 chapterTitle = item.chapterTitle,
                                 initialParagraphIndex = item.startParagraph.coerceAtLeast(0),
                                 initialCharOffset = item.startChar.coerceAtLeast(0),
+                                preserveReadingProgress = true,
                             ),
                         )
                     },

@@ -240,6 +240,7 @@ data class ReaderLaunchRequest(
     val startWithTts: Boolean = false,
     val initialParagraphIndex: Int = -1,
     val initialCharOffset: Int = 0,
+    val preserveReadingProgress: Boolean = false,
 )
 
 /**

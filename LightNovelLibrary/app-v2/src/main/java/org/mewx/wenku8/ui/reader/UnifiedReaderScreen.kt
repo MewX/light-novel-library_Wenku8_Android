@@ -373,6 +373,11 @@ object ReaderTestTags {
     const val PARAGRAPH_PRONUNCIATION_SAVE_BUTTON = "reader_paragraph_pronunciation_save"
     const val FOCAL_HIGHLIGHTED_BLOCK_PREFIX = "reader_focal_highlight_block_"
     const val BOOKMARK_ITEM_PREFIX = "reader_bookmark_item_"
+    const val BOOKMARK_PEEK_PILL = "reader_bookmark_peek_pill"
+    const val BOOKMARK_PEEK_HUD_BANNER = "reader_bookmark_peek_hud_banner"
+    const val BOOKMARK_PEEK_RETURN_BUTTON = "reader_bookmark_peek_return_button"
+    const val BOOKMARK_PEEK_COMMIT_BUTTON = "reader_bookmark_peek_commit_button"
+    const val BOOKMARK_PEEK_MINIMIZE_BUTTON = "reader_bookmark_peek_minimize_button"
 }
 
 private data class LongPressParagraphTarget(
@@ -1110,9 +1115,61 @@ fun UnifiedReaderScreen(
         )
     }
 
+    // Bookmark Peek Mode state (`Issue #283`): initialized synchronously on frame 0 when launched
+    // with `preserveReadingProgress = true` so initial chapter hydration can never race ahead and
+    // overwrite the novel's real `reading_progress` row in Room.
+    var isInitialBookmarkPeekDismissed by rememberSaveable(
+        launchRequest.aid,
+        launchRequest.cid,
+        launchRequest.preserveReadingProgress,
+    ) {
+        mutableStateOf(false)
+    }
+    var bookmarkPeekState by rememberSaveable(
+        launchRequest.aid,
+        launchRequest.cid,
+        launchRequest.preserveReadingProgress,
+        stateSaver = ReaderBookmarkPeekStateNullableSaver,
+    ) {
+        mutableStateOf(
+            if (launchRequest.preserveReadingProgress && !isInitialBookmarkPeekDismissed) {
+                ReaderBookmarkPeekState(
+                    entryOrigin = BookmarkPeekEntryOrigin.EXTERNAL_BOOKMARKS_HUB,
+                    originProgress = null,
+                    originProgressLoaded = false,
+                    bookmarkCid = launchRequest.cid,
+                    bookmarkChapterTitle = launchRequest.chapterTitle,
+                )
+            } else {
+                null
+            },
+        )
+    }
+    var isBookmarkPeekPillMinimized by rememberSaveable(
+        launchRequest.aid,
+        launchRequest.cid,
+        launchRequest.preserveReadingProgress,
+    ) {
+        mutableStateOf(false)
+    }
+
     // Search / Bookmark jump highlight state shared across all 6 page-turn modes.
-    var activeFocalHighlight by remember(launchRequest.aid) {
-        mutableStateOf<ActiveFocalHighlightState?>(null)
+    var activeFocalHighlight by remember(
+        launchRequest.aid,
+        launchRequest.cid,
+        launchRequest.initialParagraphIndex,
+        launchRequest.preserveReadingProgress,
+    ) {
+        mutableStateOf(
+            if (launchRequest.preserveReadingProgress && launchRequest.initialParagraphIndex >= 0) {
+                ActiveFocalHighlightState(
+                    cid = launchRequest.cid,
+                    blockIndex = launchRequest.initialParagraphIndex,
+                )
+            } else {
+                null
+            },
+        )
     }
 
     val applyReaderAppearanceConfig: (ReaderAppearanceConfig) -> Unit = { updated ->
@@ -1286,6 +1343,8 @@ fun UnifiedReaderScreen(
         savedLiveParagraphIndex = anchor.paragraphIndex.coerceAtLeast(0)
         savedLiveCharOffset = anchor.charOffset.coerceAtLeast(0)
         savedLiveProgressPermille = anchor.progressPermille.coerceIn(0, 1000)
+        // Pause Room `reading_progress` persistence while inspecting a bookmark (`Issue #283`).
+        if (bookmarkPeekState != null) return
         withContext(ioDispatcher) {
             val existingNovel = database.novelDao().getSyncHeader(launchRequest.aid)
             if (existingNovel == null) {
@@ -1312,6 +1371,29 @@ fun UnifiedReaderScreen(
                     updatedAtMs = System.currentTimeMillis(),
                 ),
             )
+        }
+    }
+
+    // Hydrate the preserved `originProgress` snapshot asynchronously when entering Bookmark Peek
+    // from an external entry point (e.g. `ReadingFootprintScreen` -> Bookmarks Hub).
+    LaunchedEffect(launchRequest.aid, launchRequest.preserveReadingProgress) {
+        val currentPeek = bookmarkPeekState
+        if (currentPeek != null && !currentPeek.originProgressLoaded) {
+            val savedOrigin = try {
+                withContext(ioDispatcher) {
+                    database.readingProgressDao().getProgressForNovel(launchRequest.aid)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            bookmarkPeekState = bookmarkPeekState
+                ?.takeIf { !it.originProgressLoaded }
+                ?.copy(
+                    originProgress = savedOrigin?.toReaderProgressSnapshot(),
+                    originProgressLoaded = true,
+                )
         }
     }
 
@@ -1606,6 +1688,8 @@ fun UnifiedReaderScreen(
         isTocSheetOpen || isPageModeSheetOpen || isBookmarksSheetOpen || isSearchSheetOpen ||
             selectedLongPressParagraph != null || activeArtbookState != null
 
+    val latestReturnToBookmarkPeekOrigin = remember { arrayOfNulls<() -> Unit>(1) }
+
     BackHandler(enabled = activeArtbookState == null) {
         when {
             isAppearanceStudioOpen -> {
@@ -1621,6 +1705,11 @@ fun UnifiedReaderScreen(
             }
             isHudVisible -> {
                 isHudVisible = false
+            }
+            bookmarkPeekState?.entryOrigin == BookmarkPeekEntryOrigin.IN_READER_SHEET &&
+                bookmarkPeekState?.originProgress != null &&
+                latestReturnToBookmarkPeekOrigin[0] != null -> {
+                latestReturnToBookmarkPeekOrigin[0]?.invoke()
             }
             else -> {
                 exitReaderAndStopTts()
@@ -2412,6 +2501,195 @@ fun UnifiedReaderScreen(
         }
         latestPagedStepHandler[0] = ::stepPageBy
 
+        val bookmarkPeekReturnedSnackbar = stringResource(R.string.reader_bookmark_peek_returned_snackbar)
+        val bookmarkPeekCommittedSnackbar = stringResource(R.string.reader_bookmark_peek_committed_snackbar)
+        val bookmarkPeekTtsCommittedSnackbar = stringResource(R.string.reader_bookmark_peek_tts_committed_snackbar)
+        val bookmarkPeekMinimizedSnackbar = stringResource(R.string.reader_bookmark_peek_minimized_snackbar)
+
+        suspend fun navigateToChapterAnchor(
+            targetCid: Int,
+            targetAnchor: ReadingAnchor = ReadingAnchor(),
+            fallbackVid: Int = launchRequest.vid,
+            fallbackVolumeTitle: String = launchRequest.volumeTitle,
+            fallbackChapterTitle: String = launchRequest.chapterTitle,
+            persistIfScrollSameChapter: Boolean = true,
+        ) {
+            val prevChapter = snapshot.activeChapter
+            val loadedCur = snapshot.currentSlot as? ChapterWindowSlot.Loaded
+            if (prevChapter?.cid == targetCid && loadedCur != null) {
+                if (preferences.readerPageTurnMode == ReaderPageTurnMode.CONTINUOUS_SCROLL) {
+                    continuousScrollAnchor = targetAnchor
+                    continuousScrollProgress = (targetAnchor.progressPermille.coerceIn(0, 1000) / 1000f)
+                    dispatchContinuousScrollJump(
+                        cid = targetCid,
+                        paragraphIndex = targetAnchor.paragraphIndex,
+                        animated = false,
+                    )
+                    windowBuffer.syncActiveAnchorInCurrentChapter(targetAnchor)
+                    if (persistIfScrollSameChapter) {
+                        persistReadingProgress(prevChapter, targetAnchor)
+                    }
+                } else {
+                    inFlightStepRef[0] = null
+                    interruptedStepRef[0] = null
+                    stepAnimationJob?.cancel()
+                    val originRevision = snapshot.coordinateRevision
+                    val resolvedLocal = loadedCur.layout.resolvePageIndexForAnchor(targetAnchor)
+                    val targetVirtual = snapshot.prevPageCount + resolvedLocal
+                    programmaticSnapCount += 1
+                    try {
+                        pagerState.scrollToPage(targetVirtual)
+                    } finally {
+                        programmaticSnapCount -= 1
+                    }
+                    windowBuffer.onVirtualPageSettled(
+                        virtualPageIndex = targetVirtual,
+                        expectedCoordinateRevision = originRevision,
+                    )
+                }
+            } else {
+                continuousScrollAnchor = targetAnchor
+                continuousScrollProgress = (targetAnchor.progressPermille.coerceIn(0, 1000) / 1000f)
+                dispatchContinuousScrollJump(
+                    cid = targetCid,
+                    paragraphIndex = targetAnchor.paragraphIndex,
+                    animated = false,
+                )
+                val meta = snapshot.orderedToc.firstOrNull { it.cid == targetCid }
+                windowBuffer.openChapter(
+                    cid = targetCid,
+                    initialAnchor = targetAnchor,
+                    layoutConfig = awaitMeasuredLayoutConfig { latestLayoutConfig },
+                    fallbackVid = meta?.vid ?: fallbackVid,
+                    fallbackVolumeTitle = meta?.volumeTitle ?: fallbackVolumeTitle,
+                    fallbackChapterTitle = meta?.chapterTitle ?: fallbackChapterTitle,
+                )
+            }
+        }
+
+        fun jumpToBookmarkInPeekMode(note: BookmarkNoteEntity) {
+            if (ttsUiState.isSessionOpen) {
+                isUserDetachedFromTtsFollow = true
+            }
+            undoJumpState = null
+            isBookmarkPeekPillMinimized = false
+            activeFocalHighlight = ActiveFocalHighlightState(
+                cid = note.cid,
+                blockIndex = note.startParagraph,
+            )
+            val existingPeek = bookmarkPeekState
+            val preservedOrigin: ReaderProgressSnapshot? = if (existingPeek != null) {
+                existingPeek.originProgress
+            } else {
+                val prevChapter = snapshot.activeChapter
+                if (prevChapter != null) {
+                    if (preferences.readerPageTurnMode == ReaderPageTurnMode.CONTINUOUS_SCROLL) {
+                        ReaderProgressSnapshot(
+                            vid = prevChapter.vid,
+                            cid = prevChapter.cid,
+                            volumeTitle = prevChapter.volumeTitle,
+                            chapterTitle = prevChapter.chapterTitle,
+                            paragraphIndex = continuousScrollAnchor.paragraphIndex.coerceAtLeast(0),
+                            charOffset = continuousScrollAnchor.charOffset.coerceAtLeast(0),
+                            progressPermille = continuousScrollAnchor.progressPermille.coerceIn(0, 1000),
+                            pageIndexOneBased = 0,
+                        )
+                    } else {
+                        val prevPage = snapshot.activeReaderPage
+                        val prevAnchor = prevPage?.toBookmarkOrProgressAnchor() ?: ReadingAnchor(
+                            paragraphIndex = savedLiveParagraphIndex.coerceAtLeast(0),
+                            charOffset = savedLiveCharOffset.coerceAtLeast(0),
+                            progressPermille = savedLiveProgressPermille.coerceIn(0, 1000),
+                        )
+                        ReaderProgressSnapshot(
+                            vid = prevChapter.vid,
+                            cid = prevChapter.cid,
+                            volumeTitle = prevChapter.volumeTitle,
+                            chapterTitle = prevChapter.chapterTitle,
+                            paragraphIndex = prevAnchor.paragraphIndex.coerceAtLeast(0),
+                            charOffset = prevAnchor.charOffset.coerceAtLeast(0),
+                            progressPermille = prevAnchor.progressPermille.coerceIn(0, 1000),
+                            pageIndexOneBased = if (prevPage != null) prevPage.pageIndexInChapter + 1 else 0,
+                        )
+                    }
+                } else {
+                    null
+                }
+            }
+            bookmarkPeekState = ReaderBookmarkPeekState(
+                entryOrigin = existingPeek?.entryOrigin ?: BookmarkPeekEntryOrigin.IN_READER_SHEET,
+                originProgress = preservedOrigin,
+                originProgressLoaded = existingPeek?.originProgressLoaded ?: true,
+                bookmarkCid = note.cid,
+                bookmarkChapterTitle = note.chapterTitle,
+            )
+            val targetAnchor = ReadingAnchor(
+                paragraphIndex = note.startParagraph.coerceAtLeast(0),
+                charOffset = note.startChar.coerceAtLeast(0),
+            )
+            coroutineScope.launch {
+                navigateToChapterAnchor(
+                    targetCid = note.cid,
+                    targetAnchor = targetAnchor,
+                    fallbackVid = note.vid.takeIf { it > 0 } ?: launchRequest.vid,
+                    fallbackVolumeTitle = launchRequest.volumeTitle,
+                    fallbackChapterTitle = note.chapterTitle.ifBlank { launchRequest.chapterTitle },
+                    persistIfScrollSameChapter = false,
+                )
+            }
+        }
+
+        fun returnToBookmarkPeekOrigin() {
+            val origin = bookmarkPeekState?.originProgress ?: return
+            isInitialBookmarkPeekDismissed = true
+            bookmarkPeekState = null
+            isBookmarkPeekPillMinimized = false
+            isHudVisible = false
+            undoJumpState = null
+            activeFocalHighlight = null
+            val targetAnchor = ReadingAnchor(
+                paragraphIndex = origin.paragraphIndex.coerceAtLeast(0),
+                charOffset = origin.charOffset.coerceAtLeast(0),
+                progressPermille = origin.progressPermille.coerceIn(0, 1000),
+            )
+            coroutineScope.launch {
+                navigateToChapterAnchor(
+                    targetCid = origin.cid,
+                    targetAnchor = targetAnchor,
+                    fallbackVid = origin.vid.takeIf { it > 0 } ?: launchRequest.vid,
+                    fallbackVolumeTitle = origin.volumeTitle.ifBlank { launchRequest.volumeTitle },
+                    fallbackChapterTitle = origin.chapterTitle.ifBlank { launchRequest.chapterTitle },
+                    persistIfScrollSameChapter = true,
+                )
+                snackbarHostState.showSnackbar(bookmarkPeekReturnedSnackbar)
+            }
+        }
+        latestReturnToBookmarkPeekOrigin[0] = ::returnToBookmarkPeekOrigin
+
+        fun commitBookmarkPeekAsReadingProgress(
+            snackbarMessage: String? = bookmarkPeekCommittedSnackbar,
+        ) {
+            if (bookmarkPeekState == null) return
+            isInitialBookmarkPeekDismissed = true
+            bookmarkPeekState = null
+            isBookmarkPeekPillMinimized = false
+            isHudVisible = false
+            val activeChapter = snapshot.activeChapter
+            val currentAnchor = if (preferences.readerPageTurnMode == ReaderPageTurnMode.CONTINUOUS_SCROLL) {
+                continuousScrollAnchor
+            } else {
+                snapshot.activeReaderPage?.toBookmarkOrProgressAnchor()
+            }
+            coroutineScope.launch {
+                if (activeChapter != null && currentAnchor != null) {
+                    persistReadingProgress(activeChapter, currentAnchor)
+                }
+                if (snackbarMessage != null) {
+                    snackbarHostState.showSnackbar(snackbarMessage)
+                }
+            }
+        }
+
         fun jumpToChapterWithUndo(
             targetCid: Int,
             targetAnchor: ReadingAnchor = ReadingAnchor(),
@@ -2425,7 +2703,7 @@ fun UnifiedReaderScreen(
             }
             val prevChapter = snapshot.activeChapter
             val prevPage = snapshot.activeReaderPage
-            if (prevChapter != null && prevPage != null) {
+            if (bookmarkPeekState == null && prevChapter != null && prevPage != null) {
                 val savedOriginAnchor =
                     if (preferences.readerPageTurnMode == ReaderPageTurnMode.CONTINUOUS_SCROLL) {
                         continuousScrollAnchor
@@ -2440,53 +2718,11 @@ fun UnifiedReaderScreen(
                 )
             }
             coroutineScope.launch {
-                val loadedCur = snapshot.currentSlot as? ChapterWindowSlot.Loaded
-                if (prevChapter?.cid == targetCid && loadedCur != null) {
-                    if (preferences.readerPageTurnMode == ReaderPageTurnMode.CONTINUOUS_SCROLL) {
-                        continuousScrollAnchor = targetAnchor
-                        dispatchContinuousScrollJump(
-                            cid = targetCid,
-                            paragraphIndex = targetAnchor.paragraphIndex,
-                            animated = false,
-                        )
-                        windowBuffer.syncActiveAnchorInCurrentChapter(targetAnchor)
-                        persistReadingProgress(prevChapter, targetAnchor)
-                    } else {
-                        inFlightStepRef[0] = null
-                        interruptedStepRef[0] = null
-                        stepAnimationJob?.cancel()
-                        val originRevision = snapshot.coordinateRevision
-                        val resolvedLocal = loadedCur.layout.resolvePageIndexForAnchor(targetAnchor)
-                        val targetVirtual = snapshot.prevPageCount + resolvedLocal
-                        programmaticSnapCount += 1
-                        try {
-                            pagerState.scrollToPage(targetVirtual)
-                        } finally {
-                            programmaticSnapCount -= 1
-                        }
-                        windowBuffer.onVirtualPageSettled(
-                            virtualPageIndex = targetVirtual,
-                            expectedCoordinateRevision = originRevision,
-                        )
-                    }
-                } else {
-                    continuousScrollAnchor = targetAnchor
-                    continuousScrollProgress = 0f
-                    dispatchContinuousScrollJump(
-                        cid = targetCid,
-                        paragraphIndex = targetAnchor.paragraphIndex,
-                        animated = false,
-                    )
-                    val meta = snapshot.orderedToc.firstOrNull { it.cid == targetCid }
-                    windowBuffer.openChapter(
-                        cid = targetCid,
-                        initialAnchor = targetAnchor,
-                        layoutConfig = awaitMeasuredLayoutConfig { latestLayoutConfig },
-                        fallbackVid = meta?.vid ?: launchRequest.vid,
-                        fallbackVolumeTitle = meta?.volumeTitle ?: launchRequest.volumeTitle,
-                        fallbackChapterTitle = meta?.chapterTitle ?: launchRequest.chapterTitle,
-                    )
-                }
+                navigateToChapterAnchor(
+                    targetCid = targetCid,
+                    targetAnchor = targetAnchor,
+                    persistIfScrollSameChapter = true,
+                )
             }
         }
 
@@ -3601,9 +3837,42 @@ fun UnifiedReaderScreen(
                 )
             }
 
+            // Bookmark Peek Mode indicator (`Issue #283`): compact pill while HUD is hidden
+            // (collapsible so the bottom text line is never permanently blocked) and full-context
+            // banner whenever the HUD is open.
+            val activeBookmarkPeek = bookmarkPeekState
+            if (activeBookmarkPeek != null &&
+                activeDraggingSlider == null &&
+                !isTypographyPanelOpen &&
+                !isCaptionCalibrationOpen &&
+                !isAppearanceStudioOpen
+            ) {
+                if (isHudVisible) {
+                    ReaderBookmarkPeekHudBanner(
+                        peekState = activeBookmarkPeek,
+                        onReturnToOrigin = ::returnToBookmarkPeekOrigin,
+                        onCommitProgressHere = { commitBookmarkPeekAsReadingProgress() },
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                } else if (!isBookmarkPeekPillMinimized) {
+                    ReaderBookmarkPeekCompactPill(
+                        peekState = activeBookmarkPeek,
+                        onReturnToOrigin = ::returnToBookmarkPeekOrigin,
+                        onCommitProgressHere = { commitBookmarkPeekAsReadingProgress() },
+                        onMinimize = {
+                            isBookmarkPeekPillMinimized = true
+                            coroutineScope.launch {
+                                snackbarHostState.showSnackbar(bookmarkPeekMinimizedSnackbar)
+                            }
+                        },
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                }
+            }
+
             // 5-second `"↩ 还原至第 N 页"` pill after scrubbing or jumping chapters.
             val activeUndo = undoJumpState
-            if (activeUndo != null && activeDraggingSlider == null) {
+            if (activeUndo != null && activeDraggingSlider == null && bookmarkPeekState == null) {
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.secondaryContainer,
@@ -3617,56 +3886,11 @@ fun UnifiedReaderScreen(
                             undoJumpState = null
                             activeFocalHighlight = null
                             coroutineScope.launch {
-                                if (snapshot.activeChapter?.cid == targetUndo.cid) {
-                                    if (preferences.readerPageTurnMode == ReaderPageTurnMode.CONTINUOUS_SCROLL) {
-                                        continuousScrollAnchor = targetUndo.anchor
-                                        dispatchContinuousScrollJump(
-                                            cid = targetUndo.cid,
-                                            paragraphIndex = targetUndo.anchor.paragraphIndex,
-                                            animated = false,
-                                        )
-                                        windowBuffer.syncActiveAnchorInCurrentChapter(targetUndo.anchor)
-                                        snapshot.activeChapter?.let { ch ->
-                                            persistReadingProgress(ch, targetUndo.anchor)
-                                        }
-                                    } else {
-                                        inFlightStepRef[0] = null
-                                        interruptedStepRef[0] = null
-                                        stepAnimationJob?.cancel()
-                                        val originRevision = snapshot.coordinateRevision
-                                        val resolvedIdx = (snapshot.currentSlot as? ChapterWindowSlot.Loaded)
-                                            ?.layout
-                                            ?.resolvePageIndexForAnchor(targetUndo.anchor)
-                                            ?: (targetUndo.pageIndexOneBased - 1).coerceAtLeast(0)
-                                        val targetVirtual = snapshot.prevPageCount + resolvedIdx
-                                        programmaticSnapCount += 1
-                                        try {
-                                            pagerState.scrollToPage(targetVirtual)
-                                        } finally {
-                                            programmaticSnapCount -= 1
-                                        }
-                                        windowBuffer.onVirtualPageSettled(
-                                            virtualPageIndex = targetVirtual,
-                                            expectedCoordinateRevision = originRevision,
-                                        )
-                                    }
-                                } else {
-                                    continuousScrollAnchor = targetUndo.anchor
-                                    dispatchContinuousScrollJump(
-                                        cid = targetUndo.cid,
-                                        paragraphIndex = targetUndo.anchor.paragraphIndex,
-                                        animated = false,
-                                    )
-                                    val meta = snapshot.orderedToc.firstOrNull { it.cid == targetUndo.cid }
-                                    windowBuffer.openChapter(
-                                        cid = targetUndo.cid,
-                                        initialAnchor = targetUndo.anchor,
-                                        layoutConfig = awaitMeasuredLayoutConfig { latestLayoutConfig },
-                                        fallbackVid = meta?.vid ?: launchRequest.vid,
-                                        fallbackVolumeTitle = meta?.volumeTitle ?: launchRequest.volumeTitle,
-                                        fallbackChapterTitle = meta?.chapterTitle ?: launchRequest.chapterTitle,
-                                    )
-                                }
+                                navigateToChapterAnchor(
+                                    targetCid = targetUndo.cid,
+                                    targetAnchor = targetUndo.anchor,
+                                    persistIfScrollSameChapter = true,
+                                )
                             }
                         }
                         .testTag(ReaderTestTags.UNDO_JUMP_PILL),
@@ -3877,7 +4101,7 @@ fun UnifiedReaderScreen(
                                 if (targetBlock != null && targetPos != curBlockPos) {
                                     activeFocalHighlight = null
                                     val prevChapter = snapshot.activeChapter
-                                    if (prevChapter != null) {
+                                    if (bookmarkPeekState == null && prevChapter != null) {
                                         undoJumpState = ReaderUndoJumpState(
                                             cid = prevChapter.cid,
                                             pageIndexOneBased = snapshot.activePageIndexInCurrentChapter + 1,
@@ -3935,7 +4159,7 @@ fun UnifiedReaderScreen(
                                     activeFocalHighlight = null
                                     val prevChapter = snapshot.activeChapter
                                     val prevPage = snapshot.activeReaderPage
-                                    if (prevChapter != null && prevPage != null) {
+                                    if (bookmarkPeekState == null && prevChapter != null && prevPage != null) {
                                         undoJumpState = ReaderUndoJumpState(
                                             cid = prevChapter.cid,
                                             pageIndexOneBased = curPageZeroBased + 1,
@@ -4091,6 +4315,9 @@ fun UnifiedReaderScreen(
                                 } else {
                                     snapshot.activeReaderPage?.startAnchor?.paragraphIndex ?: 0
                                 }
+                            if (bookmarkPeekState != null) {
+                                commitBookmarkPeekAsReadingProgress(bookmarkPeekTtsCommittedSnackbar)
+                            }
                             isHudVisible = false
                             isUserDetachedFromTtsFollow = false
                             activeTtsCoordinator.startReadingSession(
@@ -4629,18 +4856,7 @@ fun UnifiedReaderScreen(
                                         .clickable {
                                             isBookmarksSheetOpen = false
                                             isHudVisible = false
-                                            activeFocalHighlight = ActiveFocalHighlightState(
-                                                cid = note.cid,
-                                                blockIndex = note.startParagraph,
-                                            )
-                                            jumpToChapterWithUndo(
-                                                targetCid = note.cid,
-                                                targetAnchor = ReadingAnchor(
-                                                    paragraphIndex = note.startParagraph,
-                                                    charOffset = note.startChar,
-                                                ),
-                                                clearFocalHighlight = false,
-                                            )
+                                            jumpToBookmarkInPeekMode(note)
                                         }
                                         .testTag("${ReaderTestTags.BOOKMARK_ITEM_PREFIX}$index"),
                                 ) {
@@ -4902,6 +5118,9 @@ fun UnifiedReaderScreen(
                                     val target = paragraphTarget
                                     selectedLongPressParagraph = null
                                     if (ast != null && ast.cid == target.cid) {
+                                        if (bookmarkPeekState != null) {
+                                            commitBookmarkPeekAsReadingProgress(bookmarkPeekTtsCommittedSnackbar)
+                                        }
                                         isHudVisible = false
                                         isUserDetachedFromTtsFollow = false
                                         org.mewx.wenku8.util.AnalyticsTracker.logReaderAction(

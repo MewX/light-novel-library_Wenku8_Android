@@ -29,6 +29,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -448,6 +449,7 @@ class ReadingFootprintAndWidgetTest {
         assertEquals(1002, capturedLaunches.first().cid)
         assertEquals(14, capturedLaunches.first().initialParagraphIndex)
         assertEquals(6, capturedLaunches.first().initialCharOffset)
+        assertFalse(capturedLaunches.first().preserveReadingProgress)
 
         // Switch to BOOKMARKS tab, search for "美丽无比", jump to anchor, then delete it!
         composeTestRule.onNodeWithTag(ReadingFootprintTestTags.TAB_BOOKMARKS).performClick()
@@ -470,6 +472,7 @@ class ReadingFootprintAndWidgetTest {
         assertEquals(1001, capturedLaunches[1].cid)
         assertEquals(8, capturedLaunches[1].initialParagraphIndex)
         assertEquals(2, capturedLaunches[1].initialCharOffset)
+        assertTrue(capturedLaunches[1].preserveReadingProgress)
 
         composeTestRule.onNodeWithTag("${ReadingFootprintTestTags.BOOKMARK_DELETE_PREFIX}501")
             .performClick()

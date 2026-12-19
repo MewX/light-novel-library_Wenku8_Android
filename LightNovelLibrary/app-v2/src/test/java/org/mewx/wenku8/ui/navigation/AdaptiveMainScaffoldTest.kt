@@ -319,9 +319,17 @@ class AdaptiveMainScaffoldTest {
             startWithTts = true,
             initialParagraphIndex = 12,
             initialCharOffset = 5,
+            preserveReadingProgress = true,
         )
         val savedReq = with(ReaderLaunchRequestNullableSaver) { scope.save(req) }!!
         assertEquals(req, ReaderLaunchRequestNullableSaver.restore(savedReq))
+        // Legacy 9-element saved bundles restore cleanly with preserveReadingProgress = false
+        assertEquals(
+            req.copy(preserveReadingProgress = false),
+            ReaderLaunchRequestNullableSaver.restore(
+                listOf(1306, 41000, 41001, "奇诺之旅", "第一卷", "序章", true, 12, 5),
+            ),
+        )
         assertNull(ReaderLaunchRequestNullableSaver.restore("corrupt"))
         assertNull(ReaderLaunchRequestNullableSaver.restore(listOf(1, 2)))
         assertNull(ReaderLaunchRequestNullableSaver.restore(listOf("bad", 2, 3, "a", "b", "c", false, 0, 0)))
@@ -333,6 +341,7 @@ class AdaptiveMainScaffoldTest {
         assertNull(ReaderLaunchRequestNullableSaver.restore(listOf(1, 2, 3, "a", "b", "c", "notBool", 0, 0)))
         assertNull(ReaderLaunchRequestNullableSaver.restore(listOf(1, 2, 3, "a", "b", "c", false, "bad", 0)))
         assertNull(ReaderLaunchRequestNullableSaver.restore(listOf(1, 2, 3, "a", "b", "c", false, 0, "bad")))
+        assertNull(ReaderLaunchRequestNullableSaver.restore(listOf(1, 2, 3, "a", "b", "c", false, 0, 0, "notBool")))
 
         // 2. ReviewThreadCardItemNullableSaver
         assertNull(with(ReviewThreadCardItemNullableSaver) { scope.save(null) })
