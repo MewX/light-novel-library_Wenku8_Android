@@ -51,6 +51,19 @@ import java.io.IOException
  *   [autoOptimizeConnectionEnabled], and [legacyV1InternalMigrationVersion].
  */
 /**
+ * Notification red-dot display mode exclusively configurable by verified supporters inside
+ * `DonorHonorCard`:
+ * - [DEFAULT]: New server notices clear once seen; app updates keep their badge lit until updated.
+ * - [SHOW_ONCE]: Both new server notices and each new app version clear after first visit to Profile.
+ * - [OFF]: Completely suppresses Profile tab, notice card, and update entry red dots.
+ */
+enum class DonorBadgeNotificationMode {
+    DEFAULT,
+    SHOW_ONCE,
+    OFF,
+}
+
+/**
  * Independent running header & footer manual inset offsets (`dp`) plus automatic hardware
  * rounded-corner avoidance toggle (`Issue #257`).
  */
@@ -279,6 +292,9 @@ data class Wenku8UserPreferences(
     val legacyV1InternalMigrationVersion: Int = 0,
     val lastAutoUpdateCheckEpochMs: Long = 0L,
     val dismissedUpdateVersionCode: Int = 0,
+    val lastKnownAvailableUpdateVersionCode: Int = 0,
+    val lastKnownAvailableUpdateVersionName: String = "",
+    val lastSeenUpdateVersionCode: Int = 0,
     val ttsBackendType: TtsBackendType = TtsBackendType.SYSTEM,
     val ttsPreferredEnginePackage: String = "",
     val ttsFallbackEnginePackage: String = "",
@@ -301,6 +317,7 @@ data class Wenku8UserPreferences(
     val donorHideAdsEnabled: Boolean = true,
     val donorInAppUpdateEnabled: Boolean = true,
     val donorCardCollapsed: Boolean = false,
+    val donorBadgeNotificationMode: DonorBadgeNotificationMode = DonorBadgeNotificationMode.DEFAULT,
 ) {
     val isBuiltinSerifFont: Boolean
         get() = readerCustomFontPath == BUILTIN_SERIF_FONT_TOKEN
@@ -440,6 +457,10 @@ class UserPreferencesRepository(
 
     suspend fun setDonorCardCollapsed(collapsed: Boolean) {
         dataStore.edit { it[Keys.DONOR_CARD_COLLAPSED] = collapsed }
+    }
+
+    suspend fun setDonorBadgeNotificationMode(mode: DonorBadgeNotificationMode) {
+        dataStore.edit { it[Keys.DONOR_BADGE_NOTIFICATION_MODE] = mode.name }
     }
 
     suspend fun setDefaultHomeDestination(destination: DefaultHomeDestination) {
@@ -639,6 +660,30 @@ class UserPreferencesRepository(
 
     suspend fun setDismissedUpdateVersionCode(versionCode: Int) {
         dataStore.edit { it[Keys.DISMISSED_UPDATE_VERSION_CODE] = versionCode.coerceAtLeast(0) }
+    }
+
+    suspend fun recordKnownAvailableUpdate(versionCode: Int, versionName: String? = null) {
+        dataStore.edit { prefs ->
+            val sanitizedCode = versionCode.coerceAtLeast(0)
+            val priorCode = prefs[Keys.LAST_KNOWN_AVAILABLE_UPDATE_VERSION_CODE] ?: 0
+            prefs[Keys.LAST_KNOWN_AVAILABLE_UPDATE_VERSION_CODE] = sanitizedCode
+            when {
+                sanitizedCode == 0 -> prefs[Keys.LAST_KNOWN_AVAILABLE_UPDATE_VERSION_NAME] = ""
+                versionName != null -> prefs[Keys.LAST_KNOWN_AVAILABLE_UPDATE_VERSION_NAME] = versionName.trim()
+                priorCode != sanitizedCode -> prefs[Keys.LAST_KNOWN_AVAILABLE_UPDATE_VERSION_NAME] = ""
+            }
+        }
+    }
+
+    suspend fun clearKnownAvailableUpdate() {
+        dataStore.edit { prefs ->
+            prefs[Keys.LAST_KNOWN_AVAILABLE_UPDATE_VERSION_CODE] = 0
+            prefs[Keys.LAST_KNOWN_AVAILABLE_UPDATE_VERSION_NAME] = ""
+        }
+    }
+
+    suspend fun setLastSeenUpdateVersionCode(versionCode: Int) {
+        dataStore.edit { it[Keys.LAST_SEEN_UPDATE_VERSION_CODE] = versionCode.coerceAtLeast(0) }
     }
 
     suspend fun setTtsBackendType(backendType: TtsBackendType) {
@@ -1093,6 +1138,11 @@ class UserPreferencesRepository(
             legacyV1InternalMigrationVersion = prefs[Keys.LEGACY_V1_MIGRATION_VERSION] ?: 0,
             lastAutoUpdateCheckEpochMs = (prefs[Keys.LAST_AUTO_UPDATE_CHECK_EPOCH_MS] ?: 0L).coerceAtLeast(0L),
             dismissedUpdateVersionCode = (prefs[Keys.DISMISSED_UPDATE_VERSION_CODE] ?: 0).coerceAtLeast(0),
+            lastKnownAvailableUpdateVersionCode =
+                (prefs[Keys.LAST_KNOWN_AVAILABLE_UPDATE_VERSION_CODE] ?: 0).coerceAtLeast(0),
+            lastKnownAvailableUpdateVersionName =
+                prefs[Keys.LAST_KNOWN_AVAILABLE_UPDATE_VERSION_NAME].orEmpty().trim(),
+            lastSeenUpdateVersionCode = (prefs[Keys.LAST_SEEN_UPDATE_VERSION_CODE] ?: 0).coerceAtLeast(0),
             ttsBackendType = enumValueOrDefault(
                 raw = prefs[Keys.TTS_BACKEND_TYPE],
                 default = TtsBackendType.SYSTEM,
@@ -1135,6 +1185,10 @@ class UserPreferencesRepository(
             donorHideAdsEnabled = prefs[Keys.DONOR_HIDE_ADS_ENABLED] ?: true,
             donorInAppUpdateEnabled = prefs[Keys.DONOR_IN_APP_UPDATE_ENABLED] ?: true,
             donorCardCollapsed = prefs[Keys.DONOR_CARD_COLLAPSED] ?: false,
+            donorBadgeNotificationMode = enumValueOrDefault(
+                raw = prefs[Keys.DONOR_BADGE_NOTIFICATION_MODE],
+                default = DonorBadgeNotificationMode.DEFAULT,
+            ),
         )
     }
 
@@ -1194,6 +1248,9 @@ class UserPreferencesRepository(
         val LEGACY_V1_MIGRATION_VERSION = intPreferencesKey("legacy_v1_internal_migrated_version")
         val LAST_AUTO_UPDATE_CHECK_EPOCH_MS = longPreferencesKey("last_auto_update_check_epoch_ms")
         val DISMISSED_UPDATE_VERSION_CODE = intPreferencesKey("dismissed_update_version_code")
+        val LAST_KNOWN_AVAILABLE_UPDATE_VERSION_CODE = intPreferencesKey("last_known_available_update_version_code")
+        val LAST_KNOWN_AVAILABLE_UPDATE_VERSION_NAME = stringPreferencesKey("last_known_available_update_version_name")
+        val LAST_SEEN_UPDATE_VERSION_CODE = intPreferencesKey("last_seen_update_version_code")
         val TTS_BACKEND_TYPE = stringPreferencesKey("tts_backend_type")
         val TTS_PREFERRED_ENGINE_PACKAGE = stringPreferencesKey("tts_preferred_engine_package")
         val TTS_FALLBACK_ENGINE_PACKAGE = stringPreferencesKey("tts_fallback_engine_package")
@@ -1216,6 +1273,7 @@ class UserPreferencesRepository(
         val DONOR_HIDE_ADS_ENABLED = booleanPreferencesKey("donor_hide_ads_enabled")
         val DONOR_IN_APP_UPDATE_ENABLED = booleanPreferencesKey("donor_in_app_update_enabled")
         val DONOR_CARD_COLLAPSED = booleanPreferencesKey("donor_card_collapsed")
+        val DONOR_BADGE_NOTIFICATION_MODE = stringPreferencesKey("donor_badge_notification_mode")
     }
 
     companion object {

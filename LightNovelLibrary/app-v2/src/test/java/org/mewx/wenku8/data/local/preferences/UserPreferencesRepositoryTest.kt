@@ -430,4 +430,66 @@ class UserPreferencesRepositoryTest {
         repository.setLastSeenNoticeHash("")
         assertEquals("", repository.preferencesFlow.first().lastSeenNoticeHash)
     }
+
+    @Test
+    fun `donorBadgeNotificationMode and known or seen update versions default safely and persist`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val repository = createRepository(this)
+
+            val defaults = repository.preferencesFlow.first()
+            assertEquals(DonorBadgeNotificationMode.DEFAULT, defaults.donorBadgeNotificationMode)
+            assertEquals(0, defaults.lastKnownAvailableUpdateVersionCode)
+            assertEquals("", defaults.lastKnownAvailableUpdateVersionName)
+            assertEquals(0, defaults.lastSeenUpdateVersionCode)
+
+            repository.setDonorBadgeNotificationMode(DonorBadgeNotificationMode.SHOW_ONCE)
+            assertEquals(
+                DonorBadgeNotificationMode.SHOW_ONCE,
+                repository.preferencesFlow.first().donorBadgeNotificationMode,
+            )
+            repository.setDonorBadgeNotificationMode(DonorBadgeNotificationMode.OFF)
+            assertEquals(
+                DonorBadgeNotificationMode.OFF,
+                repository.preferencesFlow.first().donorBadgeNotificationMode,
+            )
+            repository.setDonorBadgeNotificationMode(DonorBadgeNotificationMode.DEFAULT)
+            assertEquals(
+                DonorBadgeNotificationMode.DEFAULT,
+                repository.preferencesFlow.first().donorBadgeNotificationMode,
+            )
+
+            // Record known available update with version name, preserve name on null re-record of same code
+            repository.recordKnownAvailableUpdate(116, "  2.3.3  ")
+            var snapshot = repository.preferencesFlow.first()
+            assertEquals(116, snapshot.lastKnownAvailableUpdateVersionCode)
+            assertEquals("2.3.3", snapshot.lastKnownAvailableUpdateVersionName)
+
+            repository.recordKnownAvailableUpdate(116, null)
+            snapshot = repository.preferencesFlow.first()
+            assertEquals(116, snapshot.lastKnownAvailableUpdateVersionCode)
+            assertEquals("2.3.3", snapshot.lastKnownAvailableUpdateVersionName)
+
+            // Recording a newer version without a name clears stale name from older version
+            repository.recordKnownAvailableUpdate(117, null)
+            snapshot = repository.preferencesFlow.first()
+            assertEquals(117, snapshot.lastKnownAvailableUpdateVersionCode)
+            assertEquals("", snapshot.lastKnownAvailableUpdateVersionName)
+
+            // Clear resets both fields; negative values clamp to 0
+            repository.clearKnownAvailableUpdate()
+            snapshot = repository.preferencesFlow.first()
+            assertEquals(0, snapshot.lastKnownAvailableUpdateVersionCode)
+            assertEquals("", snapshot.lastKnownAvailableUpdateVersionName)
+
+            repository.recordKnownAvailableUpdate(-5, "bad")
+            snapshot = repository.preferencesFlow.first()
+            assertEquals(0, snapshot.lastKnownAvailableUpdateVersionCode)
+            assertEquals("", snapshot.lastKnownAvailableUpdateVersionName)
+
+            // Seen update version clamps negative values and persists positive version codes
+            repository.setLastSeenUpdateVersionCode(-10)
+            assertEquals(0, repository.preferencesFlow.first().lastSeenUpdateVersionCode)
+            repository.setLastSeenUpdateVersionCode(117)
+            assertEquals(117, repository.preferencesFlow.first().lastSeenUpdateVersionCode)
+        }
 }
