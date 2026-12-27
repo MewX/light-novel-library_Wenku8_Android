@@ -417,4 +417,17 @@ class UserPreferencesRepositoryTest {
         assertEquals(26, imported.readerCaptionFooterHorizontalInsetDp)
         assertEquals(Wenku8UserPreferences.MAX_READER_CAPTION_VERTICAL_INSET_DP, imported.readerCaptionFooterVerticalInsetDp)
     }
+
+    @Test
+    fun `lastSeenNoticeHash defaults to empty and persists trimmed digest`() = runTest(UnconfinedTestDispatcher()) {
+        val repository = createRepository(this)
+
+        assertEquals("", repository.preferencesFlow.first().lastSeenNoticeHash)
+
+        repository.setLastSeenNoticeHash("  abc123def456  ")
+        assertEquals("abc123def456", repository.preferencesFlow.first().lastSeenNoticeHash)
+
+        repository.setLastSeenNoticeHash("")
+        assertEquals("", repository.preferencesFlow.first().lastSeenNoticeHash)
+    }
 }

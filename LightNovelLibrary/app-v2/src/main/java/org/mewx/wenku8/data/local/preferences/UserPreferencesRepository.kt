@@ -275,6 +275,7 @@ data class Wenku8UserPreferences(
     val volumeKeyPagingEnabled: Boolean = true,
     val autoOptimizeConnectionEnabled: Boolean = false,
     val cachedNoticeText: String = "",
+    val lastSeenNoticeHash: String = "",
     val legacyV1InternalMigrationVersion: Int = 0,
     val lastAutoUpdateCheckEpochMs: Long = 0L,
     val dismissedUpdateVersionCode: Int = 0,
@@ -626,6 +627,10 @@ class UserPreferencesRepository(
 
     suspend fun setCachedNoticeText(noticeText: String) {
         dataStore.edit { it[Keys.CACHED_NOTICE_TEXT] = noticeText }
+    }
+
+    suspend fun setLastSeenNoticeHash(noticeHash: String) {
+        dataStore.edit { it[Keys.LAST_SEEN_NOTICE_HASH] = noticeHash.trim() }
     }
 
     suspend fun recordAutoUpdateCheck(epochMs: Long) {
@@ -1084,6 +1089,7 @@ class UserPreferencesRepository(
             volumeKeyPagingEnabled = prefs[Keys.VOLUME_KEY_PAGING_ENABLED] ?: true,
             autoOptimizeConnectionEnabled = prefs[Keys.AUTO_OPTIMIZE_CONNECTION_ENABLED] ?: false,
             cachedNoticeText = prefs[Keys.CACHED_NOTICE_TEXT] ?: "",
+            lastSeenNoticeHash = prefs[Keys.LAST_SEEN_NOTICE_HASH].orEmpty().trim(),
             legacyV1InternalMigrationVersion = prefs[Keys.LEGACY_V1_MIGRATION_VERSION] ?: 0,
             lastAutoUpdateCheckEpochMs = (prefs[Keys.LAST_AUTO_UPDATE_CHECK_EPOCH_MS] ?: 0L).coerceAtLeast(0L),
             dismissedUpdateVersionCode = (prefs[Keys.DISMISSED_UPDATE_VERSION_CODE] ?: 0).coerceAtLeast(0),
@@ -1184,6 +1190,7 @@ class UserPreferencesRepository(
         val VOLUME_KEY_PAGING_ENABLED = booleanPreferencesKey("volume_key_paging_enabled")
         val AUTO_OPTIMIZE_CONNECTION_ENABLED = booleanPreferencesKey("auto_optimize_connection_enabled")
         val CACHED_NOTICE_TEXT = stringPreferencesKey("cached_notice_text")
+        val LAST_SEEN_NOTICE_HASH = stringPreferencesKey("last_seen_notice_hash")
         val LEGACY_V1_MIGRATION_VERSION = intPreferencesKey("legacy_v1_internal_migrated_version")
         val LAST_AUTO_UPDATE_CHECK_EPOCH_MS = longPreferencesKey("last_auto_update_check_epoch_ms")
         val DISMISSED_UPDATE_VERSION_CODE = intPreferencesKey("dismissed_update_version_code")

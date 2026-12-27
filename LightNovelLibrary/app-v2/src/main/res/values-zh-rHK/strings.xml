@@ -161,6 +161,8 @@
     <string name="notice_card_title">文庫公告</string>
     <string name="notice_action_expand">展開全文</string>
     <string name="notice_action_collapse">收起</string>
+    <string name="notice_badge_content_desc">有新的文庫公告</string>
+    <string name="profile_badge_notice_and_update_content_desc">有新公告與新版本更新</string>
 
     <string name="auth_card_title_signed_out">文庫帳號</string>
     <string name="auth_card_subtitle_signed_out">登入後可同步雲端書架、發表書評並領取每日簽到積分</string>
@@ -235,6 +237,8 @@
     <string name="update_play_check_failed">無法連線 Google Play 檢查更新</string>
     <string name="update_action_open_play_store">前往 Google Play</string>
     <string name="update_badge_content_desc">有可用的應用程式更新</string>
+    <string name="update_release_notes_expand">查看更新說明</string>
+    <string name="update_release_notes_collapse">收起更新說明</string>
     <string name="update_required_title">目前版本過舊，需要更新</string>
     <string name="update_required_body_with_version_format">目前應用程式版本已不再支援線上請求，請更新至 %1$s 及以上版本。已快取的本地書籍仍可繼續離線閱讀。</string>
     <string name="update_required_body_generic">目前應用程式版本已不再支援線上請求，請更新至最新版本。已快取的本地書籍仍可繼續離線閱讀。</string>

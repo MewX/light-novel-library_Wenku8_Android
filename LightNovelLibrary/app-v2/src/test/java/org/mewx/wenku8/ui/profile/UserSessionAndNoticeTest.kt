@@ -720,6 +720,77 @@ class UserSessionAndNoticeTest {
         composeRule.onNodeWithText("收起").assertIsDisplayed()
     }
 
+    @Test
+    fun serverNoticeBannerCard_showsUnreadBadgeAndStartsExpandedOnFirstView() {
+        val longBody = (1..8).joinToString("\n") { line ->
+            "第 $line 行新公告：1.x 旧版 API 将于 2027 年 1 月 15 日结束服务，请尽快升级至 v2.x。"
+        }
+        val longNotice = ParsedServerNotice(
+            rawHtml = longBody,
+            plainDisplayText = longBody,
+            links = emptyList(),
+            contentHash = "notice_unread_long_hash",
+        )
+        val shortNotice = ParsedServerNotice(
+            rawHtml = "短公告：仅一行内容。",
+            plainDisplayText = "短公告：仅一行内容。",
+            links = emptyList(),
+            contentHash = "notice_unread_short_hash",
+        )
+        var currentNotice by mutableStateOf(longNotice)
+        var showUnread by mutableStateOf(true)
+
+        composeRule.setContent {
+            Box(modifier = Modifier.size(width = 360.dp, height = 800.dp)) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.CLASSIC_BLUE) {
+                    ServerNoticeBannerCard(
+                        notice = currentNotice,
+                        showUnreadBadge = showUnread,
+                        initiallyExpanded = showUnread,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // First view of long unread notice: badge visible AND already expanded (toggle shows "收起")
+        composeRule.onNodeWithTag(
+            ProfileAccountTestTags.SERVER_NOTICE_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        composeRule.onNodeWithTag(ProfileAccountTestTags.SERVER_NOTICE_EXPAND_TOGGLE)
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("收起").assertIsDisplayed()
+
+        // User can manually collapse it
+        composeRule.onNodeWithTag(ProfileAccountTestTags.SERVER_NOTICE_EXPAND_TOGGLE).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("展开全文").assertIsDisplayed()
+
+        // Short unread notice starts expanded with badge, and does NOT render a spurious collapse toggle
+        currentNotice = shortNotice
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(
+            ProfileAccountTestTags.SERVER_NOTICE_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        assertTrue(
+            composeRule.onAllNodesWithTag(ProfileAccountTestTags.SERVER_NOTICE_EXPAND_TOGGLE)
+                .fetchSemanticsNodes()
+                .isEmpty(),
+        )
+
+        // Subsequent view without unread flag hides the badge
+        showUnread = false
+        composeRule.waitForIdle()
+        assertTrue(
+            composeRule.onAllNodesWithTag(
+                ProfileAccountTestTags.SERVER_NOTICE_BADGE,
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().isEmpty(),
+        )
+    }
+
     private class FakeAccountTransport(
         private val onPost: (ContentValues) -> ByteArray? = { null },
         private val onGet: (String) -> ByteArray? = { null },

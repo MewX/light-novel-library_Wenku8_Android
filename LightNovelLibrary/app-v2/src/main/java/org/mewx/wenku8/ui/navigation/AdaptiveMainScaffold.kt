@@ -425,6 +425,7 @@ fun AdaptiveMainScaffold(
     onDonorInAppUpdateChanged: (Boolean) -> Unit = {},
     onDonorCardCollapsedChanged: (Boolean) -> Unit = {},
     serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository? = null,
+    onMarkNoticeSeen: (String) -> Unit = {},
     appUpdateCoordinator: AppUpdateCoordinator? = null,
     onLaunchPlayFlexibleUpdate: (() -> Boolean)? = null,
     onOpenDirectUpdateUrl: ((String) -> Unit)? = null,
@@ -1275,6 +1276,21 @@ fun AdaptiveMainScaffold(
         } else {
             false
         }
+        val activeServerNotice = if (serverNoticeAndUpdateRepository != null) {
+            val notice by serverNoticeAndUpdateRepository.activeNotice.collectAsStateWithLifecycle()
+            notice
+        } else {
+            null
+        }
+        var locallyMarkedSeenNoticeHash by rememberSaveable { mutableStateOf("") }
+        var firstVisitHighlightedNoticeHash by rememberSaveable { mutableStateOf<String?>(null) }
+        var firstVisitHighlightUpdate by rememberSaveable { mutableStateOf(false) }
+
+        val hasUnreadNotice: Boolean = activeServerNotice != null &&
+            activeServerNotice.contentHash.isNotEmpty() &&
+            activeServerNotice.contentHash != effectivePreferences.lastSeenNoticeHash &&
+            activeServerNotice.contentHash != locallyMarkedSeenNoticeHash
+        val showProfileNavBadge: Boolean = showProfileUpdateBadge || hasUnreadNotice
 
         var hasTriggeredColdStartUpdateCheck by rememberSaveable { mutableStateOf(false) }
         LaunchedEffect(appUpdateCoordinator, isNetworkAvailableOnColdStart) {
@@ -1287,15 +1303,47 @@ fun AdaptiveMainScaffold(
             }
         }
 
-        LaunchedEffect(appUpdateCoordinator, activeScene, selectedDestination, showProfileUpdateBadge) {
-            if (appUpdateCoordinator != null &&
-                activeScene == ScaffoldSceneState.HomeShell &&
-                selectedDestination == TopLevelDestination.PROFILE &&
-                showProfileUpdateBadge
+        LaunchedEffect(
+            appUpdateCoordinator,
+            activeScene,
+            selectedDestination,
+            showProfileUpdateBadge,
+            activeServerNotice?.contentHash,
+            hasUnreadNotice,
+        ) {
+            if (activeScene == ScaffoldSceneState.HomeShell &&
+                selectedDestination == TopLevelDestination.PROFILE
             ) {
-                appUpdateCoordinator.clearProfileUpdateBadge()
+                if (appUpdateCoordinator != null && showProfileUpdateBadge) {
+                    firstVisitHighlightUpdate = true
+                    appUpdateCoordinator.clearProfileUpdateBadge()
+                }
+                if (hasUnreadNotice) {
+                    val seenHash = activeServerNotice.contentHash
+                    firstVisitHighlightedNoticeHash = seenHash
+                    locallyMarkedSeenNoticeHash = seenHash
+                    onMarkNoticeSeen(seenHash)
+                }
             }
         }
+
+        LaunchedEffect(selectedDestination) {
+            if (selectedDestination != TopLevelDestination.PROFILE) {
+                firstVisitHighlightedNoticeHash = null
+                firstVisitHighlightUpdate = false
+            }
+        }
+
+        val showUnreadNoticeHighlightInProfile = activeServerNotice != null && (
+            activeServerNotice.contentHash == firstVisitHighlightedNoticeHash ||
+                (activeScene == ScaffoldSceneState.HomeShell &&
+                    selectedDestination == TopLevelDestination.PROFILE &&
+                    hasUnreadNotice)
+            )
+        val showUnreadUpdateHighlightInProfile = firstVisitHighlightUpdate ||
+            (activeScene == ScaffoldSceneState.HomeShell &&
+                selectedDestination == TopLevelDestination.PROFILE &&
+                showProfileUpdateBadge)
 
         val canSurfaceAppUpdatePrompt = isAtRootHomeShell &&
             externalReaderLaunchRequest == null &&
@@ -1351,7 +1399,14 @@ fun AdaptiveMainScaffold(
                 R.string.update_action_install_now
             },
         )
-        val updateBadgeContentDescription = stringResource(R.string.update_badge_content_desc)
+        val profileBadgeContentDescription = when {
+            showProfileUpdateBadge && hasUnreadNotice ->
+                stringResource(R.string.profile_badge_notice_and_update_content_desc)
+            showProfileUpdateBadge ->
+                stringResource(R.string.update_badge_content_desc)
+            else ->
+                stringResource(R.string.notice_badge_content_desc)
+        }
         val canShowReadyUpdateSnackbar = appUpdateUiState is AppUpdateUiState.ReadyToInstall &&
             activeScene !is ScaffoldSceneState.Reader
 
@@ -1643,7 +1698,7 @@ fun AdaptiveMainScaffold(
                                                             )
                                                         }
                                                         if (destination == TopLevelDestination.PROFILE &&
-                                                            showProfileUpdateBadge
+                                                            showProfileNavBadge
                                                         ) {
                                                             BadgedBox(
                                                                 badge = {
@@ -1651,7 +1706,7 @@ fun AdaptiveMainScaffold(
                                                                         modifier = Modifier
                                                                             .testTag(MainScaffoldTestTags.PROFILE_UPDATE_BADGE)
                                                                             .semantics {
-                                                                                contentDescription = updateBadgeContentDescription
+                                                                                contentDescription = profileBadgeContentDescription
                                                                             },
                                                                     )
                                                                 },
@@ -1724,6 +1779,8 @@ fun AdaptiveMainScaffold(
                                                 onOpenDonorVerificationSheet = { isDonorVerificationSheetOpen = true },
                                                 serverNoticeAndUpdateRepository = serverNoticeAndUpdateRepository,
                                                 appUpdateCoordinator = appUpdateCoordinator,
+                                                showUnreadNoticeHighlight = showUnreadNoticeHighlightInProfile,
+                                                showUnreadUpdateHighlight = showUnreadUpdateHighlightInProfile,
                                                 storageAndCacheRepository = storageAndCacheRepository,
                                                 backupArchiveRepository = backupArchiveRepository,
                                                 bookshelfRepository = bookshelfRepository,
@@ -1821,7 +1878,7 @@ fun AdaptiveMainScaffold(
                                                         )
                                                     }
                                                     if (destination == TopLevelDestination.PROFILE &&
-                                                        showProfileUpdateBadge
+                                                        showProfileNavBadge
                                                     ) {
                                                         BadgedBox(
                                                             badge = {
@@ -1829,7 +1886,7 @@ fun AdaptiveMainScaffold(
                                                                     modifier = Modifier
                                                                         .testTag(MainScaffoldTestTags.PROFILE_UPDATE_BADGE)
                                                                         .semantics {
-                                                                            contentDescription = updateBadgeContentDescription
+                                                                            contentDescription = profileBadgeContentDescription
                                                                         },
                                                                 )
                                                             },
@@ -1907,6 +1964,8 @@ fun AdaptiveMainScaffold(
                                                     onOpenDonorVerificationSheet = { isDonorVerificationSheetOpen = true },
                                                     serverNoticeAndUpdateRepository = serverNoticeAndUpdateRepository,
                                                     appUpdateCoordinator = appUpdateCoordinator,
+                                                    showUnreadNoticeHighlight = showUnreadNoticeHighlightInProfile,
+                                                    showUnreadUpdateHighlight = showUnreadUpdateHighlightInProfile,
                                                     storageAndCacheRepository = storageAndCacheRepository,
                                                     backupArchiveRepository = backupArchiveRepository,
                                                     bookshelfRepository = bookshelfRepository,
@@ -2844,6 +2903,8 @@ private fun MainDestinationBody(
     onOpenDonorVerificationSheet: () -> Unit,
     serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository?,
     appUpdateCoordinator: AppUpdateCoordinator?,
+    showUnreadNoticeHighlight: Boolean = false,
+    showUnreadUpdateHighlight: Boolean = false,
     storageAndCacheRepository: StorageAndCacheRepository?,
     backupArchiveRepository: BackupArchiveRepository?,
     bookshelfRepository: BookshelfRepository?,
@@ -3028,6 +3089,8 @@ private fun MainDestinationBody(
             onOpenDonorVerificationSheet = onOpenDonorVerificationSheet,
             serverNoticeAndUpdateRepository = serverNoticeAndUpdateRepository,
             appUpdateCoordinator = appUpdateCoordinator,
+            showUnreadNoticeHighlight = showUnreadNoticeHighlight,
+            showUnreadUpdateHighlight = showUnreadUpdateHighlight,
             storageAndCacheRepository = storageAndCacheRepository,
             backupArchiveRepository = backupArchiveRepository,
             legacyV1StorageMigrator = legacyV1StorageMigrator,

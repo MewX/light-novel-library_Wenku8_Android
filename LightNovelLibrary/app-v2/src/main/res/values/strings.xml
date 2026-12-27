@@ -161,6 +161,8 @@
     <string name="notice_card_title">文库公告</string>
     <string name="notice_action_expand">展开全文</string>
     <string name="notice_action_collapse">收起</string>
+    <string name="notice_badge_content_desc">有新的文库公告</string>
+    <string name="profile_badge_notice_and_update_content_desc">有新公告与新版本更新</string>
 
     <string name="auth_card_title_signed_out">文库账号</string>
     <string name="auth_card_subtitle_signed_out">登录后可同步云端书架、发表书评并领取每日签到积分</string>
@@ -235,6 +237,8 @@
     <string name="update_play_check_failed">无法连接 Google Play 检查更新</string>
     <string name="update_action_open_play_store">前往 Google Play</string>
     <string name="update_badge_content_desc">有可用的应用更新</string>
+    <string name="update_release_notes_expand">查看更新说明</string>
+    <string name="update_release_notes_collapse">收起更新说明</string>
     <string name="update_required_title">当前版本过旧，需要更新</string>
     <string name="update_required_body_with_version_format">当前应用版本已不再支持在线请求，请更新至 %1$s 及以上版本。已缓存的本地书籍仍可继续离线阅读。</string>
     <string name="update_required_body_generic">当前应用版本已不再支持在线请求，请更新至最新版本。已缓存的本地书籍仍可继续离线阅读。</string>

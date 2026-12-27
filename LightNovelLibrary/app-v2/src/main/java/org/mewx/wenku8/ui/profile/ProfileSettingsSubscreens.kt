@@ -54,6 +54,8 @@ import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -247,6 +249,9 @@ internal fun ProfileSegmentedSettingRow(
     onClick: (() -> Unit)? = null,
     enabled: Boolean = true,
     highlighted: Boolean = false,
+    showIconBadge: Boolean = false,
+    iconBadgeTestTag: String? = null,
+    iconBadgeContentDescription: String? = null,
     modifier: Modifier = Modifier,
     trailingContent: (@Composable () -> Unit)? = null,
     bottomContent: (@Composable () -> Unit)? = null,
@@ -299,20 +304,51 @@ internal fun ProfileSegmentedSettingRow(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(badgeColor)
-                        .einkHairlineBorder(CircleShape),
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = badgeIconTint,
-                        modifier = Modifier.size(20.dp),
-                    )
+                val leadingIconBox: @Composable () -> Unit = {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(badgeColor)
+                            .einkHairlineBorder(CircleShape),
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = badgeIconTint,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                if (showIconBadge) {
+                    BadgedBox(
+                        badge = {
+                            Badge(
+                                modifier = Modifier
+                                    .then(
+                                        if (iconBadgeTestTag != null) {
+                                            Modifier.testTag(iconBadgeTestTag)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .then(
+                                        if (iconBadgeContentDescription != null) {
+                                            Modifier.semantics {
+                                                contentDescription = iconBadgeContentDescription
+                                            }
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
+                            )
+                        },
+                    ) {
+                        leadingIconBox()
+                    }
+                } else {
+                    leadingIconBox()
                 }
                 Spacer(modifier = Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {

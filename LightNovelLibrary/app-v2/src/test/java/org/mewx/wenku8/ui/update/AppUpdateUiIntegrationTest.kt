@@ -2,25 +2,36 @@ package org.mewx.wenku8.ui.update
 
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.IntentSenderRequest
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mewx.wenku8.api.Wenku8API
+import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
+import org.mewx.wenku8.data.remote.transport.RelayPostResult
+import org.mewx.wenku8.data.remote.transport.WenkuTransport
 import org.mewx.wenku8.data.repository.ServerNoticeAndUpdateRepository
 import org.mewx.wenku8.data.update.AppUpdateAutoPrompt
 import org.mewx.wenku8.data.update.AppUpdateCoordinator
@@ -32,13 +43,16 @@ import org.mewx.wenku8.ui.navigation.MainScaffoldTestTags
 import org.mewx.wenku8.ui.navigation.TopLevelDestination
 import org.mewx.wenku8.ui.profile.AppUpdateCheckCard
 import org.mewx.wenku8.ui.profile.ProfileAccountTestTags
+import org.mewx.wenku8.ui.profile.ProfileStudioTestTags
 import org.mewx.wenku8.ui.theme.Wenku8ExpressiveTheme
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "w412dp-h892dp")
 class AppUpdateUiIntegrationTest {
 
     @get:Rule
@@ -443,6 +457,218 @@ class AppUpdateUiIntegrationTest {
             .assertIsDisplayed()
             .performClick()
         assertEquals(listOf(ServerNoticeAndUpdateRepository.BLOG_DOWNLOAD_URL), fallbackUrls)
+    }
+
+    @Test
+    fun adaptiveMainScaffoldShowsBadgeForUnreadNoticeAndAutoExpandsOnFirstProfileVisit() {
+        val tempRoot = Files.createTempDirectory("wenku8_notice_badge_test").toFile()
+        val longNoticeHtml = (1..8).joinToString("<br/>") { line ->
+            "第 $line 行新公告：轻小说文库 1.x 旧版本 API 将于 2027 年 1 月 15 日结束服务。"
+        }
+        val noticeRepo = ServerNoticeAndUpdateRepository(
+            transport = FakeNoticeOnlyTransport(longNoticeHtml),
+            assetRootsProvider = { listOf(tempRoot) },
+        )
+        val loadedNotice = runBlocking {
+            noticeRepo.loadAndRefreshNotice(Wenku8API.AppLanguage.SC)
+        }!!
+        var prefs by mutableStateOf(Wenku8UserPreferences(lastSeenNoticeHash = ""))
+        val markedSeenHashes = mutableListOf<String>()
+
+        composeRule.setContent {
+            Box(modifier = Modifier.size(width = 412.dp, height = 892.dp)) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.CLASSIC_BLUE) {
+                    AdaptiveMainScaffold(
+                        preferredHomeDestination = DefaultHomeDestination.LATEST,
+                        isNetworkAvailableOnColdStart = true,
+                        currentThemeMode = Wenku8ThemeMode.CLASSIC_BLUE,
+                        onThemeModeSelected = {},
+                        onDefaultHomeSelected = {},
+                        userPreferences = prefs,
+                        serverNoticeAndUpdateRepository = noticeRepo,
+                        onMarkNoticeSeen = { hash ->
+                            markedSeenHashes.add(hash)
+                            prefs = prefs.copy(lastSeenNoticeHash = hash)
+                        },
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Unread notice lights up the red dot on the Profile tab while on Latest tab
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+
+        // Tap Profile tab -> tab dot clears immediately, persisted hash recorded,
+        // and the notice card displays its own red dot + starts expanded on this first visit
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.NAV_ITEM_PREFIX + TopLevelDestination.PROFILE.routeKey,
+        ).performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(loadedNotice.contentHash), markedSeenHashes)
+        assertTrue(
+            composeRule.onAllNodesWithTag(
+                MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().isEmpty(),
+        )
+        composeRule.onNodeWithTag(
+            ProfileAccountTestTags.SERVER_NOTICE_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        composeRule.onNodeWithText("收起").assertIsDisplayed()
+
+        // Leaving Profile tab and coming back -> notice dot gone and defaults back to collapsed
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.NAV_ITEM_PREFIX + TopLevelDestination.LATEST.routeKey,
+        ).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.NAV_ITEM_PREFIX + TopLevelDestination.PROFILE.routeKey,
+        ).performClick()
+        composeRule.waitForIdle()
+
+        assertTrue(
+            composeRule.onAllNodesWithTag(
+                ProfileAccountTestTags.SERVER_NOTICE_BADGE,
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().isEmpty(),
+        )
+        composeRule.onNodeWithText("展开全文").assertIsDisplayed()
+        tempRoot.deleteRecursively()
+    }
+
+    @Test
+    fun adaptiveMainScaffoldShowsUpdateBadgeAndAutoExpandsNotesOnFirstProfileVisit() {
+        val fakeCoordinator = FakeAppUpdateCoordinator(isPlayStoreChannel = false).apply {
+            mutableUiState.value = AppUpdateUiState.UpdateAvailable(
+                currentVersionCode = 115,
+                targetVersionCode = 116,
+                isPlayStoreManaged = false,
+                downloadPageUrl = ServerNoticeAndUpdateRepository.BLOG_DOWNLOAD_URL,
+                versionName = "2.3.3",
+                releaseNotesSc = "1. 新增公告与版本更新红点提示\n2. 首次进入我的页面自动展开说明",
+                supportsInAppDownload = true,
+            )
+            mutableBadge.value = true
+        }
+
+        composeRule.setContent {
+            Box(modifier = Modifier.size(width = 412.dp, height = 892.dp)) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.CLASSIC_BLUE) {
+                    AdaptiveMainScaffold(
+                        preferredHomeDestination = DefaultHomeDestination.LATEST,
+                        isNetworkAvailableOnColdStart = false,
+                        currentThemeMode = Wenku8ThemeMode.CLASSIC_BLUE,
+                        onThemeModeSelected = {},
+                        onDefaultHomeSelected = {},
+                        appUpdateCoordinator = fakeCoordinator,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val profileListTag =
+            MainScaffoldTestTags.DESTINATION_SCREEN_PREFIX + TopLevelDestination.PROFILE.routeKey
+
+        // Profile tab shows update badge while on Latest tab
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+
+        // First visit to Profile tab clears tab badge, shows update entry badge, and auto-expands release notes
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.NAV_ITEM_PREFIX + TopLevelDestination.PROFILE.routeKey,
+        ).performClick()
+        composeRule.waitForIdle()
+
+        assertTrue(fakeCoordinator.clearBadgeCalls >= 1)
+        assertTrue(
+            composeRule.onAllNodesWithTag(
+                MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().isEmpty(),
+        )
+        composeRule.onNodeWithTag(profileListTag)
+            .performScrollToNode(hasTestTag(ProfileAccountTestTags.UPDATE_NOTES_TOGGLE))
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag(
+            ProfileAccountTestTags.UPDATE_ENTRY_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        composeRule.onNodeWithTag(
+            ProfileAccountTestTags.UPDATE_NOTES_BODY,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        composeRule.onNodeWithText(
+            "新增公告与版本更新红点提示",
+            substring = true,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        composeRule.onNodeWithText("收起更新说明").assertIsDisplayed()
+
+        // Second visit to Profile tab hides update entry badge and starts release notes collapsed
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.NAV_ITEM_PREFIX + TopLevelDestination.LATEST.routeKey,
+        ).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.NAV_ITEM_PREFIX + TopLevelDestination.PROFILE.routeKey,
+        ).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag(profileListTag)
+            .performScrollToNode(hasTestTag(ProfileAccountTestTags.UPDATE_NOTES_TOGGLE))
+        composeRule.waitForIdle()
+
+        assertTrue(
+            composeRule.onAllNodesWithTag(
+                ProfileAccountTestTags.UPDATE_ENTRY_BADGE,
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().isEmpty(),
+        )
+        assertTrue(
+            composeRule.onAllNodesWithTag(
+                ProfileAccountTestTags.UPDATE_NOTES_BODY,
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().isEmpty(),
+        )
+        composeRule.onNodeWithText("查看更新说明").assertIsDisplayed()
+        composeRule.onNodeWithTag(ProfileAccountTestTags.UPDATE_NOTES_TOGGLE).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(
+            ProfileAccountTestTags.UPDATE_NOTES_BODY,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+    }
+
+    private class FakeNoticeOnlyTransport(
+        private val noticeHtml: String,
+    ) : WenkuTransport {
+        override val isEndpointConfigured: Boolean = true
+
+        override suspend fun postSealedAction(
+            rawActionQuery: String,
+            isIdempotentReadOnly: Boolean,
+        ): RelayPostResult = RelayPostResult.NetworkFailure("unused")
+
+        override suspend fun getBytes(url: String): ByteArray? = when (url) {
+            ServerNoticeAndUpdateRepository.NOTICE_URL_SC_PRIMARY,
+            ServerNoticeAndUpdateRepository.NOTICE_URL_SC,
+            ServerNoticeAndUpdateRepository.NOTICE_URL_TC_PRIMARY,
+            ServerNoticeAndUpdateRepository.NOTICE_URL_TC,
+            -> noticeHtml.toByteArray(StandardCharsets.UTF_8)
+            else -> null
+        }
+
+        override fun clearSessionCookie() = Unit
     }
 
     private class FakeAppUpdateCoordinator(

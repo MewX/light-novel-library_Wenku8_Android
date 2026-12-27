@@ -52,6 +52,8 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -88,6 +90,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -120,6 +124,7 @@ import java.io.File
 /** Semantic test tags for `P3.1` Account, `NoticeString`, and App Version Check UI. */
 object ProfileAccountTestTags {
     const val SERVER_NOTICE_BANNER = "profile_server_notice_banner"
+    const val SERVER_NOTICE_BADGE = "profile_server_notice_badge"
     const val SERVER_NOTICE_EXPAND_TOGGLE = "profile_server_notice_expand_toggle"
     const val SERVER_NOTICE_LINK_PREFIX = "profile_server_notice_link_"
     const val ACCOUNT_PROFILE_CARD = "profile_account_card"
@@ -140,6 +145,9 @@ object ProfileAccountTestTags {
     const val LOGIN_ERROR_TEXT = "profile_login_error_text"
 
     const val CHECK_UPDATE_BUTTON = "profile_check_update_button"
+    const val UPDATE_ENTRY_BADGE = "profile_update_entry_badge"
+    const val UPDATE_NOTES_TOGGLE = "profile_update_notes_toggle"
+    const val UPDATE_NOTES_BODY = "profile_update_notes_body"
     const val UPDATE_AVAILABLE_DIALOG = "profile_update_available_dialog"
     const val UPDATE_REQUIRED_DIALOG = "profile_update_required_dialog"
     const val UPDATE_RESTART_INSTALL_BUTTON = "profile_update_restart_install"
@@ -163,12 +171,17 @@ private const val SERVER_NOTICE_COLLAPSED_MAX_LINES = 4
 fun ServerNoticeBannerCard(
     notice: ParsedServerNotice,
     modifier: Modifier = Modifier,
+    showUnreadBadge: Boolean = false,
+    initiallyExpanded: Boolean = false,
     onExternalUrlClicked: ((String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val isEink = LocalEinkMode.current
-    var isBodyExpanded by rememberSaveable(notice.plainDisplayText) { mutableStateOf(false) }
-    var hasBodyOverflow by remember(notice.plainDisplayText) { mutableStateOf(false) }
+    val noticeBadgeDescription = stringResource(R.string.notice_badge_content_desc)
+    var isBodyExpanded by rememberSaveable(notice.contentHash, initiallyExpanded) {
+        mutableStateOf(initiallyExpanded)
+    }
+    var hasBodyOverflow by remember(notice.contentHash) { mutableStateOf(false) }
 
     Card(
         colors = CardDefaults.cardColors(
@@ -190,10 +203,29 @@ fun ServerNoticeBannerCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Campaign,
-                    contentDescription = null,
-                )
+                val campaignIcon: @Composable () -> Unit = {
+                    Icon(
+                        imageVector = Icons.Outlined.Campaign,
+                        contentDescription = null,
+                    )
+                }
+                if (showUnreadBadge) {
+                    BadgedBox(
+                        badge = {
+                            Badge(
+                                modifier = Modifier
+                                    .testTag(ProfileAccountTestTags.SERVER_NOTICE_BADGE)
+                                    .semantics {
+                                        contentDescription = noticeBadgeDescription
+                                    },
+                            )
+                        },
+                    ) {
+                        campaignIcon()
+                    }
+                } else {
+                    campaignIcon()
+                }
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
                     text = stringResource(R.string.notice_card_title),
@@ -211,12 +243,12 @@ fun ServerNoticeBannerCard(
                     maxLines = if (isBodyExpanded) Int.MAX_VALUE else SERVER_NOTICE_COLLAPSED_MAX_LINES,
                     overflow = TextOverflow.Ellipsis,
                     onTextLayout = { layoutResult ->
-                        if (!isBodyExpanded) {
-                            hasBodyOverflow = layoutResult.hasVisualOverflow
-                        }
+                        hasBodyOverflow =
+                            layoutResult.lineCount > SERVER_NOTICE_COLLAPSED_MAX_LINES ||
+                            layoutResult.hasVisualOverflow
                     },
                 )
-                if (hasBodyOverflow || isBodyExpanded) {
+                if (hasBodyOverflow) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,

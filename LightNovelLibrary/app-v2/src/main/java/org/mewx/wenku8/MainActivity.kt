@@ -279,6 +279,11 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
                                     }
                                 },
                                 serverNoticeAndUpdateRepository = appContainer.serverNoticeAndUpdateRepository,
+                                onMarkNoticeSeen = { noticeHash ->
+                                    coroutineScope.launch {
+                                        preferencesRepository.setLastSeenNoticeHash(noticeHash)
+                                    }
+                                },
                                 appUpdateCoordinator = appContainer.appUpdateCoordinator,
                                 onLaunchPlayFlexibleUpdate = {
                                     appContainer.appUpdateCoordinator.startFlexibleUpdate(playUpdateLauncher)

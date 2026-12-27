@@ -1,6 +1,8 @@
 package org.mewx.wenku8.ui.profile
 
 import android.content.Context
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -23,6 +25,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FormatSize
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Info
@@ -52,6 +56,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -226,6 +231,8 @@ fun ProfileAndStudioScreen(
     onOpenDonorVerificationSheet: () -> Unit = {},
     serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository? = null,
     appUpdateCoordinator: AppUpdateCoordinator? = null,
+    showUnreadNoticeHighlight: Boolean = false,
+    showUnreadUpdateHighlight: Boolean = false,
     storageAndCacheRepository: StorageAndCacheRepository? = null,
     backupArchiveRepository: BackupArchiveRepository? = null,
     legacyV1StorageMigrator: LegacyV1StorageMigrator? = null,
@@ -412,7 +419,11 @@ fun ProfileAndStudioScreen(
         // 1. Server Announcement Banner (`NoticeString` SC / TC)
         if (activeNotice != null && serverNoticeAndUpdateRepository != null) {
             item(key = "profile_server_notice_banner") {
-                ServerNoticeBannerCard(notice = activeNotice)
+                ServerNoticeBannerCard(
+                    notice = activeNotice,
+                    showUnreadBadge = showUnreadNoticeHighlight,
+                    initiallyExpanded = showUnreadNoticeHighlight,
+                )
             }
         }
 
@@ -576,9 +587,12 @@ fun ProfileAndStudioScreen(
                         index = rowIndex++,
                         count = groupCount,
                         listWidthDp = listWidthDp,
+                        appLanguage = preferences.appLanguage,
                         appUpdateUiState = appUpdateUiState,
                         serverNoticeAndUpdateRepository = serverNoticeAndUpdateRepository,
                         isPlayStoreChannel = isPlayStoreChannel,
+                        showUnreadBadge = showUnreadUpdateHighlight,
+                        initiallyExpandReleaseNotes = showUnreadUpdateHighlight,
                         onManualCheckForUpdate = {
                             coroutineScope.launch {
                                 appUpdateCoordinator?.checkForUpdate(isUserInitiated = true)
@@ -741,9 +755,12 @@ private fun CompactAppUpdateSegmentedRow(
     index: Int,
     count: Int,
     listWidthDp: Dp,
+    appLanguage: Wenku8API.AppLanguage,
     appUpdateUiState: AppUpdateUiState?,
     serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository?,
     isPlayStoreChannel: Boolean,
+    showUnreadBadge: Boolean = false,
+    initiallyExpandReleaseNotes: Boolean = false,
     onManualCheckForUpdate: () -> Unit,
     onStartDirectUpdateDownload: () -> Unit,
     onCancelUpdateDownload: () -> Unit,
@@ -758,6 +775,22 @@ private fun CompactAppUpdateSegmentedRow(
     if (appUpdateUiState != null) {
         val isHighlighted = appUpdateUiState is AppUpdateUiState.UpdateAvailable ||
             appUpdateUiState is AppUpdateUiState.ReadyToInstall
+        val localizedReleaseNotes = if (appUpdateUiState is AppUpdateUiState.UpdateAvailable) {
+            if (appLanguage == Wenku8API.AppLanguage.TC) {
+                appUpdateUiState.releaseNotesTc?.takeIf { it.isNotBlank() }
+                    ?: appUpdateUiState.releaseNotesSc?.takeIf { it.isNotBlank() }
+            } else {
+                appUpdateUiState.releaseNotesSc?.takeIf { it.isNotBlank() }
+                    ?: appUpdateUiState.releaseNotesTc?.takeIf { it.isNotBlank() }
+            }
+        } else {
+            null
+        }
+        val notesStateKey = (appUpdateUiState as? AppUpdateUiState.UpdateAvailable)?.targetVersionCode ?: 0
+        var isReleaseNotesExpanded by rememberSaveable(notesStateKey, initiallyExpandReleaseNotes) {
+            mutableStateOf(initiallyExpandReleaseNotes)
+        }
+        val updateBadgeDesc = stringResource(R.string.update_badge_content_desc)
         val channelLabel = distributionChannelLabel(isPlayStoreChannel)
         val statusLine = when (appUpdateUiState) {
             AppUpdateUiState.Idle -> stringResource(
@@ -891,6 +924,7 @@ private fun CompactAppUpdateSegmentedRow(
             !appUpdateUiState.canOpenPlayStoreFallback &&
             !appUpdateUiState.fallbackDownloadPageUrl.isNullOrBlank()
         val showBottomContent = (hasInlinePrimaryAction && stackActionBelow) ||
+            localizedReleaseNotes != null ||
             appUpdateUiState is AppUpdateUiState.Downloading ||
             (appUpdateUiState is AppUpdateUiState.Failed &&
                 (appUpdateUiState.canOpenPlayStoreFallback || hasDirectFallbackUrl))
@@ -903,6 +937,9 @@ private fun CompactAppUpdateSegmentedRow(
             subtitle = statusLine,
             enabled = isRowEnabled,
             highlighted = isHighlighted && !isEink,
+            showIconBadge = showUnreadBadge && isHighlighted,
+            iconBadgeTestTag = ProfileAccountTestTags.UPDATE_ENTRY_BADGE,
+            iconBadgeContentDescription = updateBadgeDesc,
             onClick = triggerUpdateAction,
             modifier = Modifier.testTag(ProfileStudioTestTags.ENTRY_UPDATE),
             trailingContent = when {
@@ -944,6 +981,54 @@ private fun CompactAppUpdateSegmentedRow(
                     ) {
                         if (hasInlinePrimaryAction && stackActionBelow) {
                             primaryActionButton()
+                        }
+                        if (localizedReleaseNotes != null) {
+                            if (isReleaseNotesExpanded) {
+                                Text(
+                                    text = localizedReleaseNotes,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isHighlighted && !isEink) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag(ProfileAccountTestTags.UPDATE_NOTES_BODY),
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(MaterialTheme.shapes.small)
+                                    .clickable { isReleaseNotesExpanded = !isReleaseNotesExpanded }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                                    .testTag(ProfileAccountTestTags.UPDATE_NOTES_TOGGLE),
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        if (isReleaseNotesExpanded) {
+                                            R.string.update_release_notes_collapse
+                                        } else {
+                                            R.string.update_release_notes_expand
+                                        },
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Icon(
+                                    imageVector = if (isReleaseNotesExpanded) {
+                                        Icons.Outlined.ExpandLess
+                                    } else {
+                                        Icons.Outlined.ExpandMore
+                                    },
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                         }
                         if (appUpdateUiState is AppUpdateUiState.Downloading) {
                             val fraction = appUpdateUiState.progressFraction
