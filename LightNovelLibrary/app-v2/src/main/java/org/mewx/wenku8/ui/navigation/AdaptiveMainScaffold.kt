@@ -111,6 +111,7 @@ import org.mewx.wenku8.data.donor.DonorEntitlementRepository
 import org.mewx.wenku8.data.donor.DonorEntitlementState
 import org.mewx.wenku8.data.donor.DonorEntryMode
 import org.mewx.wenku8.data.local.db.Wenku8Database
+import org.mewx.wenku8.data.local.preferences.DonorBadgeNotificationMode
 import org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig
 import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
@@ -424,8 +425,10 @@ fun AdaptiveMainScaffold(
     onDonorHideAdsChanged: (Boolean) -> Unit = {},
     onDonorInAppUpdateChanged: (Boolean) -> Unit = {},
     onDonorCardCollapsedChanged: (Boolean) -> Unit = {},
+    onDonorBadgeNotificationModeChanged: (DonorBadgeNotificationMode) -> Unit = {},
     serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository? = null,
     onMarkNoticeSeen: (String) -> Unit = {},
+    onMarkUpdateVersionSeen: (Int) -> Unit = {},
     appUpdateCoordinator: AppUpdateCoordinator? = null,
     onLaunchPlayFlexibleUpdate: (() -> Boolean)? = null,
     onOpenDirectUpdateUrl: ((String) -> Unit)? = null,
@@ -1282,15 +1285,92 @@ fun AdaptiveMainScaffold(
         } else {
             null
         }
+        val donorEntitlementState: DonorEntitlementState = if (donorEntitlementRepository != null) {
+            val state by donorEntitlementRepository.state.collectAsStateWithLifecycle()
+            state
+        } else {
+            DonorEntitlementState.Unverified
+        }
+        val effectiveBadgeMode: DonorBadgeNotificationMode =
+            if (donorEntitlementState is DonorEntitlementState.Verified) {
+                effectivePreferences.donorBadgeNotificationMode
+            } else {
+                DonorBadgeNotificationMode.DEFAULT
+            }
+
         var locallyMarkedSeenNoticeHash by rememberSaveable { mutableStateOf("") }
         var firstVisitHighlightedNoticeHash by rememberSaveable { mutableStateOf<String?>(null) }
-        var firstVisitHighlightUpdate by rememberSaveable { mutableStateOf(false) }
+        var locallyMarkedSeenUpdateVersionCode by rememberSaveable { mutableIntStateOf(0) }
+        var lastObservedUpdateVersionCode by rememberSaveable { mutableIntStateOf(0) }
+        var firstVisitHighlightUpdateBadge by rememberSaveable { mutableStateOf(false) }
+        var firstVisitAutoExpandUpdateNotes by rememberSaveable { mutableStateOf(false) }
+        var locallyDismissedVersionlessUpdateBadge by rememberSaveable { mutableStateOf(false) }
+        var previousShowProfileUpdateBadge by rememberSaveable { mutableStateOf(false) }
 
-        val hasUnreadNotice: Boolean = activeServerNotice != null &&
+        LaunchedEffect(appUpdateUiState) {
+            if (appUpdateUiState is AppUpdateUiState.UpdateAvailable && appUpdateUiState.targetVersionCode > 0) {
+                lastObservedUpdateVersionCode = appUpdateUiState.targetVersionCode
+            } else if (appUpdateUiState is AppUpdateUiState.UpToDate) {
+                lastObservedUpdateVersionCode = 0
+            }
+        }
+        LaunchedEffect(showProfileUpdateBadge) {
+            if (showProfileUpdateBadge && !previousShowProfileUpdateBadge) {
+                locallyDismissedVersionlessUpdateBadge = false
+            }
+            previousShowProfileUpdateBadge = showProfileUpdateBadge
+        }
+
+        val canRenderNoticeInProfile = serverNoticeAndUpdateRepository != null && activeServerNotice != null
+        val canRenderUpdateInProfile = appUpdateCoordinator != null
+
+        val hasUnreadNoticeRaw: Boolean = canRenderNoticeInProfile &&
             activeServerNotice.contentHash.isNotEmpty() &&
             activeServerNotice.contentHash != effectivePreferences.lastSeenNoticeHash &&
             activeServerNotice.contentHash != locallyMarkedSeenNoticeHash
-        val showProfileNavBadge: Boolean = showProfileUpdateBadge || hasUnreadNotice
+
+        val pendingUpdateVersionCode: Int = when (appUpdateUiState) {
+            is AppUpdateUiState.UpdateAvailable -> appUpdateUiState.targetVersionCode
+            AppUpdateUiState.ReadyToInstall -> lastObservedUpdateVersionCode.takeIf { it > 0 }
+                ?: effectivePreferences.lastKnownAvailableUpdateVersionCode
+                    .takeIf { it > org.mewx.wenku8.BuildConfig.VERSION_CODE }
+                ?: 0
+            else -> 0
+        }
+
+        val hasUpdateSignal: Boolean = canRenderUpdateInProfile &&
+            appUpdateUiState !is AppUpdateUiState.UpToDate && (
+                showProfileUpdateBadge ||
+                    appUpdateUiState is AppUpdateUiState.UpdateAvailable ||
+                    appUpdateUiState is AppUpdateUiState.ReadyToInstall
+                )
+
+        val effectiveSeenUpdateVersionCode: Int = maxOf(
+            effectivePreferences.lastSeenUpdateVersionCode,
+            locallyMarkedSeenUpdateVersionCode,
+        )
+
+        val hasUnseenUpdateVersion: Boolean = hasUpdateSignal && (
+            if (pendingUpdateVersionCode > 0) {
+                pendingUpdateVersionCode > effectiveSeenUpdateVersionCode
+            } else {
+                !locallyDismissedVersionlessUpdateBadge
+            }
+        )
+
+        val isOnProfileHome = activeScene == ScaffoldSceneState.HomeShell &&
+            selectedDestination == TopLevelDestination.PROFILE
+
+        val showNoticeTabBadge: Boolean =
+            effectiveBadgeMode != DonorBadgeNotificationMode.OFF && hasUnreadNoticeRaw
+
+        val showUpdateTabBadge: Boolean = when (effectiveBadgeMode) {
+            DonorBadgeNotificationMode.DEFAULT -> hasUpdateSignal
+            DonorBadgeNotificationMode.SHOW_ONCE -> hasUnseenUpdateVersion
+            DonorBadgeNotificationMode.OFF -> false
+        }
+
+        val showProfileNavBadge: Boolean = showNoticeTabBadge || showUpdateTabBadge
 
         var hasTriggeredColdStartUpdateCheck by rememberSaveable { mutableStateOf(false) }
         LaunchedEffect(appUpdateCoordinator, isNetworkAvailableOnColdStart) {
@@ -1307,22 +1387,36 @@ fun AdaptiveMainScaffold(
             appUpdateCoordinator,
             activeScene,
             selectedDestination,
-            showProfileUpdateBadge,
+            effectiveBadgeMode,
             activeServerNotice?.contentHash,
-            hasUnreadNotice,
+            hasUnreadNoticeRaw,
+            hasUnseenUpdateVersion,
+            pendingUpdateVersionCode,
         ) {
             if (activeScene == ScaffoldSceneState.HomeShell &&
                 selectedDestination == TopLevelDestination.PROFILE
             ) {
-                if (appUpdateCoordinator != null && showProfileUpdateBadge) {
-                    firstVisitHighlightUpdate = true
-                    appUpdateCoordinator.clearProfileUpdateBadge()
-                }
-                if (hasUnreadNotice) {
+                if (hasUnreadNoticeRaw) {
                     val seenHash = activeServerNotice.contentHash
-                    firstVisitHighlightedNoticeHash = seenHash
+                    if (effectiveBadgeMode != DonorBadgeNotificationMode.OFF) {
+                        firstVisitHighlightedNoticeHash = seenHash
+                    }
                     locallyMarkedSeenNoticeHash = seenHash
                     onMarkNoticeSeen(seenHash)
+                }
+                if (hasUnseenUpdateVersion) {
+                    if (effectiveBadgeMode != DonorBadgeNotificationMode.OFF) {
+                        firstVisitAutoExpandUpdateNotes = true
+                    }
+                    if (effectiveBadgeMode == DonorBadgeNotificationMode.SHOW_ONCE) {
+                        firstVisitHighlightUpdateBadge = true
+                    }
+                    if (pendingUpdateVersionCode > 0) {
+                        locallyMarkedSeenUpdateVersionCode = pendingUpdateVersionCode
+                        onMarkUpdateVersionSeen(pendingUpdateVersionCode)
+                    } else {
+                        locallyDismissedVersionlessUpdateBadge = true
+                    }
                 }
             }
         }
@@ -1330,20 +1424,35 @@ fun AdaptiveMainScaffold(
         LaunchedEffect(selectedDestination) {
             if (selectedDestination != TopLevelDestination.PROFILE) {
                 firstVisitHighlightedNoticeHash = null
-                firstVisitHighlightUpdate = false
+                firstVisitHighlightUpdateBadge = false
+                firstVisitAutoExpandUpdateNotes = false
             }
         }
 
-        val showUnreadNoticeHighlightInProfile = activeServerNotice != null && (
-            activeServerNotice.contentHash == firstVisitHighlightedNoticeHash ||
-                (activeScene == ScaffoldSceneState.HomeShell &&
-                    selectedDestination == TopLevelDestination.PROFILE &&
-                    hasUnreadNotice)
-            )
-        val showUnreadUpdateHighlightInProfile = firstVisitHighlightUpdate ||
-            (activeScene == ScaffoldSceneState.HomeShell &&
-                selectedDestination == TopLevelDestination.PROFILE &&
-                showProfileUpdateBadge)
+        val showUnreadNoticeBadgeInProfile: Boolean =
+            effectiveBadgeMode != DonorBadgeNotificationMode.OFF &&
+                activeServerNotice != null &&
+                serverNoticeAndUpdateRepository != null && (
+                    activeServerNotice.contentHash == firstVisitHighlightedNoticeHash ||
+                        (isOnProfileHome && hasUnreadNoticeRaw)
+                    )
+        val autoExpandNoticeInProfile: Boolean = showUnreadNoticeBadgeInProfile
+
+        val showUpdateEntryBadgeInProfile: Boolean = when (effectiveBadgeMode) {
+            DonorBadgeNotificationMode.DEFAULT -> hasUpdateSignal
+            DonorBadgeNotificationMode.SHOW_ONCE ->
+                canRenderUpdateInProfile && (
+                    firstVisitHighlightUpdateBadge ||
+                        (isOnProfileHome && hasUnseenUpdateVersion)
+                    )
+            DonorBadgeNotificationMode.OFF -> false
+        }
+        val autoExpandUpdateNotesInProfile: Boolean =
+            effectiveBadgeMode != DonorBadgeNotificationMode.OFF &&
+                canRenderUpdateInProfile && (
+                    firstVisitAutoExpandUpdateNotes ||
+                        (isOnProfileHome && hasUnseenUpdateVersion)
+                    )
 
         val canSurfaceAppUpdatePrompt = isAtRootHomeShell &&
             externalReaderLaunchRequest == null &&
@@ -1400,9 +1509,9 @@ fun AdaptiveMainScaffold(
             },
         )
         val profileBadgeContentDescription = when {
-            showProfileUpdateBadge && hasUnreadNotice ->
+            showUpdateTabBadge && showNoticeTabBadge ->
                 stringResource(R.string.profile_badge_notice_and_update_content_desc)
-            showProfileUpdateBadge ->
+            showUpdateTabBadge ->
                 stringResource(R.string.update_badge_content_desc)
             else ->
                 stringResource(R.string.notice_badge_content_desc)
@@ -1776,11 +1885,14 @@ fun AdaptiveMainScaffold(
                                                 onDonorHideAdsChanged = onDonorHideAdsChanged,
                                                 onDonorInAppUpdateChanged = onDonorInAppUpdateChanged,
                                                 onDonorCardCollapsedChanged = onDonorCardCollapsedChanged,
+                                                onDonorBadgeNotificationModeChanged = onDonorBadgeNotificationModeChanged,
                                                 onOpenDonorVerificationSheet = { isDonorVerificationSheetOpen = true },
                                                 serverNoticeAndUpdateRepository = serverNoticeAndUpdateRepository,
                                                 appUpdateCoordinator = appUpdateCoordinator,
-                                                showUnreadNoticeHighlight = showUnreadNoticeHighlightInProfile,
-                                                showUnreadUpdateHighlight = showUnreadUpdateHighlightInProfile,
+                                                showUnreadNoticeBadge = showUnreadNoticeBadgeInProfile,
+                                                autoExpandNotice = autoExpandNoticeInProfile,
+                                                showUpdateEntryBadge = showUpdateEntryBadgeInProfile,
+                                                autoExpandUpdateNotes = autoExpandUpdateNotesInProfile,
                                                 storageAndCacheRepository = storageAndCacheRepository,
                                                 backupArchiveRepository = backupArchiveRepository,
                                                 bookshelfRepository = bookshelfRepository,
@@ -1961,11 +2073,14 @@ fun AdaptiveMainScaffold(
                                                     onDonorHideAdsChanged = onDonorHideAdsChanged,
                                                     onDonorInAppUpdateChanged = onDonorInAppUpdateChanged,
                                                     onDonorCardCollapsedChanged = onDonorCardCollapsedChanged,
+                                                    onDonorBadgeNotificationModeChanged = onDonorBadgeNotificationModeChanged,
                                                     onOpenDonorVerificationSheet = { isDonorVerificationSheetOpen = true },
                                                     serverNoticeAndUpdateRepository = serverNoticeAndUpdateRepository,
                                                     appUpdateCoordinator = appUpdateCoordinator,
-                                                    showUnreadNoticeHighlight = showUnreadNoticeHighlightInProfile,
-                                                    showUnreadUpdateHighlight = showUnreadUpdateHighlightInProfile,
+                                                    showUnreadNoticeBadge = showUnreadNoticeBadgeInProfile,
+                                                    autoExpandNotice = autoExpandNoticeInProfile,
+                                                    showUpdateEntryBadge = showUpdateEntryBadgeInProfile,
+                                                    autoExpandUpdateNotes = autoExpandUpdateNotesInProfile,
                                                     storageAndCacheRepository = storageAndCacheRepository,
                                                     backupArchiveRepository = backupArchiveRepository,
                                                     bookshelfRepository = bookshelfRepository,
@@ -2900,11 +3015,14 @@ private fun MainDestinationBody(
     onDonorHideAdsChanged: (Boolean) -> Unit,
     onDonorInAppUpdateChanged: (Boolean) -> Unit,
     onDonorCardCollapsedChanged: (Boolean) -> Unit,
+    onDonorBadgeNotificationModeChanged: (DonorBadgeNotificationMode) -> Unit,
     onOpenDonorVerificationSheet: () -> Unit,
     serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository?,
     appUpdateCoordinator: AppUpdateCoordinator?,
-    showUnreadNoticeHighlight: Boolean = false,
-    showUnreadUpdateHighlight: Boolean = false,
+    showUnreadNoticeBadge: Boolean = false,
+    autoExpandNotice: Boolean = false,
+    showUpdateEntryBadge: Boolean = false,
+    autoExpandUpdateNotes: Boolean = false,
     storageAndCacheRepository: StorageAndCacheRepository?,
     backupArchiveRepository: BackupArchiveRepository?,
     bookshelfRepository: BookshelfRepository?,
@@ -3086,11 +3204,14 @@ private fun MainDestinationBody(
             onDonorHideAdsChanged = onDonorHideAdsChanged,
             onDonorInAppUpdateChanged = onDonorInAppUpdateChanged,
             onDonorCardCollapsedChanged = onDonorCardCollapsedChanged,
+            onDonorBadgeNotificationModeChanged = onDonorBadgeNotificationModeChanged,
             onOpenDonorVerificationSheet = onOpenDonorVerificationSheet,
             serverNoticeAndUpdateRepository = serverNoticeAndUpdateRepository,
             appUpdateCoordinator = appUpdateCoordinator,
-            showUnreadNoticeHighlight = showUnreadNoticeHighlight,
-            showUnreadUpdateHighlight = showUnreadUpdateHighlight,
+            showUnreadNoticeBadge = showUnreadNoticeBadge,
+            autoExpandNotice = autoExpandNotice,
+            showUpdateEntryBadge = showUpdateEntryBadge,
+            autoExpandUpdateNotes = autoExpandUpdateNotes,
             storageAndCacheRepository = storageAndCacheRepository,
             backupArchiveRepository = backupArchiveRepository,
             legacyV1StorageMigrator = legacyV1StorageMigrator,

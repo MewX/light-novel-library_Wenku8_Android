@@ -278,10 +278,20 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
                                         preferencesRepository.setDonorCardCollapsed(collapsed)
                                     }
                                 },
+                                onDonorBadgeNotificationModeChanged = { mode ->
+                                    coroutineScope.launch {
+                                        preferencesRepository.setDonorBadgeNotificationMode(mode)
+                                    }
+                                },
                                 serverNoticeAndUpdateRepository = appContainer.serverNoticeAndUpdateRepository,
                                 onMarkNoticeSeen = { noticeHash ->
                                     coroutineScope.launch {
                                         preferencesRepository.setLastSeenNoticeHash(noticeHash)
+                                    }
+                                },
+                                onMarkUpdateVersionSeen = { versionCode ->
+                                    coroutineScope.launch {
+                                        preferencesRepository.setLastSeenUpdateVersionCode(versionCode)
                                     }
                                 },
                                 appUpdateCoordinator = appContainer.appUpdateCoordinator,

@@ -29,6 +29,15 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mewx.wenku8.api.Wenku8API
+import org.mewx.wenku8.data.donor.DonorCryptoCodec
+import org.mewx.wenku8.data.donor.DonorEntitlementRepository
+import org.mewx.wenku8.data.donor.DonorEntitlementState
+import org.mewx.wenku8.data.donor.DonorEntitlementStore
+import org.mewx.wenku8.data.donor.DonorEntryMode
+import org.mewx.wenku8.data.donor.DonorTokenVerifier
+import org.mewx.wenku8.data.donor.InMemoryDonorDeviceKeyProvider
+import org.mewx.wenku8.data.donor.StoredDonorEntitlement
+import org.mewx.wenku8.data.local.preferences.DonorBadgeNotificationMode
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.data.remote.transport.RelayPostResult
 import org.mewx.wenku8.data.remote.transport.WenkuTransport
@@ -42,14 +51,19 @@ import org.mewx.wenku8.ui.navigation.DefaultHomeDestination
 import org.mewx.wenku8.ui.navigation.MainScaffoldTestTags
 import org.mewx.wenku8.ui.navigation.TopLevelDestination
 import org.mewx.wenku8.ui.profile.AppUpdateCheckCard
+import org.mewx.wenku8.ui.profile.DonorProfileTestTags
 import org.mewx.wenku8.ui.profile.ProfileAccountTestTags
 import org.mewx.wenku8.ui.profile.ProfileStudioTestTags
 import org.mewx.wenku8.ui.theme.Wenku8ExpressiveTheme
 import org.mewx.wenku8.ui.theme.Wenku8ThemeMode
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w412dp-h892dp")
@@ -211,7 +225,8 @@ class AppUpdateUiIntegrationTest {
                 .isEmpty(),
         )
 
-        // Badge remains visible on the Profile nav item until the user visits the Profile tab
+        // Default policy: pending update badge stays persistently lit on BOTH Profile tab AND Profile update row
+        // until the app actually updates (maintaining strict Tab <-> Page visual consistency)
         composeRule.onNodeWithTag(
             MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
             useUnmergedTree = true,
@@ -221,11 +236,33 @@ class AppUpdateUiIntegrationTest {
         ).performClick()
         composeRule.waitForIdle()
 
-        assertTrue(fakeCoordinator.clearBadgeCalls >= 1)
-        assertFalse(fakeCoordinator.showProfileUpdateBadge.value)
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        val profileListTag =
+            MainScaffoldTestTags.DESTINATION_SCREEN_PREFIX + TopLevelDestination.PROFILE.routeKey
+        composeRule.onNodeWithTag(profileListTag)
+            .performScrollToNode(hasTestTag(ProfileStudioTestTags.ENTRY_UPDATE))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(
+            ProfileAccountTestTags.UPDATE_ENTRY_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+
+        // Once the app is up to date, both Tab badge and update row badge turn OFF together
+        fakeCoordinator.mutableUiState.value = AppUpdateUiState.UpToDate(105)
+        fakeCoordinator.mutableBadge.value = false
+        composeRule.waitForIdle()
         assertTrue(
             composeRule.onAllNodesWithTag(
                 MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().isEmpty(),
+        )
+        assertTrue(
+            composeRule.onAllNodesWithTag(
+                ProfileAccountTestTags.UPDATE_ENTRY_BADGE,
                 useUnmergedTree = true,
             ).fetchSemanticsNodes().isEmpty(),
         )
@@ -543,7 +580,7 @@ class AppUpdateUiIntegrationTest {
     }
 
     @Test
-    fun adaptiveMainScaffoldShowsUpdateBadgeAndAutoExpandsNotesOnFirstProfileVisit() {
+    fun adaptiveMainScaffoldKeepsPersistentUpdateBadgeInDefaultModeAndAutoExpandsNotesOnce() {
         val fakeCoordinator = FakeAppUpdateCoordinator(isPlayStoreChannel = false).apply {
             mutableUiState.value = AppUpdateUiState.UpdateAvailable(
                 currentVersionCode = 115,
@@ -554,6 +591,118 @@ class AppUpdateUiIntegrationTest {
                 releaseNotesSc = "1. 新增公告与版本更新红点提示\n2. 首次进入我的页面自动展开说明",
                 supportsInAppDownload = true,
             )
+            mutableBadge.value = true
+        }
+        var prefs by mutableStateOf(Wenku8UserPreferences())
+        val seenUpdateVersions = mutableListOf<Int>()
+
+        composeRule.setContent {
+            Box(modifier = Modifier.size(width = 412.dp, height = 892.dp)) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.CLASSIC_BLUE) {
+                    AdaptiveMainScaffold(
+                        preferredHomeDestination = DefaultHomeDestination.LATEST,
+                        isNetworkAvailableOnColdStart = false,
+                        currentThemeMode = Wenku8ThemeMode.CLASSIC_BLUE,
+                        onThemeModeSelected = {},
+                        onDefaultHomeSelected = {},
+                        userPreferences = prefs,
+                        onMarkUpdateVersionSeen = { code ->
+                            seenUpdateVersions.add(code)
+                            prefs = prefs.copy(lastSeenUpdateVersionCode = code)
+                        },
+                        appUpdateCoordinator = fakeCoordinator,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val profileListTag =
+            MainScaffoldTestTags.DESTINATION_SCREEN_PREFIX + TopLevelDestination.PROFILE.routeKey
+
+        // Profile tab shows update badge while on Latest tab
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+
+        // First visit to Profile tab in DEFAULT mode:
+        // - Records seen version 116 for release-notes auto-expand tracking
+        // - Keeps BOTH Tab badge AND update row badge lit persistently (Tab <-> Page consistency!)
+        // - Auto-expands release notes on this first visit
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.NAV_ITEM_PREFIX + TopLevelDestination.PROFILE.routeKey,
+        ).performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(116), seenUpdateVersions)
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        composeRule.onNodeWithTag(profileListTag)
+            .performScrollToNode(hasTestTag(ProfileAccountTestTags.UPDATE_NOTES_TOGGLE))
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag(
+            ProfileAccountTestTags.UPDATE_ENTRY_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        composeRule.onNodeWithTag(
+            ProfileAccountTestTags.UPDATE_NOTES_BODY,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        composeRule.onNodeWithText(
+            "新增公告与版本更新红点提示",
+            substring = true,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        composeRule.onNodeWithText("收起更新说明").assertIsDisplayed()
+
+        // Second visit to Profile tab in DEFAULT mode:
+        // - BOTH Tab badge AND update row badge STAY lit (until actually updated)
+        // - Release notes default back to collapsed and remain manually expandable
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.NAV_ITEM_PREFIX + TopLevelDestination.LATEST.routeKey,
+        ).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.NAV_ITEM_PREFIX + TopLevelDestination.PROFILE.routeKey,
+        ).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        composeRule.onNodeWithTag(profileListTag)
+            .performScrollToNode(hasTestTag(ProfileAccountTestTags.UPDATE_NOTES_TOGGLE))
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag(
+            ProfileAccountTestTags.UPDATE_ENTRY_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        assertTrue(
+            composeRule.onAllNodesWithTag(
+                ProfileAccountTestTags.UPDATE_NOTES_BODY,
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().isEmpty(),
+        )
+        composeRule.onNodeWithText("查看更新说明").assertIsDisplayed()
+        composeRule.onNodeWithTag(ProfileAccountTestTags.UPDATE_NOTES_TOGGLE).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(
+            ProfileAccountTestTags.UPDATE_NOTES_BODY,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+    }
+
+    @Test
+    fun playStoreHintAndUpdateWithoutReleaseNotesGuaranteeTabToPageBadgeConsistency() {
+        val fakeCoordinator = FakeAppUpdateCoordinator(isPlayStoreChannel = true).apply {
+            // Simulate Play soft server hint: badge is ON while uiState is still Idle
+            mutableUiState.value = AppUpdateUiState.Idle
             mutableBadge.value = true
         }
 
@@ -576,29 +725,160 @@ class AppUpdateUiIntegrationTest {
         val profileListTag =
             MainScaffoldTestTags.DESTINATION_SCREEN_PREFIX + TopLevelDestination.PROFILE.routeKey
 
-        // Profile tab shows update badge while on Latest tab
+        // 1. Tab shows red dot -> tapping Profile MUST show matching red dot on Update entry even in Idle state!
         composeRule.onNodeWithTag(
             MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
             useUnmergedTree = true,
         ).assertIsDisplayed()
-
-        // First visit to Profile tab clears tab badge, shows update entry badge, and auto-expands release notes
         composeRule.onNodeWithTag(
             MainScaffoldTestTags.NAV_ITEM_PREFIX + TopLevelDestination.PROFILE.routeKey,
         ).performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag(profileListTag)
+            .performScrollToNode(hasTestTag(ProfileStudioTestTags.ENTRY_UPDATE))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(
+            ProfileAccountTestTags.UPDATE_ENTRY_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
 
-        assertTrue(fakeCoordinator.clearBadgeCalls >= 1)
+        // 2. Play UpdateAvailable (no release notes) keeps Tab + row badges lit with zero empty notes toggle
+        fakeCoordinator.mutableUiState.value = AppUpdateUiState.UpdateAvailable(
+            currentVersionCode = 115,
+            targetVersionCode = 116,
+            isPlayStoreManaged = true,
+            downloadPageUrl = null,
+            releaseNotesSc = null,
+            releaseNotesTc = null,
+        )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        composeRule.onNodeWithTag(
+            ProfileAccountTestTags.UPDATE_ENTRY_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        assertTrue(
+            composeRule.onAllNodesWithTag(ProfileAccountTestTags.UPDATE_NOTES_TOGGLE)
+                .fetchSemanticsNodes().isEmpty(),
+        )
+
+        // 3. UpToDate clears both Tab and page badges together
+        fakeCoordinator.mutableUiState.value = AppUpdateUiState.UpToDate(116)
+        fakeCoordinator.mutableBadge.value = false
+        composeRule.waitForIdle()
         assertTrue(
             composeRule.onAllNodesWithTag(
                 MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
                 useUnmergedTree = true,
             ).fetchSemanticsNodes().isEmpty(),
         )
+        assertTrue(
+            composeRule.onAllNodesWithTag(
+                ProfileAccountTestTags.UPDATE_ENTRY_BADGE,
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().isEmpty(),
+        )
+    }
+
+    @Test
+    fun verifiedDonorThreeModeDropdownControlsNoticeAndUpdateBadgesAndRevertsOnLogout() {
+        val tempRoot = Files.createTempDirectory("wenku8_donor_badge_modes").toFile()
+        val donorDir = File(tempRoot, "donor_store").apply { mkdirs() }
+        val noticeTransport = MutableNoticeTransport(
+            (1..8).joinToString("<br/>") { "第 $it 行公告 V1：请及时关注新版本动态。" },
+        )
+        val noticeRepo = ServerNoticeAndUpdateRepository(
+            transport = noticeTransport,
+            assetRootsProvider = { listOf(tempRoot) },
+        )
+        val noticeV1 = runBlocking { noticeRepo.loadAndRefreshNotice(Wenku8API.AppLanguage.SC) }!!
+        val donorRepo = createVerifiedDonorRepository(donorDir)
+        assertTrue(donorRepo.state.value is DonorEntitlementState.Verified)
+
+        val fakeCoordinator = FakeAppUpdateCoordinator(isPlayStoreChannel = false).apply {
+            mutableUiState.value = AppUpdateUiState.UpdateAvailable(
+                currentVersionCode = 115,
+                targetVersionCode = 116,
+                isPlayStoreManaged = false,
+                downloadPageUrl = ServerNoticeAndUpdateRepository.BLOG_DOWNLOAD_URL,
+                versionName = "2.3.3",
+                releaseNotesSc = "V116 更新日志：新增捐款用户三档红点控制",
+                supportsInAppDownload = true,
+            )
+            mutableBadge.value = true
+        }
+
+        var prefs by mutableStateOf(
+            Wenku8UserPreferences(
+                lastSeenNoticeHash = "",
+                lastSeenUpdateVersionCode = 0,
+                donorBadgeNotificationMode = DonorBadgeNotificationMode.DEFAULT,
+            ),
+        )
+
+        composeRule.setContent {
+            Box(modifier = Modifier.size(width = 412.dp, height = 892.dp)) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.CLASSIC_BLUE) {
+                    AdaptiveMainScaffold(
+                        preferredHomeDestination = DefaultHomeDestination.LATEST,
+                        isNetworkAvailableOnColdStart = false,
+                        currentThemeMode = Wenku8ThemeMode.CLASSIC_BLUE,
+                        onThemeModeSelected = {},
+                        onDefaultHomeSelected = {},
+                        userPreferences = prefs,
+                        donorEntitlementRepository = donorRepo,
+                        donorEntryMode = DonorEntryMode.VISIBLE,
+                        onDonorBadgeNotificationModeChanged = { mode ->
+                            prefs = prefs.copy(donorBadgeNotificationMode = mode)
+                        },
+                        serverNoticeAndUpdateRepository = noticeRepo,
+                        onMarkNoticeSeen = { hash ->
+                            prefs = prefs.copy(lastSeenNoticeHash = hash)
+                        },
+                        onMarkUpdateVersionSeen = { code ->
+                            prefs = prefs.copy(lastSeenUpdateVersionCode = code)
+                        },
+                        appUpdateCoordinator = fakeCoordinator,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val profileListTag =
+            MainScaffoldTestTags.DESTINATION_SCREEN_PREFIX + TopLevelDestination.PROFILE.routeKey
+
+        // --- Phase 1: Verified donor in DEFAULT mode (both unread notice + pending update v116) ---
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+
+        // First visit to Profile: notice clears after seen (shows badge + expanded on 1st visit),
+        // update v116 keeps BOTH Tab & row badges lit persistently and auto-expands notes once
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.NAV_ITEM_PREFIX + TopLevelDestination.PROFILE.routeKey,
+        ).performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(noticeV1.contentHash, prefs.lastSeenNoticeHash)
+        assertEquals(116, prefs.lastSeenUpdateVersionCode)
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        composeRule.onNodeWithTag(
+            ProfileAccountTestTags.SERVER_NOTICE_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        composeRule.onNodeWithText("收起").assertIsDisplayed()
+
         composeRule.onNodeWithTag(profileListTag)
             .performScrollToNode(hasTestTag(ProfileAccountTestTags.UPDATE_NOTES_TOGGLE))
         composeRule.waitForIdle()
-
         composeRule.onNodeWithTag(
             ProfileAccountTestTags.UPDATE_ENTRY_BADGE,
             useUnmergedTree = true,
@@ -607,14 +887,8 @@ class AppUpdateUiIntegrationTest {
             ProfileAccountTestTags.UPDATE_NOTES_BODY,
             useUnmergedTree = true,
         ).assertIsDisplayed()
-        composeRule.onNodeWithText(
-            "新增公告与版本更新红点提示",
-            substring = true,
-            useUnmergedTree = true,
-        ).assertIsDisplayed()
-        composeRule.onNodeWithText("收起更新说明").assertIsDisplayed()
 
-        // Second visit to Profile tab hides update entry badge and starts release notes collapsed
+        // Leave & return in DEFAULT: notice dot gone & collapsed; update Tab & row dots STAY lit
         composeRule.onNodeWithTag(
             MainScaffoldTestTags.NAV_ITEM_PREFIX + TopLevelDestination.LATEST.routeKey,
         ).performClick()
@@ -624,29 +898,346 @@ class AppUpdateUiIntegrationTest {
         ).performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithTag(profileListTag)
-            .performScrollToNode(hasTestTag(ProfileAccountTestTags.UPDATE_NOTES_TOGGLE))
-        composeRule.waitForIdle()
+        assertTrue(
+            composeRule.onAllNodesWithTag(
+                ProfileAccountTestTags.SERVER_NOTICE_BADGE,
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().isEmpty(),
+        )
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
 
+        // --- Phase 2: Donor switches dropdown to SHOW_ONCE ---
+        composeRule.onNodeWithTag(profileListTag)
+            .performScrollToNode(hasTestTag(DonorProfileTestTags.HONOR_CARD))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(DonorProfileTestTags.BADGE_MODE_DROPDOWN_BUTTON).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(DonorProfileTestTags.BADGE_MODE_OPTION_SHOW_ONCE).performClick()
+        composeRule.waitForIdle()
+        assertEquals(DonorBadgeNotificationMode.SHOW_ONCE, prefs.donorBadgeNotificationMode)
+
+        // Already-seen v116 immediately clears BOTH Tab badge AND update row badge!
+        assertTrue(
+            composeRule.onAllNodesWithTag(
+                MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().isEmpty(),
+        )
+        composeRule.onNodeWithTag(profileListTag)
+            .performScrollToNode(hasTestTag(ProfileStudioTestTags.ENTRY_UPDATE))
+        composeRule.waitForIdle()
         assertTrue(
             composeRule.onAllNodesWithTag(
                 ProfileAccountTestTags.UPDATE_ENTRY_BADGE,
                 useUnmergedTree = true,
             ).fetchSemanticsNodes().isEmpty(),
         )
+
+        // Go to Latest and release newer v117 -> lights Tab dot ONCE, then clears on Profile visit
+        // while still showing matching UPDATE_ENTRY_BADGE + auto-expanded notes on that first visit
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.NAV_ITEM_PREFIX + TopLevelDestination.LATEST.routeKey,
+        ).performClick()
+        composeRule.waitForIdle()
+        fakeCoordinator.mutableUiState.value = AppUpdateUiState.UpdateAvailable(
+            currentVersionCode = 115,
+            targetVersionCode = 117,
+            isPlayStoreManaged = false,
+            downloadPageUrl = ServerNoticeAndUpdateRepository.BLOG_DOWNLOAD_URL,
+            versionName = "2.3.4",
+            releaseNotesSc = "V117 更新日志：性能优化",
+            supportsInAppDownload = true,
+        )
+        fakeCoordinator.mutableBadge.value = true
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.NAV_ITEM_PREFIX + TopLevelDestination.PROFILE.routeKey,
+        ).performClick()
+        composeRule.waitForIdle()
+        assertEquals(117, prefs.lastSeenUpdateVersionCode)
         assertTrue(
             composeRule.onAllNodesWithTag(
-                ProfileAccountTestTags.UPDATE_NOTES_BODY,
+                MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
                 useUnmergedTree = true,
             ).fetchSemanticsNodes().isEmpty(),
         )
-        composeRule.onNodeWithText("查看更新说明").assertIsDisplayed()
-        composeRule.onNodeWithTag(ProfileAccountTestTags.UPDATE_NOTES_TOGGLE).performClick()
+        composeRule.onNodeWithTag(profileListTag)
+            .performScrollToNode(hasTestTag(ProfileAccountTestTags.UPDATE_NOTES_TOGGLE))
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag(
+            ProfileAccountTestTags.UPDATE_ENTRY_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
         composeRule.onNodeWithTag(
             ProfileAccountTestTags.UPDATE_NOTES_BODY,
             useUnmergedTree = true,
         ).assertIsDisplayed()
+
+        // Second visit for v117 in SHOW_ONCE: update row dot gone and notes collapsed
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.NAV_ITEM_PREFIX + TopLevelDestination.LATEST.routeKey,
+        ).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.NAV_ITEM_PREFIX + TopLevelDestination.PROFILE.routeKey,
+        ).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(profileListTag)
+            .performScrollToNode(hasTestTag(ProfileAccountTestTags.UPDATE_NOTES_TOGGLE))
+        composeRule.waitForIdle()
+        assertTrue(
+            composeRule.onAllNodesWithTag(
+                ProfileAccountTestTags.UPDATE_ENTRY_BADGE,
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().isEmpty(),
+        )
+
+        // --- Phase 3: Donor switches dropdown to OFF -> suppresses ALL notice & update badges ---
+        composeRule.onNodeWithTag(profileListTag)
+            .performScrollToNode(hasTestTag(DonorProfileTestTags.HONOR_CARD))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(DonorProfileTestTags.BADGE_MODE_DROPDOWN_BUTTON).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(DonorProfileTestTags.BADGE_MODE_OPTION_OFF).performClick()
+        composeRule.waitForIdle()
+        assertEquals(DonorBadgeNotificationMode.OFF, prefs.donorBadgeNotificationMode)
+
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.NAV_ITEM_PREFIX + TopLevelDestination.LATEST.routeKey,
+        ).performClick()
+        composeRule.waitForIdle()
+
+        // Brand-new unread notice V2 AND brand-new update V118 arrive while in OFF mode
+        noticeTransport.noticeHtml = (1..8).joinToString("<br/>") { "第 $it 行全新公告 V2：测试免打扰关闭红点。" }
+        val noticeV2 = runBlocking { noticeRepo.loadAndRefreshNotice(Wenku8API.AppLanguage.SC) }!!
+        fakeCoordinator.mutableUiState.value = AppUpdateUiState.UpdateAvailable(
+            currentVersionCode = 115,
+            targetVersionCode = 118,
+            isPlayStoreManaged = false,
+            downloadPageUrl = ServerNoticeAndUpdateRepository.BLOG_DOWNLOAD_URL,
+            versionName = "2.3.5",
+            releaseNotesSc = "V118 更新日志：静默测试",
+            supportsInAppDownload = true,
+        )
+        fakeCoordinator.mutableBadge.value = true
+        composeRule.waitForIdle()
+
+        // Zero Tab red dot in OFF mode
+        assertTrue(
+            composeRule.onAllNodesWithTag(
+                MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().isEmpty(),
+        )
+
+        // Visit Profile in OFF mode: zero notice badge, zero update badge, both stay collapsed,
+        // yet seen states still record silently so future mode switches don't replay stale notices
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.NAV_ITEM_PREFIX + TopLevelDestination.PROFILE.routeKey,
+        ).performClick()
+        composeRule.waitForIdle()
+        assertEquals(noticeV2.contentHash, prefs.lastSeenNoticeHash)
+        assertEquals(118, prefs.lastSeenUpdateVersionCode)
+        assertTrue(
+            composeRule.onAllNodesWithTag(
+                ProfileAccountTestTags.SERVER_NOTICE_BADGE,
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().isEmpty(),
+        )
+        composeRule.onNodeWithText("展开全文").assertIsDisplayed()
+        composeRule.onNodeWithTag(profileListTag)
+            .performScrollToNode(hasTestTag(ProfileAccountTestTags.UPDATE_NOTES_TOGGLE))
+        composeRule.waitForIdle()
+        assertTrue(
+            composeRule.onAllNodesWithTag(
+                ProfileAccountTestTags.UPDATE_ENTRY_BADGE,
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().isEmpty(),
+        )
+        composeRule.onNodeWithText("查看更新说明").assertIsDisplayed()
+
+        // --- Phase 4: Donor logs out (entitlement revoked) -> immediately reverts to DEFAULT! ---
+        runBlocking { donorRepo.logoutDevice() }
+        composeRule.waitForIdle()
+        assertEquals(DonorEntitlementState.Unverified, donorRepo.state.value)
+        assertEquals(DonorBadgeNotificationMode.OFF, prefs.donorBadgeNotificationMode)
+
+        // Persisted pref is still OFF, yet unverified user reverts to DEFAULT:
+        // BOTH Tab badge AND update row badge immediately light back up for uninstalled v118!
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        composeRule.onNodeWithTag(
+            ProfileAccountTestTags.UPDATE_ENTRY_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+
+        tempRoot.deleteRecursively()
+    }
+
+    @Test
+    @Config(qualifiers = "w900dp-h800dp")
+    fun wideNavigationRailReflectsPersistentBadgeAndDonorOffModeConsistently() {
+        val tempRoot = Files.createTempDirectory("wenku8_rail_badge_test").toFile()
+        val donorRepo = createVerifiedDonorRepository(File(tempRoot, "donor_store").apply { mkdirs() })
+        val fakeCoordinator = FakeAppUpdateCoordinator(isPlayStoreChannel = false).apply {
+            mutableUiState.value = AppUpdateUiState.UpdateAvailable(
+                currentVersionCode = 115,
+                targetVersionCode = 116,
+                isPlayStoreManaged = false,
+                downloadPageUrl = ServerNoticeAndUpdateRepository.BLOG_DOWNLOAD_URL,
+                versionName = "2.3.3",
+                supportsInAppDownload = true,
+            )
+            mutableBadge.value = true
+        }
+        var prefs by mutableStateOf(
+            Wenku8UserPreferences(donorBadgeNotificationMode = DonorBadgeNotificationMode.DEFAULT),
+        )
+
+        composeRule.setContent {
+            Box(modifier = Modifier.size(width = 900.dp, height = 800.dp)) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.CLASSIC_BLUE) {
+                    AdaptiveMainScaffold(
+                        preferredHomeDestination = DefaultHomeDestination.LATEST,
+                        isNetworkAvailableOnColdStart = false,
+                        currentThemeMode = Wenku8ThemeMode.CLASSIC_BLUE,
+                        onThemeModeSelected = {},
+                        onDefaultHomeSelected = {},
+                        userPreferences = prefs,
+                        donorEntitlementRepository = donorRepo,
+                        donorEntryMode = DonorEntryMode.VISIBLE,
+                        onDonorBadgeNotificationModeChanged = { mode ->
+                            prefs = prefs.copy(donorBadgeNotificationMode = mode)
+                        },
+                        appUpdateCoordinator = fakeCoordinator,
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val profileListTag =
+            MainScaffoldTestTags.DESTINATION_SCREEN_PREFIX + TopLevelDestination.PROFILE.routeKey
+
+        // WideNavigationRail shows Profile badge in DEFAULT mode and stays consistent with Profile update row
+        composeRule.onNodeWithTag(MainScaffoldTestTags.EXPANDED_WIDE_NAV_RAIL).assertIsDisplayed()
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.NAV_ITEM_PREFIX + TopLevelDestination.PROFILE.routeKey,
+        ).performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag(
+            MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        composeRule.onNodeWithTag(profileListTag)
+            .performScrollToNode(hasTestTag(ProfileStudioTestTags.ENTRY_UPDATE))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(
+            ProfileAccountTestTags.UPDATE_ENTRY_BADGE,
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+
+        // Donor toggles OFF -> both WideNavigationRail badge and Profile update row badge vanish immediately
+        prefs = prefs.copy(donorBadgeNotificationMode = DonorBadgeNotificationMode.OFF)
+        composeRule.waitForIdle()
+        assertTrue(
+            composeRule.onAllNodesWithTag(
+                MainScaffoldTestTags.PROFILE_UPDATE_BADGE,
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().isEmpty(),
+        )
+        assertTrue(
+            composeRule.onAllNodesWithTag(
+                ProfileAccountTestTags.UPDATE_ENTRY_BADGE,
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().isEmpty(),
+        )
+        tempRoot.deleteRecursively()
+    }
+
+    private fun createVerifiedDonorRepository(storeDir: File): DonorEntitlementRepository {
+        val serverKp = KeyPairGenerator.getInstance("EC").apply {
+            initialize(ECGenParameterSpec("secp256r1"))
+        }.generateKeyPair()
+        val keyProvider = InMemoryDonorDeviceKeyProvider()
+        val nowMs = 1_700_000_000_000L
+        val expMs = nowMs + 30L * 24L * 60L * 60L * 1000L
+        val fp = keyProvider.getDeviceFingerprintHex()
+        val payloadJson =
+            """{"v":1,"did":34,"em":"i***@mewx.org","srv":10,"act":1,"max":7,"inst":"$fp","iat":$nowMs,"exp":$expMs}"""
+        val payloadB64 = DonorCryptoCodec.base64UrlEncode(payloadJson.toByteArray(StandardCharsets.UTF_8))
+        val signingInput = "${DonorTokenVerifier.TOKEN_DOMAIN_SEPARATOR}|k1|$payloadB64"
+            .toByteArray(StandardCharsets.UTF_8)
+        val derSig = Signature.getInstance("SHA256withECDSA").apply {
+            initSign(serverKp.private)
+            update(signingInput)
+        }.sign()
+        val p1363Sig = DonorCryptoCodec.derToP1363(derSig)!!
+        val token = "wk8d1.k1.$payloadB64.${DonorCryptoCodec.base64UrlEncode(p1363Sig)}"
+        val store = DonorEntitlementStore(storeDir).apply {
+            save(
+                StoredDonorEntitlement(
+                    token = token,
+                    lastRenewalSuccessMs = nowMs,
+                    lastRenewalAttemptMs = nowMs,
+                    highWaterMarkEpochMs = nowMs,
+                ),
+            )
+        }
+        val noopTransport = object : WenkuTransport {
+            override val isEndpointConfigured: Boolean = true
+            override suspend fun postSealedAction(
+                rawActionQuery: String,
+                isIdempotentReadOnly: Boolean,
+            ): RelayPostResult = RelayPostResult.Success("""{"ok":true}""".toByteArray(StandardCharsets.UTF_8))
+            override fun clearSessionCookie() = Unit
+        }
+        return DonorEntitlementRepository(
+            transport = noopTransport,
+            store = store,
+            keyProvider = keyProvider,
+            tokenVerifier = DonorTokenVerifier(mapOf("k1" to serverKp.public)),
+            clockMs = { nowMs },
+        )
+    }
+
+    private class MutableNoticeTransport(
+        var noticeHtml: String,
+    ) : WenkuTransport {
+        override val isEndpointConfigured: Boolean = true
+
+        override suspend fun postSealedAction(
+            rawActionQuery: String,
+            isIdempotentReadOnly: Boolean,
+        ): RelayPostResult = RelayPostResult.NetworkFailure("unused")
+
+        override suspend fun getBytes(url: String): ByteArray? = when (url) {
+            ServerNoticeAndUpdateRepository.NOTICE_URL_SC_PRIMARY,
+            ServerNoticeAndUpdateRepository.NOTICE_URL_SC,
+            ServerNoticeAndUpdateRepository.NOTICE_URL_TC_PRIMARY,
+            ServerNoticeAndUpdateRepository.NOTICE_URL_TC,
+            -> noticeHtml.toByteArray(StandardCharsets.UTF_8)
+            else -> null
+        }
+
+        override fun clearSessionCookie() = Unit
     }
 
     private class FakeNoticeOnlyTransport(

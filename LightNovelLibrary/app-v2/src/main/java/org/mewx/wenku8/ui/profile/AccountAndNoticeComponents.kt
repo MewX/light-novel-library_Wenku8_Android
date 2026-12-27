@@ -74,6 +74,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -178,8 +179,10 @@ fun ServerNoticeBannerCard(
     val context = LocalContext.current
     val isEink = LocalEinkMode.current
     val noticeBadgeDescription = stringResource(R.string.notice_badge_content_desc)
-    var isBodyExpanded by rememberSaveable(notice.contentHash, initiallyExpanded) {
-        mutableStateOf(initiallyExpanded)
+    var isBodyExpanded by key(notice.contentHash, initiallyExpanded) {
+        rememberSaveable(notice.contentHash, initiallyExpanded) {
+            mutableStateOf(initiallyExpanded)
+        }
     }
     var hasBodyOverflow by remember(notice.contentHash) { mutableStateOf(false) }
 

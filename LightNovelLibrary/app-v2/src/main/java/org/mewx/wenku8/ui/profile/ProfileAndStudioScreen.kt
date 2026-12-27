@@ -48,6 +48,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,6 +77,7 @@ import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.data.donor.DonorEntitlementRepository
 import org.mewx.wenku8.data.donor.DonorEntitlementState
 import org.mewx.wenku8.data.donor.DonorEntryMode
+import org.mewx.wenku8.data.local.preferences.DonorBadgeNotificationMode
 import org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig
 import org.mewx.wenku8.data.local.preferences.ReaderCaptionLayoutConfig
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
@@ -228,11 +230,14 @@ fun ProfileAndStudioScreen(
     onDonorHideAdsChanged: (Boolean) -> Unit = {},
     onDonorInAppUpdateChanged: (Boolean) -> Unit = {},
     onDonorCardCollapsedChanged: (Boolean) -> Unit = {},
+    onDonorBadgeNotificationModeChanged: (DonorBadgeNotificationMode) -> Unit = {},
     onOpenDonorVerificationSheet: () -> Unit = {},
     serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository? = null,
     appUpdateCoordinator: AppUpdateCoordinator? = null,
-    showUnreadNoticeHighlight: Boolean = false,
-    showUnreadUpdateHighlight: Boolean = false,
+    showUnreadNoticeBadge: Boolean = false,
+    autoExpandNotice: Boolean = false,
+    showUpdateEntryBadge: Boolean = false,
+    autoExpandUpdateNotes: Boolean = false,
     storageAndCacheRepository: StorageAndCacheRepository? = null,
     backupArchiveRepository: BackupArchiveRepository? = null,
     legacyV1StorageMigrator: LegacyV1StorageMigrator? = null,
@@ -421,8 +426,8 @@ fun ProfileAndStudioScreen(
             item(key = "profile_server_notice_banner") {
                 ServerNoticeBannerCard(
                     notice = activeNotice,
-                    showUnreadBadge = showUnreadNoticeHighlight,
-                    initiallyExpanded = showUnreadNoticeHighlight,
+                    showUnreadBadge = showUnreadNoticeBadge,
+                    initiallyExpanded = autoExpandNotice,
                 )
             }
         }
@@ -450,6 +455,8 @@ fun ProfileAndStudioScreen(
                     showInAppUpdateOption = !isPlayStoreChannel && !donorEntryMode.isNeutralCopyOnly,
                     inAppUpdateEnabled = preferences.donorInAppUpdateEnabled,
                     onInAppUpdateChanged = onDonorInAppUpdateChanged,
+                    badgeNotificationMode = preferences.donorBadgeNotificationMode,
+                    onBadgeNotificationModeChanged = onDonorBadgeNotificationModeChanged,
                     onRefreshLease = { donorEntitlementRepository.renewIfDue(force = true) },
                     onLogoutConfirmed = { donorEntitlementRepository.logoutDevice() },
                 )
@@ -591,8 +598,8 @@ fun ProfileAndStudioScreen(
                         appUpdateUiState = appUpdateUiState,
                         serverNoticeAndUpdateRepository = serverNoticeAndUpdateRepository,
                         isPlayStoreChannel = isPlayStoreChannel,
-                        showUnreadBadge = showUnreadUpdateHighlight,
-                        initiallyExpandReleaseNotes = showUnreadUpdateHighlight,
+                        showUnreadBadge = showUpdateEntryBadge,
+                        initiallyExpandReleaseNotes = autoExpandUpdateNotes,
                         onManualCheckForUpdate = {
                             coroutineScope.launch {
                                 appUpdateCoordinator?.checkForUpdate(isUserInitiated = true)
@@ -787,8 +794,10 @@ private fun CompactAppUpdateSegmentedRow(
             null
         }
         val notesStateKey = (appUpdateUiState as? AppUpdateUiState.UpdateAvailable)?.targetVersionCode ?: 0
-        var isReleaseNotesExpanded by rememberSaveable(notesStateKey, initiallyExpandReleaseNotes) {
-            mutableStateOf(initiallyExpandReleaseNotes)
+        var isReleaseNotesExpanded by key(notesStateKey, initiallyExpandReleaseNotes) {
+            rememberSaveable(notesStateKey, initiallyExpandReleaseNotes) {
+                mutableStateOf(initiallyExpandReleaseNotes)
+            }
         }
         val updateBadgeDesc = stringResource(R.string.update_badge_content_desc)
         val channelLabel = distributionChannelLabel(isPlayStoreChannel)
@@ -937,7 +946,7 @@ private fun CompactAppUpdateSegmentedRow(
             subtitle = statusLine,
             enabled = isRowEnabled,
             highlighted = isHighlighted && !isEink,
-            showIconBadge = showUnreadBadge && isHighlighted,
+            showIconBadge = showUnreadBadge,
             iconBadgeTestTag = ProfileAccountTestTags.UPDATE_ENTRY_BADGE,
             iconBadgeContentDescription = updateBadgeDesc,
             onClick = triggerUpdateAction,
