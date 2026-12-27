@@ -11,6 +11,36 @@ data class HeadResourceResult(
 )
 
 /**
+ * HTTP 200 binary payload returned by [WenkuTransport.getBytesWithMetadata].
+ *
+ * @property bytes Complete decoded response payload.
+ * @property hasVerifiedContentLength `true` ONLY when the HTTP response declared a positive
+ *   uncompressed `Content-Length` and the received wire byte count matched it exactly, proving
+ *   the payload was delivered verbatim from origin rather than truncated mid-stream.
+ * @property contentType Raw HTTP `Content-Type` header if present.
+ */
+data class VerifiedBinaryPayload(
+    val bytes: ByteArray,
+    val hasVerifiedContentLength: Boolean,
+    val contentType: String? = null,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is VerifiedBinaryPayload) return false
+        return bytes.contentEquals(other.bytes) &&
+            hasVerifiedContentLength == other.hasVerifiedContentLength &&
+            contentType == other.contentType
+    }
+
+    override fun hashCode(): Int {
+        var result = bytes.contentHashCode()
+        result = 31 * result + hasVerifiedContentLength.hashCode()
+        result = 31 * result + (contentType?.hashCode() ?: 0)
+        return result
+    }
+}
+
+/**
  * Typed result of a sealed `WK8-RNE-1` POST request against `/v2/api`.
  */
 sealed interface RelayPostResult {
@@ -73,6 +103,18 @@ interface WenkuTransport {
      * account avatars / cover images) without attaching session cookies to third-party or CDN hosts.
      */
     suspend fun getBytes(url: String): ByteArray? = null
+
+    /**
+     * Fetches raw HTTP 200 payload bytes alongside `Content-Length` verification metadata so
+     * image pipelines can distinguish origin-truncated assets from mid-stream network drops.
+     */
+    suspend fun getBytesWithMetadata(url: String): VerifiedBinaryPayload? {
+        val bytes = getBytes(url) ?: return null
+        return VerifiedBinaryPayload(
+            bytes = bytes,
+            hasVerifiedContentLength = false,
+        )
+    }
 
     /**
      * Probes [url] with an HTTP `HEAD` request (riding any active Cloudflare preferred IP) to

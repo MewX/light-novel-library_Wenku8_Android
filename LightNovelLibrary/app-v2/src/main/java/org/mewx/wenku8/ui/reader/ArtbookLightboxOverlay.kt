@@ -959,21 +959,33 @@ object ArtbookImageFileResolver {
                     )
                 }
 
+                val hasVerifiedContentLength = expectedContentLength > 0L && writtenBytes == expectedContentLength
                 if (!WenkuImageValidator.isDecodableBitmapFile(tempFile)) {
-                    val badLen = tempFile.length()
-                    tempFile.delete()
-                    return DownloadAttemptReport(
-                        result = ArtbookImageResolutionResult.Failure(
-                            ArtbookLoadFailure(
-                                kind = ArtbookLoadFailureKind.DECODE_FAILED,
-                                stageDetail = "图片解码失败 ($badLen B)",
-                                routeLabel = routeLabel,
-                                host = diagnosticHost,
+                    // Origin-truncated JPEGs (missing FF D9 EOI or trailing scan bytes) can still
+                    // match Content-Length verbatim while decoding cleanly via Skia. Normalize
+                    // them into canonical JPEGs ONLY when Content-Length matched completely so
+                    // mid-stream network truncations are still rejected and retried (#288).
+                    val repaired = hasVerifiedContentLength &&
+                        WenkuImageValidator.repairCompleteUpstreamImageFileInPlace(
+                            file = tempFile,
+                            contentType = contentType,
+                        )
+                    if (!repaired) {
+                        val badLen = tempFile.length()
+                        tempFile.delete()
+                        return DownloadAttemptReport(
+                            result = ArtbookImageResolutionResult.Failure(
+                                ArtbookLoadFailure(
+                                    kind = ArtbookLoadFailureKind.DECODE_FAILED,
+                                    stageDetail = "图片解码失败 ($badLen B)",
+                                    routeLabel = routeLabel,
+                                    host = diagnosticHost,
+                                ),
                             ),
-                        ),
-                        sawResponseHeaders = true,
-                        observedRawHost = observedRawHost,
-                    )
+                            sawResponseHeaders = true,
+                            observedRawHost = observedRawHost,
+                        )
+                    }
                 }
 
                 if (targetFile.exists()) {

@@ -2,6 +2,10 @@ package org.mewx.wenku8.data.remote.parser
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.graphics.Paint
 import androidx.test.core.app.ApplicationProvider
 import coil3.ImageLoader
 import coil3.decode.DataSource
@@ -13,6 +17,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -820,6 +825,121 @@ class WenkuXmlParsersAndImageFetcherTest {
         assertTrue(WenkuImageValidator.isDecodableBitmapFile(realJpegFile))
         assertFalse(WenkuImageValidator.hasValidImageStructure(truncatedJpegFile))
         assertFalse(WenkuImageValidator.isDecodableBitmapFile(truncatedJpegFile))
+    }
+
+    @Test
+    fun wenkuImageValidator_repairsCompleteUpstreamTruncatedJpegsOnlyWhenContentLengthVerified() {
+        // Generate a textured 128x160 JPEG with rich entropy scan data so truncating 2B, 3B,
+        // and 120B exercises real libjpeg-turbo/Skia partial-MCU recovery (#288).
+        val sourceBitmap = Bitmap.createBitmap(128, 160, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(sourceBitmap)
+        val paint = Paint()
+        for (y in 0 until 160 step 8) {
+            for (x in 0 until 128 step 8) {
+                paint.color = AndroidColor.rgb((x * 7 + y * 3) and 0xFF, (x * 5 + y * 11) and 0xFF, (x + y * 13) and 0xFF)
+                canvas.drawRect(x.toFloat(), y.toFloat(), (x + 8).toFloat(), (y + 8).toFloat(), paint)
+            }
+        }
+        val validJpegBytes = ByteArrayOutputStream().use { out ->
+            sourceBitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+            out.toByteArray()
+        }
+        sourceBitmap.recycle()
+        assertTrue("Fixture JPEG should be large enough for 120B truncation", validJpegBytes.size > 1200)
+        assertTrue(WenkuImageValidator.hasValidImageStructure(validJpegBytes))
+        assertTrue(WenkuImageValidator.hasJpegScanData(validJpegBytes))
+
+        // 1. Valid normal JPEG passes through untouched with zero re-encoding.
+        val untouched = WenkuImageValidator.validateOrRepairCompleteUpstreamImageBytes(
+            bytes = validJpegBytes,
+            hasVerifiedContentLength = true,
+            contentType = "image/jpeg",
+        )
+        assertSame("Valid JPEG must return original byte array without re-encoding", validJpegBytes, untouched)
+
+        // 2. Origin-truncated JPEGs missing 2B (EOI only), 3B (1 scan byte + EOI), and 120B (trailing MCUs)
+        //    must repair cleanly ONLY when hasVerifiedContentLength == true.
+        for (cutBytes in listOf(2, 3, 120)) {
+            val truncated = validJpegBytes.copyOfRange(0, validJpegBytes.size - cutBytes)
+            assertFalse("Truncated (-$cutBytes B) JPEG must fail strict trailer check", WenkuImageValidator.hasValidImageStructure(truncated))
+            assertTrue("Truncated (-$cutBytes B) JPEG still has SOS scan data", WenkuImageValidator.hasJpegScanData(truncated))
+
+            // Without verified Content-Length (e.g. mid-stream drop / unknown length): MUST reject!
+            assertNull(
+                "Unverified truncated (-$cutBytes B) JPEG must be rejected",
+                WenkuImageValidator.validateOrRepairCompleteUpstreamImageBytes(
+                    bytes = truncated,
+                    hasVerifiedContentLength = false,
+                    contentType = "image/jpeg",
+                ),
+            )
+
+            // With verified Content-Length: repairs to canonical JPEG with FF D9 EOI & exact dimensions!
+            val repairedBytes = WenkuImageValidator.validateOrRepairCompleteUpstreamImageBytes(
+                bytes = truncated,
+                hasVerifiedContentLength = true,
+                contentType = "image/jpeg",
+            )
+            assertNotNull("Content-Length-verified truncated (-$cutBytes B) JPEG must repair", repairedBytes)
+            assertTrue(WenkuImageValidator.hasValidImageStructure(repairedBytes!!))
+            val decodedOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(repairedBytes, 0, repairedBytes.size, decodedOpts)
+            assertEquals(128, decodedOpts.outWidth)
+            assertEquals(160, decodedOpts.outHeight)
+
+            // File-in-place repair produces a valid canonical file passing isDecodableBitmapFile().
+            val file = tempFolder.newFile("origin_trunc_$cutBytes.jpg").apply { writeBytes(truncated) }
+            assertFalse(WenkuImageValidator.isDecodableBitmapFile(file))
+            assertTrue(
+                "In-place file repair must succeed for -$cutBytes B",
+                WenkuImageValidator.repairCompleteUpstreamImageFileInPlace(file, "image/jpeg"),
+            )
+            assertTrue(WenkuImageValidator.hasValidImageStructure(file))
+            assertTrue(WenkuImageValidator.isDecodableBitmapFile(file))
+        }
+
+        // 3. JPEG with >16 bytes of non-zero trailing garbage after FF D9 also repairs cleanly when Content-Length matched.
+        val trailingGarbage = validJpegBytes + ByteArray(64) { idx -> (0x41 + (idx % 26)).toByte() }
+        assertFalse(WenkuImageValidator.hasValidImageStructure(trailingGarbage))
+        val cleanedTrailing = WenkuImageValidator.validateOrRepairCompleteUpstreamImageBytes(
+            bytes = trailingGarbage,
+            hasVerifiedContentLength = true,
+            contentType = "image/jpeg",
+        )
+        assertNotNull(cleanedTrailing)
+        assertTrue(WenkuImageValidator.hasValidImageStructure(cleanedTrailing!!))
+
+        // 4. Header-only JPEG (truncated before SOS FF DA) must STILL be rejected even if Content-Length matched!
+        val sosIndex = (0 until validJpegBytes.size - 1).first { i ->
+            (validJpegBytes[i].toInt() and 0xFF) == 0xFF && (validJpegBytes[i + 1].toInt() and 0xFF) == 0xDA
+        }
+        val headerOnlyJpeg = validJpegBytes.copyOfRange(0, sosIndex)
+        assertFalse(WenkuImageValidator.hasJpegScanData(headerOnlyJpeg))
+        assertNull(
+            WenkuImageValidator.validateOrRepairCompleteUpstreamImageBytes(
+                bytes = headerOnlyJpeg,
+                hasVerifiedContentLength = true,
+                contentType = "image/jpeg",
+            ),
+        )
+        val headerOnlyFile = tempFolder.newFile("header_only.jpg").apply { writeBytes(headerOnlyJpeg) }
+        assertFalse(WenkuImageValidator.repairCompleteUpstreamImageFileInPlace(headerOnlyFile, "image/jpeg"))
+
+        // 5. HTML/text payload & rejected Content-Type must never repair even with verified Content-Length.
+        assertNull(
+            WenkuImageValidator.validateOrRepairCompleteUpstreamImageBytes(
+                bytes = "<html>502 Bad Gateway</html>".toByteArray(),
+                hasVerifiedContentLength = true,
+                contentType = "image/jpeg",
+            ),
+        )
+        assertNull(
+            WenkuImageValidator.validateOrRepairCompleteUpstreamImageBytes(
+                bytes = validJpegBytes.copyOfRange(0, validJpegBytes.size - 2),
+                hasVerifiedContentLength = true,
+                contentType = "text/html; charset=utf-8",
+            ),
+        )
     }
 
     @Test

@@ -1533,6 +1533,134 @@ class ArtbookSearchAndTtsTest {
         }
 
     @Test
+    fun artbookImageFileResolver_repairsCompleteUpstreamTruncatedJpeg_withoutTrippingHealthOrMidStreamGuard() =
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val assetRoot = tempFolder.newFolder("artbook_origin_trunc_root")
+
+            // Build a textured 128x160 JPEG so truncating 3B and 120B yields realistic partial-MCU payloads (#288).
+            val sourceBitmap = Bitmap.createBitmap(128, 160, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(sourceBitmap)
+            val paint = android.graphics.Paint()
+            for (y in 0 until 160 step 8) {
+                for (x in 0 until 128 step 8) {
+                    paint.color = AndroidColor.rgb((x * 9 + y) and 0xFF, (x * 3 + y * 7) and 0xFF, (x * 5 + y * 13) and 0xFF)
+                    canvas.drawRect(x.toFloat(), y.toFloat(), (x + 8).toFloat(), (y + 8).toFloat(), paint)
+                }
+            }
+            val validJpegBytes = ByteArrayOutputStream().use { out ->
+                sourceBitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                out.toByteArray()
+            }
+            sourceBitmap.recycle()
+            val missing3Bytes = validJpegBytes.copyOfRange(0, validJpegBytes.size - 3)
+            val missing120Bytes = validJpegBytes.copyOfRange(0, validJpegBytes.size - 120)
+            assertFalse(WenkuImageValidator.hasValidImageStructure(missing3Bytes))
+            assertFalse(WenkuImageValidator.hasValidImageStructure(missing120Bytes))
+
+            MockWebServer().use { systemOrigin ->
+                MockWebServer().use { pinnedEdge ->
+                    systemOrigin.start(InetAddress.getByName("127.0.0.1"), 0)
+                    val sharedPort = systemOrigin.port
+                    pinnedEdge.start(InetAddress.getByName("127.0.0.2"), sharedPort)
+
+                    val pinnedIpv6Mapped = byteArrayOf(
+                        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF.toByte(), 0xFF.toByte(), 127, 0, 0, 2,
+                    )
+                    val systemBytes = IpLiteralParser.parseNumericIpBytes("127.0.0.1", requirePublicUnicast = false)!!
+                    val cfFactory = CloudflareAcceleratedCallFactory(
+                        edgeRouteProvider = {
+                            ActiveCloudflareEdgeRoute(
+                                generationId = 9L,
+                                candidateId = "cf-v6-origin-trunc-test",
+                                rawIpBytes = pinnedIpv6Mapped,
+                            )
+                        },
+                        systemDns = Dns { host -> listOf(InetAddress.getByAddress(host, systemBytes)) },
+                    )
+
+                    // 1. Origin-truncated JPEGs (-3B and -120B) delivered with exact Content-Length repair
+                    //    cleanly into canonical JPEGs, open in DecodedArtbookSource, and never trip IPv6 bypass.
+                    for ((suffix, payload) in listOf("minus3" to missing3Bytes, "minus120" to missing120Bytes)) {
+                        pinnedEdge.enqueue(
+                            MockResponse.Builder()
+                                .code(200)
+                                .addHeader("Server", "cloudflare")
+                                .addHeader("Content-Type", "image/jpeg")
+                                .body(Buffer().write(payload))
+                                .build(),
+                        )
+                        val url = "http://pic.777743.xyz:$sharedPort/1/1829/143575/176063_$suffix.jpg"
+                        val result = ArtbookImageFileResolver.resolveWithDiagnostics(
+                            context = context,
+                            imageUrl = url,
+                            assetRoots = listOf(assetRoot),
+                            callFactoryOverride = cfFactory,
+                            offlineCheckOverride = { false },
+                            ioDispatcher = Dispatchers.IO,
+                        )
+                        assertTrue("Expected repaired Success for $suffix, got $result", result is ArtbookImageResolutionResult.Success)
+                        val resolvedFile = (result as ArtbookImageResolutionResult.Success).file
+                        assertTrue(WenkuImageValidator.hasValidImageStructure(resolvedFile))
+                        assertTrue(WenkuImageValidator.isDecodableBitmapFile(resolvedFile))
+                        val decodedSource = DecodedArtbookSource.open(resolvedFile)
+                        assertNotNull("DecodedArtbookSource must open repaired $suffix JPEG", decodedSource)
+                        assertEquals(128, decodedSource!!.intrinsicWidth)
+                        assertEquals(160, decodedSource.intrinsicHeight)
+                        decodedSource.close()
+                    }
+                    assertEquals(0, systemOrigin.requestCount)
+                    assertFalse(
+                        "Origin-truncated JPEG repair must NOT trip IPv6 bulk bypass",
+                        cfFactory.isIpv6EdgeCurrentlyBypassed(),
+                    )
+
+                    // 2. Real mid-stream truncation (actual bytes < declared Content-Length) MUST NOT repair!
+                    systemOrigin.enqueue(
+                        MockResponse.Builder()
+                            .code(200)
+                            .addHeader("Content-Type", "image/jpeg")
+                            .body(Buffer().write(missing120Bytes))
+                            .setHeader("Content-Length", (missing120Bytes.size + 4096).toString())
+                            .setHeader("Connection", "close")
+                            .build(),
+                    )
+                    val midStreamRes = ArtbookImageFileResolver.resolveWithDiagnostics(
+                        context = context,
+                        imageUrl = "http://127.0.0.1:$sharedPort/1/1829/143575/midstream_drop.jpg",
+                        assetRoots = listOf(assetRoot),
+                        callFactoryOverride = cfFactory,
+                        offlineCheckOverride = { false },
+                        ioDispatcher = Dispatchers.IO,
+                    )
+                    assertTrue("Mid-stream truncation must still fail, got $midStreamRes", midStreamRes is ArtbookImageResolutionResult.Failure)
+
+                    // 3. Chunked response without Content-Length delivering truncated JPEG MUST NOT blindly repair!
+                    systemOrigin.enqueue(
+                        MockResponse.Builder()
+                            .code(200)
+                            .addHeader("Content-Type", "image/jpeg")
+                            .chunkedBody(Buffer().write(missing120Bytes), maxChunkSize = 512)
+                            .build(),
+                    )
+                    val chunkedRes = ArtbookImageFileResolver.resolveWithDiagnostics(
+                        context = context,
+                        imageUrl = "http://127.0.0.1:$sharedPort/1/1829/143575/chunked_trunc.jpg",
+                        assetRoots = listOf(assetRoot),
+                        callFactoryOverride = cfFactory,
+                        offlineCheckOverride = { false },
+                        ioDispatcher = Dispatchers.IO,
+                    )
+                    assertTrue("Chunked truncated JPEG without Content-Length must fail, got $chunkedRes", chunkedRes is ArtbookImageResolutionResult.Failure)
+                    assertEquals(
+                        ArtbookLoadFailureKind.DECODE_FAILED,
+                        (chunkedRes as ArtbookImageResolutionResult.Failure).failure.kind,
+                    )
+                }
+            }
+        }
+
+    @Test
     fun artbookLightboxOverlay_showsFriendlyErrorWithRetry_collapsedDiagnosticsPanel_andRecoversOnRetry() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager

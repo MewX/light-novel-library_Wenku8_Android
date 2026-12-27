@@ -4,7 +4,9 @@ import android.app.Application
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
+import android.graphics.Paint
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.CompositionLocalProvider
@@ -61,6 +63,7 @@ import org.mewx.wenku8.data.media.WenkuImageValidator
 import org.mewx.wenku8.data.remote.api.OnlineSearchField
 import org.mewx.wenku8.data.remote.api.WenkuApiResult
 import org.mewx.wenku8.data.remote.api.WenkuCatalogGateway
+import org.mewx.wenku8.data.remote.transport.VerifiedBinaryPayload
 import org.mewx.wenku8.data.remote.parser.ParsedCloudBookshelfEntry
 import org.mewx.wenku8.data.remote.parser.ParsedNovelFullMeta
 import org.mewx.wenku8.data.remote.parser.ParsedNovelListItem
@@ -325,6 +328,64 @@ class NovelDetailAndDownloadTest {
             assertEquals(NovelDownloadRunState.PARTIAL_FAILURE, overwriteFailOutcome.state)
             assertEquals(1, overwriteFailOutcome.failedImages)
             assertFalse("Stale corrupt file must be deleted when overwrite re-download fails", illustFile.exists())
+
+            // 5. Origin-truncated JPEG (-3B / missing FF D9) repairs cleanly when Content-Length was verified (#288),
+            //    while remaining strictly rejected when Content-Length was NOT verified.
+            val texturedBitmap = Bitmap.createBitmap(96, 128, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(texturedBitmap)
+            val paint = Paint()
+            for (y in 0 until 128 step 8) {
+                for (x in 0 until 96 step 8) {
+                    paint.color = AndroidColor.rgb((x * 7 + y) and 0xFF, (x * 3 + y * 9) and 0xFF, (x + y * 11) and 0xFF)
+                    canvas.drawRect(x.toFloat(), y.toFloat(), (x + 8).toFloat(), (y + 8).toFloat(), paint)
+                }
+            }
+            val fullJpeg = java.io.ByteArrayOutputStream().use { out ->
+                texturedBitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                out.toByteArray()
+            }
+            texturedBitmap.recycle()
+            val originTruncatedJpeg = fullJpeg.copyOfRange(0, fullJpeg.size - 3)
+            assertFalse(WenkuImageValidator.hasValidImageStructure(originTruncatedJpeg))
+
+            fakeGateway.customBinaryPayloadProvider = {
+                VerifiedBinaryPayload(
+                    bytes = originTruncatedJpeg,
+                    hasVerifiedContentLength = false,
+                    contentType = "image/jpeg",
+                )
+            }
+            val unverifiedTruncOutcome = downloadRepository.executeDownload(
+                NovelDownloadRequest(
+                    aid = 5,
+                    appLanguage = Wenku8API.AppLanguage.SC,
+                    mode = NovelDownloadMode.SMART_UPDATE,
+                ),
+            )
+            assertEquals(NovelDownloadRunState.PARTIAL_FAILURE, unverifiedTruncOutcome.state)
+            assertEquals(1, unverifiedTruncOutcome.failedImages)
+            assertFalse("Unverified truncated JPEG must not be saved offline", illustFile.exists())
+
+            fakeGateway.customBinaryPayloadProvider = {
+                VerifiedBinaryPayload(
+                    bytes = originTruncatedJpeg,
+                    hasVerifiedContentLength = true,
+                    contentType = "image/jpeg",
+                )
+            }
+            val verifiedRepairOutcome = downloadRepository.executeDownload(
+                NovelDownloadRequest(
+                    aid = 5,
+                    appLanguage = Wenku8API.AppLanguage.SC,
+                    mode = NovelDownloadMode.SMART_UPDATE,
+                ),
+            )
+            assertEquals(NovelDownloadRunState.SUCCEEDED, verifiedRepairOutcome.state)
+            assertEquals(0, verifiedRepairOutcome.failedImages)
+            assertEquals(1, verifiedRepairOutcome.downloadedImages)
+            assertTrue(illustFile.isFile)
+            assertTrue("Repaired offline JPEG must pass strict structure validation", WenkuImageValidator.hasValidImageStructure(illustFile))
+            assertTrue("Repaired offline JPEG must pass Skia decode check", WenkuImageValidator.isDecodableBitmapFile(illustFile))
         }
 
     @Test
@@ -1698,16 +1759,29 @@ private class FakeDetailAndDownloadGateway : WenkuCatalogGateway {
     val requestedBinaryUrls = mutableListOf<String>()
     val customChapterResults = mutableMapOf<Int, WenkuApiResult<String>>()
     var customBinaryResponseProvider: ((String) -> ByteArray?)? = null
+    var customBinaryPayloadProvider: ((String) -> VerifiedBinaryPayload?)? = null
 
     override fun resolveCoverUrl(aid: Int): String = coverUrlForBinaryTest
 
     override suspend fun downloadBinaryBytes(url: String): ByteArray? {
         requestedBinaryUrls.add(url)
         if (simulateNetworkOffline) return null
+        customBinaryPayloadProvider?.let { provider ->
+            return provider(url)?.bytes
+        }
         customBinaryResponseProvider?.let { provider ->
             return provider(url)
         }
         return byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+    }
+
+    override suspend fun downloadBinaryPayload(url: String): VerifiedBinaryPayload? {
+        customBinaryPayloadProvider?.let { provider ->
+            requestedBinaryUrls.add(url)
+            if (simulateNetworkOffline) return null
+            return provider(url)
+        }
+        return super.downloadBinaryPayload(url)
     }
 
     override suspend fun fetchNovelListPage(

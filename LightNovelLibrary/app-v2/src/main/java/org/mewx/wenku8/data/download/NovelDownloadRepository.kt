@@ -575,13 +575,20 @@ class NovelDownloadRepository(
         }
 
         imageLoadHealthMonitor?.onLoadStarted(ImageAssetCategory.COVER, canonicalCoverKey)
-        val bytes = try {
-            catalogGateway.downloadBinaryBytes(coverUrl)
+        val payload = try {
+            catalogGateway.downloadBinaryPayload(coverUrl)
         } catch (cancelled: CancellationException) {
             imageLoadHealthMonitor?.onLoadCancelled(ImageAssetCategory.COVER, canonicalCoverKey)
             throw cancelled
         }
-        if (bytes == null || !WenkuImageValidator.hasValidImageStructure(bytes)) {
+        val bytes = payload?.let {
+            WenkuImageValidator.validateOrRepairCompleteUpstreamImageBytes(
+                bytes = it.bytes,
+                hasVerifiedContentLength = it.hasVerifiedContentLength,
+                contentType = it.contentType,
+            )
+        }
+        if (bytes == null) {
             imageLoadHealthMonitor?.onLoadFailed(
                 category = ImageAssetCategory.COVER,
                 canonicalKey = canonicalCoverKey,
@@ -646,15 +653,22 @@ class NovelDownloadRepository(
         if (canonicalIllusKey != null) {
             imageLoadHealthMonitor?.onLoadStarted(ImageAssetCategory.ILLUSTRATION, canonicalIllusKey)
         }
-        val bytes = try {
-            catalogGateway.downloadBinaryBytes(imageUrl)
+        val payload = try {
+            catalogGateway.downloadBinaryPayload(imageUrl)
         } catch (cancelled: CancellationException) {
             if (canonicalIllusKey != null) {
                 imageLoadHealthMonitor?.onLoadCancelled(ImageAssetCategory.ILLUSTRATION, canonicalIllusKey)
             }
             throw cancelled
         }
-        if (bytes == null || !WenkuImageValidator.hasValidImageStructure(bytes)) {
+        val bytes = payload?.let {
+            WenkuImageValidator.validateOrRepairCompleteUpstreamImageBytes(
+                bytes = it.bytes,
+                hasVerifiedContentLength = it.hasVerifiedContentLength,
+                contentType = it.contentType,
+            )
+        }
+        if (bytes == null) {
             if (canonicalIllusKey != null) {
                 imageLoadHealthMonitor?.onLoadFailed(
                     category = ImageAssetCategory.ILLUSTRATION,

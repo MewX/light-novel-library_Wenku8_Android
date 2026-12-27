@@ -465,7 +465,9 @@ class RelayHttpTransport(
             .build()
     }
 
-    override suspend fun getBytes(url: String): ByteArray? {
+    override suspend fun getBytes(url: String): ByteArray? = getBytesWithMetadata(url)?.bytes
+
+    override suspend fun getBytesWithMetadata(url: String): VerifiedBinaryPayload? {
         val trimmed = url.trim()
         if (trimmed.isEmpty() ||
             trimmed.equals(WenkuTransport.UNKNOWN_ENDPOINT_SENTINEL, ignoreCase = true)
@@ -510,12 +512,12 @@ class RelayHttpTransport(
     private suspend fun executeGetBytesAttempt(
         callFactory: Call.Factory,
         request: Request,
-    ): ByteArray? {
+    ): VerifiedBinaryPayload? {
         val call = callFactory.newCall(request)
         return try {
             awaitCall(call).use { response ->
                 if (response.code != 200) return@use null
-                readDecodedResponseBytesStrict(response)
+                readDecodedResponseBytesStrictWithMetadata(response)
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             OkHttpProbeTransport.cancelCallSafely(call, baseOkHttpClient.dispatcher.executorService)
@@ -525,7 +527,8 @@ class RelayHttpTransport(
         }
     }
 
-    private fun readDecodedResponseBytesStrict(response: Response): ByteArray {
+    private fun readDecodedResponseBytesStrictWithMetadata(response: Response): VerifiedBinaryPayload {
+        val contentType = response.header("Content-Type")
         val contentEncoding = response.header("Content-Encoding")?.lowercase(Locale.ROOT).orEmpty()
         val expectedWireLength = response.body.contentLength()
         val isGzip = contentEncoding.contains("gzip")
@@ -537,7 +540,14 @@ class RelayHttpTransport(
                 "Truncated response body: expected $expectedWireLength bytes, got ${decoded.size}",
             )
         }
-        return decoded
+        val hasVerifiedContentLength = !isGzip &&
+            expectedWireLength > 0L &&
+            decoded.size.toLong() == expectedWireLength
+        return VerifiedBinaryPayload(
+            bytes = decoded,
+            hasVerifiedContentLength = hasVerifiedContentLength,
+            contentType = contentType,
+        )
     }
 
     override suspend fun headResource(url: String): HeadResourceResult? {

@@ -1243,4 +1243,55 @@ class CloudflareAcceleratedCallFactoryTest {
             }
         }
     }
+
+    @Test
+    fun relayHttpTransport_getBytesWithMetadata_distinguishesExactContentLengthFromChunkedAndTruncated() = runBlocking {
+        MockWebServer().use { server ->
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            val port = server.port
+            val relayTransport = RelayHttpTransport(
+                systemDns = Dns { listOf(InetAddress.getByName("127.0.0.1")) },
+            )
+
+            // 1. Exact Content-Length -> hasVerifiedContentLength == true + Content-Type preserved
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .addHeader("Content-Type", "image/jpeg")
+                    .body("EXACT-ORIGIN-BODY")
+                    .build(),
+            )
+            val exact = relayTransport.getBytesWithMetadata("http://127.0.0.1:$port/exact.jpg")
+            assertNotNull(exact)
+            assertEquals("EXACT-ORIGIN-BODY", exact!!.bytes.toString(StandardCharsets.UTF_8))
+            assertTrue(exact.hasVerifiedContentLength)
+            assertEquals("image/jpeg", exact.contentType)
+
+            // 2. Chunked transfer (no Content-Length) -> hasVerifiedContentLength == false
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .addHeader("Content-Type", "image/jpeg")
+                    .chunkedBody("CHUNKED-ORIGIN-BODY", maxChunkSize = 6)
+                    .build(),
+            )
+            val chunked = relayTransport.getBytesWithMetadata("http://127.0.0.1:$port/chunked.jpg")
+            assertNotNull(chunked)
+            assertEquals("CHUNKED-ORIGIN-BODY", chunked!!.bytes.toString(StandardCharsets.UTF_8))
+            assertFalse(chunked.hasVerifiedContentLength)
+
+            // 3. Mid-stream truncation below declared Content-Length -> returns null
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .addHeader("Content-Type", "image/jpeg")
+                    .body("SHORT")
+                    .setHeader("Content-Length", "4096")
+                    .setHeader("Connection", "close")
+                    .build(),
+            )
+            val truncated = relayTransport.getBytesWithMetadata("http://127.0.0.1:$port/truncated.jpg")
+            assertNull(truncated)
+        }
+    }
 }

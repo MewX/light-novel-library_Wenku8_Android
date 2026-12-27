@@ -1,14 +1,21 @@
 package org.mewx.wenku8.data.media
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import coil3.SingletonImageLoader
 import coil3.memory.MemoryCache
 import org.mewx.wenku8.data.remote.parser.WenkuXmlParsers
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
 import java.util.Locale
+import kotlin.math.max
 
 /**
  * Lightweight integrity & format validator for Wenku8 cover and chapter illustration assets.
@@ -43,6 +50,10 @@ object WenkuImageValidator {
         "application/problem+",
     )
     private val WENKU_COVER_URL_REGEX = Regex("/image/\\d+/(\\d+)/\\1s?\\.jpg", RegexOption.IGNORE_CASE)
+    private const val MAX_REPAIR_DECODE_EDGE_PX = 4096
+    private const val MAX_REPAIR_DECODE_PIXELS = 16_777_216L // 16 MP (~64 MiB ARGB_8888 ceiling)
+    private const val REPAIR_JPEG_QUALITY = 95
+    private const val MAX_JPEG_HEADER_MARKERS = 512
 
     /**
      * Returns `false` for explicitly non-image MIME types (`text/html`, `text/plain`, `application/xml`,
@@ -161,6 +172,298 @@ object WenkuImageValidator {
             BitmapFactory.decodeFile(file.absolutePath, opts)
             opts.outWidth > 0 && opts.outHeight > 0
         }.getOrDefault(false)
+    }
+
+    /**
+     * Validates downloaded image bytes and, ONLY when [hasVerifiedContentLength] confirms the
+     * origin delivered its full declared `Content-Length` without mid-stream truncation, repairs
+     * structurally malformed upstream assets (e.g., origin-truncated JPEGs missing `FF D9` EOI or
+     * trailing scan bytes, or files with oversized non-zero trailing junk) by decoding through
+     * Skia's tolerant decoder and re-encoding into a canonical, strictly valid image payload.
+     *
+     * Normal structurally valid images return the original [bytes] untouched with zero re-encoding.
+     * Mid-stream drops (`hasVerifiedContentLength == false`), HTML/text bodies, and header-only
+     * undecodable JPEGs return `null`.
+     */
+    fun validateOrRepairCompleteUpstreamImageBytes(
+        bytes: ByteArray,
+        hasVerifiedContentLength: Boolean,
+        contentType: String? = null,
+    ): ByteArray? {
+        if (!isValidImageContentType(contentType)) return null
+        if (hasValidImageStructure(bytes)) return bytes
+        if (!hasVerifiedContentLength) return null
+        if (!hasValidImageHeaderPrefix(bytes)) return null
+        if (isJpegHeader(bytes, bytes.size) && !hasJpegScanData(bytes)) return null
+
+        return try {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+            val sampleSize = computeBoundedRepairSampleSize(boundsOpts.outWidth, boundsOpts.outHeight)
+                ?: return null
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+                ?: return null
+            var activeBitmap: Bitmap = decoded
+            try {
+                if (activeBitmap.width <= 0 || activeBitmap.height <= 0) return null
+                if (isJpegHeader(bytes, bytes.size)) {
+                    val orientation = readExifOrientation(bytes)
+                    activeBitmap = applyExifOrientationIfNeeded(activeBitmap, orientation)
+                }
+                val (format, quality) = selectRepairOutputFormat(bytes, bytes.size, activeBitmap)
+                val out = ByteArrayOutputStream()
+                if (!activeBitmap.compress(format, quality, out)) return null
+                val repaired = out.toByteArray()
+                repaired.takeIf { hasValidImageStructure(it) }
+            } finally {
+                if (!activeBitmap.isRecycled) {
+                    activeBitmap.recycle()
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Attempts to normalize a `Content-Length`-verified upstream image file in place when strict
+     * structural validation failed (e.g., an origin-truncated JPEG missing `FF D9` EOI or trailing
+     * scan bytes). Callers MUST invoke this ONLY after confirming `HTTP 200`, valid image
+     * `Content-Type`, and exact `writtenBytes == expectedContentLength` (`expectedContentLength > 0`).
+     *
+     * Replaces [file] atomically with a canonical re-encoded image that passes
+     * [isDecodableBitmapFile] (ensuring Artbook tiling, offline caches, deep cleanup, and strict
+     * external viewers all accept the file cleanly). Leaves [file] untouched and returns `false` if
+     * the payload is non-image, lacks JPEG scan data, or cannot be decoded by Skia.
+     */
+    fun repairCompleteUpstreamImageFileInPlace(
+        file: File,
+        contentType: String? = null,
+    ): Boolean {
+        if (!file.isFile || !file.canRead() || file.length() < 4L) return false
+        if (!isValidImageContentType(contentType)) return false
+        if (isDecodableBitmapFile(file)) return true
+
+        val head = readHeadBytes(file, 16) ?: return false
+        if (!hasValidImageHeaderPrefix(head)) return false
+        if (isJpegHeader(head, head.size) && !hasJpegScanData(file)) return false
+
+        val parent = file.parentFile ?: return false
+        val repairedTmp = File(parent, "${file.name}.${System.nanoTime()}.repair.tmp")
+        var succeeded = false
+        try {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+            val sampleSize = computeBoundedRepairSampleSize(boundsOpts.outWidth, boundsOpts.outHeight)
+                ?: return false
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+                ?: return false
+            var activeBitmap: Bitmap = decoded
+            try {
+                if (activeBitmap.width <= 0 || activeBitmap.height <= 0) return false
+                if (isJpegHeader(head, head.size)) {
+                    val orientation = readExifOrientation(file)
+                    activeBitmap = applyExifOrientationIfNeeded(activeBitmap, orientation)
+                }
+                val (format, quality) = selectRepairOutputFormat(head, head.size, activeBitmap)
+                val compressed = FileOutputStream(repairedTmp).use { out ->
+                    val ok = activeBitmap.compress(format, quality, out)
+                    if (ok) out.fd.sync()
+                    ok
+                }
+                if (!compressed || !isDecodableBitmapFile(repairedTmp)) return false
+            } finally {
+                if (!activeBitmap.isRecycled) {
+                    activeBitmap.recycle()
+                }
+            }
+
+            if (file.exists()) {
+                file.delete()
+            }
+            if (!repairedTmp.renameTo(file)) {
+                repairedTmp.copyTo(file, overwrite = true)
+                repairedTmp.delete()
+            }
+            succeeded = isDecodableBitmapFile(file)
+            return succeeded
+        } catch (_: Throwable) {
+            return false
+        } finally {
+            if (!succeeded && repairedTmp.exists()) {
+                runCatching { repairedTmp.delete() }
+            }
+        }
+    }
+
+    /**
+     * Walks JPEG marker segments from SOI (`FF D8`) to verify an `SOS` (`FF DA`) marker exists and
+     * is followed by at least 1 byte of entropy-coded scan data (rejecting header-only stubs).
+     */
+    internal fun hasJpegScanData(bytes: ByteArray): Boolean {
+        val len = bytes.size
+        if (len < 4) return false
+        if ((bytes[0].toInt() and 0xFF) != 0xFF || (bytes[1].toInt() and 0xFF) != 0xD8) {
+            return false
+        }
+        var pos = 2
+        var markersSeen = 0
+        while (pos < len - 1 && markersSeen < MAX_JPEG_HEADER_MARKERS) {
+            if ((bytes[pos].toInt() and 0xFF) != 0xFF) return false
+            while (pos < len && (bytes[pos].toInt() and 0xFF) == 0xFF) {
+                pos++
+            }
+            if (pos >= len) return false
+            val marker = bytes[pos].toInt() and 0xFF
+            pos++
+            markersSeen++
+            if (marker == 0x00 || marker == 0xD9) return false
+            if (marker == 0xD8 || marker == 0x01 || marker in 0xD0..0xD7) continue
+            if (pos + 2 > len) return false
+            val segLen = ((bytes[pos].toInt() and 0xFF) shl 8) or (bytes[pos + 1].toInt() and 0xFF)
+            if (segLen < 2 || pos + segLen > len) return false
+            if (marker == 0xDA) {
+                return pos + segLen < len
+            }
+            pos += segLen
+        }
+        return false
+    }
+
+    /**
+     * File-backed equivalent of [hasJpegScanData] that skips marker payloads via `seek()` without
+     * loading large APP/ICC segments into heap memory.
+     */
+    internal fun hasJpegScanData(file: File): Boolean {
+        if (!file.isFile || !file.canRead()) return false
+        val totalLen = file.length()
+        if (totalLen < 4L) return false
+        return runCatching {
+            RandomAccessFile(file, "r").use { raf ->
+                if (raf.readUnsignedByte() != 0xFF || raf.readUnsignedByte() != 0xD8) {
+                    return@use false
+                }
+                var markersSeen = 0
+                while (raf.filePointer < totalLen - 1L && markersSeen < MAX_JPEG_HEADER_MARKERS) {
+                    var b = raf.readUnsignedByte()
+                    if (b != 0xFF) return@use false
+                    while (b == 0xFF) {
+                        if (raf.filePointer >= totalLen) return@use false
+                        b = raf.readUnsignedByte()
+                    }
+                    val marker = b
+                    markersSeen++
+                    if (marker == 0x00 || marker == 0xD9) return@use false
+                    if (marker == 0xD8 || marker == 0x01 || marker in 0xD0..0xD7) continue
+                    if (raf.filePointer + 2L > totalLen) return@use false
+                    val segLen = raf.readUnsignedShort()
+                    val segStart = raf.filePointer - 2L
+                    if (segLen < 2 || segStart + segLen > totalLen) return@use false
+                    if (marker == 0xDA) {
+                        return@use segStart + segLen < totalLen
+                    }
+                    raf.seek(segStart + segLen)
+                }
+                false
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun isJpegHeader(head: ByteArray, headLen: Int): Boolean =
+        headLen >= 3 &&
+            (head[0].toInt() and 0xFF) == 0xFF &&
+            (head[1].toInt() and 0xFF) == 0xD8 &&
+            (head[2].toInt() and 0xFF) == 0xFF
+
+    private fun isPngHeader(head: ByteArray, headLen: Int): Boolean =
+        headLen >= 8 && matchesPrefix(head, PNG_SIGNATURE)
+
+    private fun readHeadBytes(file: File, maxLen: Int): ByteArray? = runCatching {
+        RandomAccessFile(file, "r").use { raf ->
+            val len = minOf(raf.length(), maxLen.toLong()).toInt()
+            if (len <= 0) return@use null
+            val buf = ByteArray(len)
+            raf.readFully(buf)
+            buf
+        }
+    }.getOrNull()
+
+    private fun computeBoundedRepairSampleSize(width: Int, height: Int): Int? {
+        if (width <= 0 || height <= 0) return null
+        var sample = 1
+        while (
+            max(width / sample, height / sample) > MAX_REPAIR_DECODE_EDGE_PX ||
+            (width / sample).toLong() * (height / sample).toLong() > MAX_REPAIR_DECODE_PIXELS
+        ) {
+            sample *= 2
+        }
+        return sample
+    }
+
+    private fun selectRepairOutputFormat(
+        head: ByteArray,
+        headLen: Int,
+        bitmap: Bitmap,
+    ): Pair<Bitmap.CompressFormat, Int> {
+        if (isJpegHeader(head, headLen)) {
+            return Bitmap.CompressFormat.JPEG to REPAIR_JPEG_QUALITY
+        }
+        if (isPngHeader(head, headLen) || bitmap.hasAlpha()) {
+            return Bitmap.CompressFormat.PNG to 100
+        }
+        return Bitmap.CompressFormat.JPEG to REPAIR_JPEG_QUALITY
+    }
+
+    private fun readExifOrientation(bytes: ByteArray): Int = runCatching {
+        ByteArrayInputStream(bytes).use { stream ->
+            ExifInterface(stream).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )
+        }
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+    private fun readExifOrientation(file: File): Int = runCatching {
+        ExifInterface(file.absolutePath).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.ORIENTATION_NORMAL,
+        )
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+    private fun applyExifOrientationIfNeeded(bitmap: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+                matrix.setRotate(180f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.setRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.setRotate(-90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(270f)
+            else -> return bitmap
+        }
+        val transformed = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        if (transformed !== bitmap && !bitmap.isRecycled) {
+            bitmap.recycle()
+        }
+        return transformed
     }
 
     /**

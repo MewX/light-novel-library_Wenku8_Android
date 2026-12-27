@@ -1182,8 +1182,12 @@ class BookshelfRepository(
         if (fileName.isBlank()) return
         val targetFile = File(primaryRoot, "saves/imgs/$fileName")
         if (targetFile.isFile && WenkuImageValidator.hasValidImageStructure(targetFile)) return
-        val bytes = catalogGateway.downloadBinaryBytes(imageUrl) ?: return
-        if (!WenkuImageValidator.hasValidImageStructure(bytes)) return
+        val payload = catalogGateway.downloadBinaryPayload(imageUrl) ?: return
+        val bytes = WenkuImageValidator.validateOrRepairCompleteUpstreamImageBytes(
+            bytes = payload.bytes,
+            hasVerifiedContentLength = payload.hasVerifiedContentLength,
+            contentType = payload.contentType,
+        ) ?: return
         runCatching {
             val parent = targetFile.parentFile ?: return@runCatching
             if (!parent.exists()) parent.mkdirs()

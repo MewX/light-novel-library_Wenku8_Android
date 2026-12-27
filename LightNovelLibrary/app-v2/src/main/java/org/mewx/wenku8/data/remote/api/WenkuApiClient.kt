@@ -266,6 +266,19 @@ interface WenkuCatalogGateway {
      * [WenkuTransport] so offline downloads save permanent files under `filesDir/saves/imgs/`.
      */
     suspend fun downloadBinaryBytes(url: String): ByteArray? = null
+
+    /**
+     * Fetches binary image bytes with `Content-Length` verification metadata so offline download
+     * pipelines can safely normalize complete upstream-truncated images without weakening
+     * mid-stream truncation detection.
+     */
+    suspend fun downloadBinaryPayload(url: String): org.mewx.wenku8.data.remote.transport.VerifiedBinaryPayload? {
+        val bytes = downloadBinaryBytes(url) ?: return null
+        return org.mewx.wenku8.data.remote.transport.VerifiedBinaryPayload(
+            bytes = bytes,
+            hasVerifiedContentLength = false,
+        )
+    }
 }
 
 /**
@@ -303,6 +316,14 @@ class WenkuApiClient(
         val cleanUrl = url.trim()
         if (cleanUrl.isEmpty()) return null
         return transport.getBytes(cleanUrl)
+    }
+
+    override suspend fun downloadBinaryPayload(
+        url: String,
+    ): org.mewx.wenku8.data.remote.transport.VerifiedBinaryPayload? {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isEmpty()) return null
+        return transport.getBytesWithMetadata(cleanUrl)
     }
 
     override suspend fun fetchNovelListPage(
