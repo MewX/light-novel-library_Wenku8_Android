@@ -263,6 +263,7 @@ data class Wenku8UserPreferences(
     val readerNightTextColorArgb: Long = 0L,
     val readerPageTurnMode: ReaderPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
     val readerColumnMode: ReaderColumnMode = ReaderColumnMode.AUTO,
+    val readerTextJustifyEnabled: Boolean = DEFAULT_READER_TEXT_JUSTIFY_ENABLED,
     val readerPaperPreset: ReaderPaperPreset = ReaderPaperPreset.PARCHMENT,
     val lastDayThemeMode: Wenku8ThemeMode = Wenku8ThemeMode.CLASSIC_BLUE,
     val lastDayPaperPreset: ReaderPaperPreset = ReaderPaperPreset.PARCHMENT,
@@ -344,6 +345,8 @@ data class Wenku8UserPreferences(
         const val MIN_READER_PAGE_EDGE_DISTANCE_DP = 0
         const val MAX_READER_PAGE_EDGE_DISTANCE_DP = 96
         const val DEFAULT_READER_PAGE_EDGE_DISTANCE_DP = 8
+
+        const val DEFAULT_READER_TEXT_JUSTIFY_ENABLED = false
 
         const val DEFAULT_READER_CAPTION_AUTO_AVOID_CORNERS = true
         const val MIN_READER_CAPTION_HORIZONTAL_INSET_DP = 0
@@ -514,6 +517,10 @@ class UserPreferencesRepository(
 
     suspend fun setReaderColumnMode(mode: ReaderColumnMode) {
         dataStore.edit { it[Keys.READER_COLUMN_MODE] = mode.name }
+    }
+
+    suspend fun setReaderTextJustifyEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.READER_TEXT_JUSTIFY_ENABLED] = enabled }
     }
 
     /**
@@ -894,6 +901,7 @@ class UserPreferencesRepository(
             prefs[Keys.READER_NIGHT_TEXT_COLOR_ARGB] = sanitizedAppearance.nightTextColorArgb
             prefs[Keys.READER_PAGE_TURN_MODE] = imported.readerPageTurnMode.name
             prefs[Keys.READER_COLUMN_MODE] = imported.readerColumnMode.name
+            prefs[Keys.READER_TEXT_JUSTIFY_ENABLED] = imported.readerTextJustifyEnabled
             prefs[Keys.READER_PAPER_PRESET] = sanitizedAppearance.paperPreset.name
             prefs[Keys.LAST_DAY_PAPER_PRESET] = (imported.lastDayPaperPreset.takeIf { !it.isDark }
                 ?: ReaderPaperPreset.PARCHMENT).name
@@ -1063,6 +1071,8 @@ class UserPreferencesRepository(
             readerNightTextColorArgb = nightTextColorArgb,
             readerPageTurnMode = pageTurnMode,
             readerColumnMode = columnMode,
+            readerTextJustifyEnabled = prefs[Keys.READER_TEXT_JUSTIFY_ENABLED]
+                ?: Wenku8UserPreferences.DEFAULT_READER_TEXT_JUSTIFY_ENABLED,
             readerPaperPreset = paperPreset,
             lastDayThemeMode = lastDayTheme,
             lastDayPaperPreset = lastDayPaper,
@@ -1162,6 +1172,7 @@ class UserPreferencesRepository(
         val READER_NIGHT_TEXT_COLOR_ARGB = longPreferencesKey("reader_night_text_color_argb")
         val READER_PAGE_TURN_MODE = stringPreferencesKey("reader_page_turn_mode")
         val READER_COLUMN_MODE = stringPreferencesKey("reader_column_mode")
+        val READER_TEXT_JUSTIFY_ENABLED = booleanPreferencesKey("reader_text_justify_enabled")
         val READER_PAPER_PRESET = stringPreferencesKey("reader_paper_preset")
         val LAST_DAY_THEME_MODE = stringPreferencesKey("last_day_theme_mode")
         val LAST_DAY_PAPER_PRESET = stringPreferencesKey("last_day_paper_preset")

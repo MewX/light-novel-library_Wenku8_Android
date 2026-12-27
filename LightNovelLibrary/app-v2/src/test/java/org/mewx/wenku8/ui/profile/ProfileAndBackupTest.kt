@@ -310,6 +310,7 @@ class ProfileAndBackupTest {
                 )
                 sourcePrefsRepo.setReaderCustomFontPath(customFontFile.absolutePath)
                 sourcePrefsRepo.setReaderColumnMode(org.mewx.wenku8.reader.model.ReaderColumnMode.DUAL)
+                sourcePrefsRepo.setReaderTextJustifyEnabled(true)
 
                 // Populate source database (including a >300,000-char omnibus chapter to exercise 256k SUBSTR slicing)
                 sourceDb.novelDao().upsertNovel(
@@ -540,7 +541,14 @@ class ProfileAndBackupTest {
                     org.mewx.wenku8.reader.model.ReaderColumnMode.DUAL,
                     restoredPrefs.readerColumnMode,
                 )
-                assertTrue(restoredPrefs.readerCustomFontPath.endsWith("/custom/reader_font"))
+                assertTrue(restoredPrefs.readerTextJustifyEnabled)
+                // Compare via File rather than a hardcoded "/custom/reader_font" suffix so JVM
+                // unit tests remain independent of host OS path separators (Windows '\' vs Linux/Android '/').
+                val expectedRestoredFontFile = File(
+                    File(destFilesDir, StorageAndCacheRepository.CUSTOM_DIR_NAME),
+                    "reader_font",
+                )
+                assertEquals(expectedRestoredFontFile.absolutePath, restoredPrefs.readerCustomFontPath)
                 assertTrue(File(restoredPrefs.readerCustomFontPath).isFile)
 
                 // 3d. Re-importing the exact same archive is 100% idempotent (0 duplicate bookmarks/sessions)
@@ -693,6 +701,7 @@ class ProfileAndBackupTest {
                         footerVerticalInsetDp = 10,
                     ),
                 )
+                sourcePrefsRepo.setReaderTextJustifyEnabled(true)
 
                 val sourceBackupRepo = BackupArchiveRepository(
                     database = sourceDb,
@@ -737,6 +746,7 @@ class ProfileAndBackupTest {
                 assertEquals(-18, exportedJson.getInt("readerCaptionHeaderVerticalInsetDp"))
                 assertEquals(22, exportedJson.getInt("readerCaptionFooterHorizontalInsetDp"))
                 assertEquals(10, exportedJson.getInt("readerCaptionFooterVerticalInsetDp"))
+                assertTrue(exportedJson.getBoolean("readerTextJustifyEnabled"))
 
                 // Restoring onto destination device (e.g. a phone) preserves all values losslessly
                 val importRes = destBackupRepo.importBackupArchiveSmartMerge(ByteArrayInputStream(tabletZipBytes))
@@ -751,6 +761,7 @@ class ProfileAndBackupTest {
                 assertEquals(-18, restored.readerCaptionHeaderVerticalInsetDp)
                 assertEquals(22, restored.readerCaptionFooterHorizontalInsetDp)
                 assertEquals(10, restored.readerCaptionFooterVerticalInsetDp)
+                assertTrue(restored.readerTextJustifyEnabled)
 
                 // Importing an older archive whose settings.json predates caption fields preserves defaults cleanly
                 val legacyJson = org.json.JSONObject(settingsJsonText).apply {
@@ -761,6 +772,7 @@ class ProfileAndBackupTest {
                     remove("readerCaptionFooterVerticalInsetDp")
                     remove("readerCaptionHorizontalInsetDp")
                     remove("readerCaptionVerticalInsetDp")
+                    remove("readerTextJustifyEnabled")
                     put("readerFontSizeSp", 20)
                     put("readerLineDistanceDp", 12)
                     put("readerParagraphDistanceDp", 16)
@@ -771,6 +783,7 @@ class ProfileAndBackupTest {
                     replacements = mapOf("settings.json" to legacyJson.toString(2).toByteArray(Charsets.UTF_8)),
                 )
                 destPrefsRepo.setReaderCaptionLayout(ReaderCaptionLayoutConfig.Default)
+                destPrefsRepo.setReaderTextJustifyEnabled(false)
                 assertTrue(
                     destBackupRepo.importBackupArchiveSmartMerge(ByteArrayInputStream(legacyZipWithoutCaptionKeys)).isSuccess,
                 )
@@ -780,6 +793,7 @@ class ProfileAndBackupTest {
                 assertEquals(16, restoredLegacy.readerParagraphDistanceDp)
                 assertEquals(8, restoredLegacy.readerPageEdgeDistanceDp)
                 assertEquals(ReaderCaptionLayoutConfig.Default, restoredLegacy.readerCaptionLayoutConfig)
+                assertFalse(restoredLegacy.readerTextJustifyEnabled)
             } finally {
                 sourceDb.close()
                 destDb.close()
@@ -833,6 +847,9 @@ class ProfileAndBackupTest {
                                     readerParagraphDistanceDp = para,
                                     readerPageEdgeDistanceDp = edge,
                                 )
+                            },
+                            onReaderTextJustifyChanged = { enabled ->
+                                prefsState = prefsState.copy(readerTextJustifyEnabled = enabled)
                             },
                             storageAndCacheRepository = storageRepo,
                             modifier = Modifier.composeTestTagForLazyList(),
@@ -918,6 +935,16 @@ class ProfileAndBackupTest {
             composeTestRule.onNodeWithText("字号大小：22 sp").assertIsDisplayed()
             composeTestRule.onNodeWithTag(ProfileStudioTestTags.RESET_TYPOGRAPHY_BUTTON).performClick()
             composeTestRule.waitForIdle()
+
+            assertFalse(prefsState.readerTextJustifyEnabled)
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(ProfileStudioTestTags.TEXT_JUSTIFY_SWITCH))
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.TEXT_JUSTIFY_SWITCH).performClick()
+            composeTestRule.waitForIdle()
+            assertTrue(prefsState.readerTextJustifyEnabled)
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.TEXT_JUSTIFY_SWITCH).performClick()
+            composeTestRule.waitForIdle()
+            assertFalse(prefsState.readerTextJustifyEnabled)
             assertEquals(Wenku8UserPreferences.DEFAULT_READER_FONT_SIZE_SP, prefsState.readerFontSizeSp)
             composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_BACK_BUTTON).performClick()
             composeTestRule.waitForIdle()

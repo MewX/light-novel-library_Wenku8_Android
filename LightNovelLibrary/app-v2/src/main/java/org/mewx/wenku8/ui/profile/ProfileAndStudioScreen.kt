@@ -122,6 +122,7 @@ object ProfileStudioTestTags {
     const val RESET_TYPOGRAPHY_BUTTON = "profile_reset_typography_button"
     const val CAPTION_LAYOUT_CALIBRATE_BUTTON = "profile_caption_layout_calibrate_button"
     const val APPEARANCE_STUDIO_OPEN_BUTTON = "profile_appearance_studio_open_button"
+    const val TEXT_JUSTIFY_SWITCH = "profile_text_justify_switch"
     const val VOLUME_PAGING_SWITCH = "profile_volume_paging_switch"
     const val FAST_CLEAN_BUTTON = "profile_fast_clean_button"
     const val DEEP_CLEAN_BUTTON = "profile_deep_clean_button"
@@ -213,6 +214,7 @@ fun ProfileAndStudioScreen(
     onReaderAppearanceChanged: (ReaderAppearanceConfig) -> Unit = {},
     onReaderCustomFontPathChanged: (String) -> Unit = {},
     onReaderCustomBackgroundPathChanged: (String) -> Unit = {},
+    onReaderTextJustifyChanged: (Boolean) -> Unit = {},
     onVolumeKeyPagingChanged: (Boolean) -> Unit = {},
     ttsPreferencesActions: TtsPreferencesActions = TtsPreferencesActions(),
     userSessionRepository: UserSessionRepository? = null,
@@ -271,6 +273,7 @@ fun ProfileAndStudioScreen(
             onReaderAppearanceChanged = onReaderAppearanceChanged,
             onReaderCustomFontPathChanged = onReaderCustomFontPathChanged,
             onReaderCustomBackgroundPathChanged = onReaderCustomBackgroundPathChanged,
+            onReaderTextJustifyChanged = onReaderTextJustifyChanged,
             onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
             ttsPreferencesActions = ttsPreferencesActions,
             storageAndCacheRepository = storageAndCacheRepository,
@@ -935,7 +938,9 @@ private fun CompactAppUpdateSegmentedRow(
                 {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (isEink) Modifier else Modifier.animateContentSize()),
                     ) {
                         if (hasInlinePrimaryAction && stackActionBelow) {
                             primaryActionButton()

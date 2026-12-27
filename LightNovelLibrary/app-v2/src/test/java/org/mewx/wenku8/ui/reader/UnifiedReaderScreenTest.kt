@@ -60,6 +60,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -5184,6 +5185,7 @@ class UnifiedReaderScreenTest {
         )
         assertEquals(18.sp, bodyStyle.fontSize)
         assertEquals(zeroLineHeight, bodyStyle.lineHeight)
+        assertEquals(TextAlign.Start, bodyStyle.textAlign)
         assertEquals(
             LineHeightStyle(
                 alignment = LineHeightStyle.Alignment.Top,
@@ -5192,6 +5194,15 @@ class UnifiedReaderScreenTest {
             ),
             bodyStyle.lineHeightStyle,
         )
+
+        val justifiedBodyStyle = resolveReaderFlowBodyTextStyle(
+            baseStyle = Wenku8TypographyAndShapes.EditorialTypography.bodyLarge,
+            fontSizeSp = 18,
+            lineDistanceDp = 0,
+            density = density1x,
+            justifyText = true,
+        )
+        assertEquals(TextAlign.Justify, justifiedBodyStyle.textAlign)
 
         val largeTitleStyle = resolveReaderFlowTitleTextStyle(
             baseStyle = Wenku8TypographyAndShapes.EditorialTypography.bodyLarge,
@@ -5535,6 +5546,122 @@ class UnifiedReaderScreenTest {
             listOf(AppScreenOrientationMode.PORTRAIT, AppScreenOrientationMode.LANDSCAPE),
             orientationSelections,
         )
+    }
+
+    @Test
+    fun unifiedReaderScreen_textJustifyToggleUpdatesStateAcrossPagedAndContinuousModes() {
+        val aid = 4201
+        val vid = 4210
+        val cid = 4211
+        val chapterText = buildString {
+            append("第一卷 正文对齐测试\n")
+            repeat(18) { idx ->
+                append("第${idx + 1}段测试正文，用于在覆盖翻页与上下卷轴模式下切换两端对齐开关并验证实时排版响应。\n")
+            }
+        }
+        runBlocking {
+            database.novelDao().upsertNovel(NovelEntity(aid = aid, title = "对齐开关测试"))
+            tocSyncRepository.syncNovelIndexAtomically(
+                aid = aid,
+                language = Wenku8API.AppLanguage.SC,
+                requestStartedAtMs = 2_000L,
+                parsedVolumes = listOf(
+                    ParsedVolumeToc(
+                        vid = vid,
+                        volumeTitle = "第一卷",
+                        chapters = listOf(ParsedChapterToc(cid = cid, chapterTitle = "正文对齐测试")),
+                    ),
+                ),
+            )
+            database.chapterContentDao().upsertChapterContent(
+                ChapterContentEntity(
+                    cid = cid,
+                    aid = aid,
+                    contentLang = "SC",
+                    contentText = chapterText,
+                    byteLength = chapterText.toByteArray().size,
+                    imageUrlsJson = "[]",
+                    imageCount = 0,
+                    sha256Checksum = "sha-justify-ui-test",
+                    downloadedAtMs = 1_000L,
+                ),
+            )
+        }
+
+        var prefs by mutableStateOf(
+            Wenku8UserPreferences(
+                readerPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
+            ),
+        )
+        val recordedChanges = mutableListOf<Boolean>()
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.CLASSIC_BLUE) {
+                UnifiedReaderScreen(
+                    launchRequest = ReaderLaunchRequest(
+                        aid = aid,
+                        novelTitle = "对齐开关测试",
+                        vid = vid,
+                        cid = cid,
+                        volumeTitle = "第一卷",
+                        chapterTitle = "正文对齐测试",
+                    ),
+                    database = database,
+                    catalogGateway = fakeGateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    preferences = prefs,
+                    onReaderTypographyChanged = { _, _, _, _ -> },
+                    onReaderTextJustifyChanged = { enabled ->
+                        recordedChanges.add(enabled)
+                        prefs = prefs.copy(readerTextJustifyEnabled = enabled)
+                    },
+                    onNavigateBack = {},
+                    lineBreaker = DeterministicCellLineBreaker,
+                    ioDispatcher = Dispatchers.Main.immediate,
+                    computeDispatcher = Dispatchers.Main.immediate,
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        assertFalse(prefs.readerTextJustifyEnabled)
+
+        // Open HUD -> Typography Studio -> toggle text justification ON and OFF in paged mode.
+        composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER).performTouchInput {
+            click(Offset(width * 0.5f, height * 0.5f))
+        }
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule.onAllNodesWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).performClick()
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule.onAllNodesWithTag(ReaderTestTags.TYPOGRAPHY_PANEL).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeTestRule.onNodeWithTag(ReaderTestTags.SWITCH_TEXT_JUSTIFY).performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(prefs.readerTextJustifyEnabled)
+
+        composeTestRule.onNodeWithTag(ReaderTestTags.SWITCH_TEXT_JUSTIFY).performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertFalse(prefs.readerTextJustifyEnabled)
+
+        // Switch to CONTINUOUS_SCROLL and toggle justification ON cleanly.
+        composeTestRule.runOnIdle {
+            prefs = prefs.copy(readerPageTurnMode = ReaderPageTurnMode.CONTINUOUS_SCROLL)
+        }
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule.onAllNodesWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag(ReaderTestTags.SWITCH_TEXT_JUSTIFY).performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(prefs.readerTextJustifyEnabled)
+        assertEquals(listOf(true, false, true), recordedChanges)
     }
 
     class ReaderMultiWindowTestActivity : androidx.activity.ComponentActivity() {

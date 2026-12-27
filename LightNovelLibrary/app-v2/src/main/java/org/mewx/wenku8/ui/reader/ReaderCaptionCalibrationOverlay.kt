@@ -70,7 +70,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -681,6 +680,7 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
             fontSizeSp = preferences.readerFontSizeSp,
             lineDistanceDp = preferences.readerLineDistanceDp,
             density = density,
+            justifyText = preferences.readerTextJustifyEnabled,
         ).copy(fontFamily = previewFontFamily)
 
         Box(
@@ -710,7 +710,6 @@ internal fun ReaderCaptionFullscreenCalibrationOverlay(
                         text = paragraph,
                         color = palette.primaryInkColor.copy(alpha = 0.72f),
                         style = bodyStyle,
-                        textAlign = TextAlign.Justify,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }

@@ -47,6 +47,8 @@ data class ReaderLayoutConfig(
     val footerReservePx: Float = 0f,
     val typeface: Typeface? = null,
     val isVerticalBunkobon: Boolean = false,
+    /** Whether wrapped horizontal CJK prose lines distribute trailing slack into inter-character spacing. */
+    val justifyText: Boolean = false,
     /** Optional per-URL learned `width / height` aspect ratios from decoded images. */
     val knownImageAspectRatios: Map<String, Float> = emptyMap(),
     val defaultImageAspectRatio: Float = DEFAULT_BUNKOBON_PLATE_ASPECT_RATIO,
@@ -619,11 +621,18 @@ class StaticLayoutPaginator(
                                 (slice.startInclusive - block.indentLength).coerceAtLeast(0)
                             ).coerceAtLeast(0)
 
+                        val isFirstLine = lineIdx == 0
                         val isLastLine = lineIdx == lastLineIndex
-                        val extraLetterSpacing = if (!isLastLine && lineString.length > 2) {
+                        val leadingIndentChars = if (isFirstLine) {
+                            lineString.takeWhile { it == '\u3000' }.length
+                        } else {
+                            0
+                        }
+                        val contentCharCount = lineString.length - leadingIndentChars
+                        val extraLetterSpacing = if (config.justifyText && !isLastLine && contentCharCount > 2) {
                             val slackPx = columnWidth.toFloat() - slice.measuredWidthPx
                             if (slackPx > 0.5f) {
-                                (slackPx / (lineString.length - 1).toFloat())
+                                (slackPx / (contentCharCount - 1).toFloat())
                                     .coerceIn(0f, bodyFontSize * MAX_JUSTIFICATION_LETTER_SPACING_EM)
                             } else {
                                 0f
@@ -644,7 +653,7 @@ class StaticLayoutPaginator(
                                 heightPx = bodyLineHeight,
                                 fontSizePx = bodyFontSize,
                                 extraLetterSpacingPx = extraLetterSpacing,
-                                isParagraphFirstLine = lineIdx == 0,
+                                isParagraphFirstLine = isFirstLine,
                                 isParagraphLastLine = isLastLine,
                             ),
                         )

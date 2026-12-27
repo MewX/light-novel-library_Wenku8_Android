@@ -153,6 +153,7 @@ import coil3.compose.AsyncImage
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.mewx.wenku8.R
 import org.mewx.wenku8.data.local.preferences.ReaderAppearanceConfig
+import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.data.media.WenkuImageRequests
 import org.mewx.wenku8.data.media.rememberViewportAwareImageRetryState
 import org.mewx.wenku8.data.media.trackImageViewportVisibility
@@ -253,6 +254,7 @@ internal fun resolveReaderFlowBodyTextStyle(
     fontSizeSp: Int,
     lineDistanceDp: Int,
     density: Density,
+    justifyText: Boolean = Wenku8UserPreferences.DEFAULT_READER_TEXT_JUSTIFY_ENABLED,
 ): TextStyle = baseStyle.copy(
     fontSize = fontSizeSp.sp,
     lineHeight = resolveReaderFlowLineHeightSp(
@@ -260,6 +262,7 @@ internal fun resolveReaderFlowBodyTextStyle(
         lineDistanceDp = lineDistanceDp,
         density = density,
     ),
+    textAlign = if (justifyText) TextAlign.Justify else TextAlign.Start,
     lineHeightStyle = LineHeightStyle(
         alignment = LineHeightStyle.Alignment.Top,
         trim = LineHeightStyle.Trim.Both,
@@ -1179,6 +1182,7 @@ fun ReaderViewportHost(
     paragraphDistanceDp: Int,
     pageEdgeDistanceDp: Int,
     leftEdgeBrightnessDragEnabled: Boolean,
+    justifyText: Boolean = Wenku8UserPreferences.DEFAULT_READER_TEXT_JUSTIFY_ENABLED,
     contentHighlight: ReaderContentHighlight = ReaderContentHighlight(),
     continuousScrollJumpCommand: ContinuousScrollJumpCommand? = null,
     parchmentAssets: ReaderParchmentBackgroundAssets? = null,
@@ -1485,6 +1489,7 @@ fun ReaderViewportHost(
                     lineDistanceDp = lineDistanceDp,
                     paragraphDistanceDp = paragraphDistanceDp,
                     pageEdgeDistanceDp = pageEdgeDistanceDp,
+                    justifyText = justifyText,
                     onToggleHud = { onTapZoneAction(ReaderTapZoneAction.TOGGLE_HUD) },
                     onIllustrationClicked = onIllustrationClicked,
                     onIllustrationClickedWithAnchor = onIllustrationClickedWithAnchor,
@@ -2829,23 +2834,42 @@ private fun ReaderCanvasPage(
 
                     is ReaderPageElement.TextLine -> {
                         bodyPaint.textSize = element.fontSizePx
+                        val leadingIndent = if (element.isParagraphFirstLine) {
+                            element.text.takeWhile { it == '\u3000' }.length
+                        } else {
+                            0
+                        }
+                        // Keep leading full-width paragraph indentation (\u3000\u3000) fixed at
+                        // natural width when justification is active so every paragraph's opening
+                        // glyph aligns vertically regardless of line slack (#284).
+                        val indentOffsetPx = if (leadingIndent > 0 &&
+                            leadingIndent < element.text.length &&
+                            element.extraLetterSpacingPx > 0f
+                        ) {
+                            bodyPaint.letterSpacing = 0f
+                            bodyPaint.measureText(element.text, 0, leadingIndent)
+                        } else {
+                            0f
+                        }
                         // Android Paint.letterSpacing is measured in `em` units (`px / textSize`).
                         bodyPaint.letterSpacing = if (element.fontSizePx > 0f) {
                             element.extraLetterSpacingPx / element.fontSizePx
                         } else {
                             0f
                         }
-                        val leadingIndent = if (element.isParagraphFirstLine) {
-                            element.text.takeWhile { it == '\u3000' }.length
+                        val splitLeadingIndent = indentOffsetPx > 0f
+                        val drawText = if (splitLeadingIndent) {
+                            element.text.substring(leadingIndent)
                         } else {
-                            0
+                            element.text
                         }
                         drawHorizontalLineHighlights(
                             pageCid = page.cid,
                             blockIndex = element.blockIndex,
                             rawStartChar = element.rawStartChar,
-                            lineText = element.text,
-                            leadingIndentChars = leadingIndent,
+                            lineText = drawText,
+                            leadingIndentChars = if (splitLeadingIndent) 0 else leadingIndent,
+                            leadingIndentOffsetPx = indentOffsetPx,
                             xPx = element.xPx,
                             topYPx = element.topYPx,
                             heightPx = element.heightPx,
@@ -2857,8 +2881,8 @@ private fun ReaderCanvasPage(
                             keywordCorner = keywordCorner,
                         )
                         nativeCanvas.drawText(
-                            element.text,
-                            element.xPx,
+                            drawText,
+                            element.xPx + indentOffsetPx,
                             element.baselineYPx,
                             bodyPaint,
                         )
@@ -3039,6 +3063,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawHorizontalLineH
     rawStartChar: Int,
     lineText: String,
     leadingIndentChars: Int,
+    leadingIndentOffsetPx: Float = 0f,
     xPx: Float,
     topYPx: Float,
     heightPx: Float,
@@ -3053,7 +3078,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawHorizontalLineH
     val isFocalBlock = pageCid == highlight.focalCid && blockIndex == highlight.focalBlockIndex
     if (!isTtsBlock && !isFocalBlock) return
 
-    val lineWidthPx = paint.measureText(lineText).coerceAtLeast(paint.textSize)
+    val lineWidthPx = (leadingIndentOffsetPx + paint.measureText(lineText)).coerceAtLeast(paint.textSize)
 
     if (isTtsBlock) {
         drawRoundRect(
@@ -3075,8 +3100,9 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawHorizontalLineH
             if (ovEnd > ovStart) {
                 val subStart = (leadingIndentChars + (ovStart - rawStartChar)).coerceIn(0, lineText.length)
                 val subEnd = (leadingIndentChars + (ovEnd - rawStartChar)).coerceIn(subStart, lineText.length)
-                val startOffsetX = if (subStart > 0) paint.measureText(lineText, 0, subStart) else 0f
-                val endOffsetX = paint.measureText(lineText, 0, subEnd)
+                val startOffsetX = leadingIndentOffsetPx +
+                    if (subStart > 0) paint.measureText(lineText, 0, subStart) else 0f
+                val endOffsetX = leadingIndentOffsetPx + paint.measureText(lineText, 0, subEnd)
                 val spanWidth = (endOffsetX - startOffsetX).coerceAtLeast(paint.textSize * 0.45f)
                 drawRoundRect(
                     color = palette.ttsSentenceBgColor,
@@ -3114,8 +3140,9 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawHorizontalLineH
             if (ovEnd > ovStart) {
                 val subStart = (leadingIndentChars + (ovStart - rawStartChar)).coerceIn(0, lineText.length)
                 val subEnd = (leadingIndentChars + (ovEnd - rawStartChar)).coerceIn(subStart, lineText.length)
-                val startOffsetX = if (subStart > 0) paint.measureText(lineText, 0, subStart) else 0f
-                val endOffsetX = paint.measureText(lineText, 0, subEnd)
+                val startOffsetX = leadingIndentOffsetPx +
+                    if (subStart > 0) paint.measureText(lineText, 0, subStart) else 0f
+                val endOffsetX = leadingIndentOffsetPx + paint.measureText(lineText, 0, subEnd)
                 val spanWidth = (endOffsetX - startOffsetX).coerceAtLeast(paint.textSize * 0.45f)
                 drawRoundRect(
                     color = palette.focalKeywordBgColor,
@@ -3152,6 +3179,7 @@ private fun ContinuousScrollReaderDelegate(
     lineDistanceDp: Int,
     paragraphDistanceDp: Int,
     pageEdgeDistanceDp: Int,
+    justifyText: Boolean = Wenku8UserPreferences.DEFAULT_READER_TEXT_JUSTIFY_ENABLED,
     onToggleHud: () -> Unit,
     onIllustrationClicked: (imageUrl: String, imageIndexInChapter: Int) -> Unit,
     onIllustrationClickedWithAnchor: ((imageUrl: String, imageIndexInChapter: Int, anchor: ArtbookSourceAnchor?) -> Unit)? = null,
@@ -3285,6 +3313,7 @@ private fun ContinuousScrollReaderDelegate(
         fontSizeSp = fontSizeSp,
         lineDistanceDp = lineDistanceDp,
         density = density,
+        justifyText = justifyText,
     ).copy(fontFamily = customFontFamily)
 
     val maxReadableWidthDp = resolveContinuousScrollMaxReadableWidthDp(

@@ -58,6 +58,24 @@ class UserPreferencesRepositoryTest {
         assertTrue(defaults.volumeKeyPagingEnabled)
         assertFalse(defaults.autoOptimizeConnectionEnabled)
         assertEquals(org.mewx.wenku8.reader.model.ReaderColumnMode.AUTO, defaults.readerColumnMode)
+        assertFalse(defaults.readerTextJustifyEnabled)
+    }
+
+    @Test
+    fun readerTextJustifyEnabledPersistsAndImportsPortably() = runTest(UnconfinedTestDispatcher()) {
+        val repository = createRepository(this)
+        assertFalse(repository.preferencesFlow.first().readerTextJustifyEnabled)
+
+        repository.setReaderTextJustifyEnabled(true)
+        assertTrue(repository.preferencesFlow.first().readerTextJustifyEnabled)
+
+        repository.setReaderTextJustifyEnabled(false)
+        assertFalse(repository.preferencesFlow.first().readerTextJustifyEnabled)
+
+        repository.applyImportedPortablePreferences(
+            Wenku8UserPreferences(readerTextJustifyEnabled = true),
+        )
+        assertTrue(repository.preferencesFlow.first().readerTextJustifyEnabled)
     }
 
     @Test

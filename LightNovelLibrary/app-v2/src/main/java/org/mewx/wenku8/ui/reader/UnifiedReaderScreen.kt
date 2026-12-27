@@ -319,6 +319,7 @@ object ReaderTestTags {
     const val TOC_CURRENT_BADGE_PREFIX = "reader_toc_current_badge_"
     const val BOOKMARKS_SHEET = "reader_bookmarks_sheet"
     const val BRIGHTNESS_PILL = "reader_brightness_pill"
+    const val SWITCH_TEXT_JUSTIFY = "reader_switch_text_justify"
     const val SWITCH_VOLUME_KEYS = "reader_switch_volume_keys"
     const val SWITCH_KEEP_SCREEN_ON = "reader_switch_keep_screen_on"
     const val SWITCH_EDGE_BRIGHTNESS = "reader_switch_edge_brightness"
@@ -937,6 +938,7 @@ fun UnifiedReaderScreen(
     onReaderCustomBackgroundPathChanged: (String) -> Unit = {},
     onReaderPageTurnModeChanged: (ReaderPageTurnMode) -> Unit = {},
     onReaderColumnModeChanged: (ReaderColumnMode) -> Unit = {},
+    onReaderTextJustifyChanged: (Boolean) -> Unit = {},
     onScreenOrientationModeSelected: (AppScreenOrientationMode) -> Unit = {},
     onReaderPaperPresetChanged: (ReaderPaperPreset) -> Unit = {},
     onReaderAppearanceChanged: ((ReaderAppearanceConfig) -> Unit)? = null,
@@ -2025,6 +2027,7 @@ fun UnifiedReaderScreen(
             captionGeometry.footerEdgeReservePx,
             palette.customTypeface,
             preferences.readerPageTurnMode,
+            preferences.readerTextJustifyEnabled,
             spreadGeometry,
         ) {
             if (!isViewportMeasured) {
@@ -2042,6 +2045,7 @@ fun UnifiedReaderScreen(
                         footerReservePx = captionGeometry.footerEdgeReservePx,
                         typeface = palette.customTypeface,
                         isVerticalBunkobon = preferences.readerPageTurnMode == ReaderPageTurnMode.VERTICAL_BUNKOBON,
+                        justifyText = preferences.readerTextJustifyEnabled,
                         columnCount = spreadGeometry.columnCount,
                         columnGapPx = spreadGeometry.columnGapPx,
                         spineCenterXPx = spreadGeometry.spineCenterXPx,
@@ -3091,6 +3095,7 @@ fun UnifiedReaderScreen(
             paragraphDistanceDp = liveParagraphDistanceDp,
             pageEdgeDistanceDp = livePageEdgeDistanceDp,
             leftEdgeBrightnessDragEnabled = preferences.readerEdgeBrightnessDragEnabled,
+            justifyText = preferences.readerTextJustifyEnabled,
             contentHighlight = contentHighlight,
             continuousScrollJumpCommand = continuousScrollJumpCommand,
             parchmentAssets = parchmentAssets,
@@ -3943,6 +3948,7 @@ fun UnifiedReaderScreen(
                     isContinuousScrollMode = isContinuousScrollMode,
                     isBuiltinSerifFont = preferences.isBuiltinSerifFont,
                     hasCustomFont = preferences.hasCustomFontFile,
+                    textJustifyEnabled = preferences.readerTextJustifyEnabled,
                     volumeKeyPagingEnabled = preferences.volumeKeyPagingEnabled,
                     keepScreenOnEnabled = preferences.readerKeepScreenOn,
                     edgeBrightnessDragEnabled = preferences.readerEdgeBrightnessDragEnabled,
@@ -3982,6 +3988,7 @@ fun UnifiedReaderScreen(
                         )
                     },
                     onSelectColumnMode = onReaderColumnModeChanged,
+                    onTextJustifyChanged = onReaderTextJustifyChanged,
                     onSelectScreenOrientationMode = onScreenOrientationModeSelected,
                     onSelectBuiltinSerifFont = {
                         onReaderCustomFontPathChanged(Wenku8UserPreferences.BUILTIN_SERIF_FONT_TOKEN)
@@ -5396,6 +5403,7 @@ private fun ReaderTypographyReflowOverlay(
     isContinuousScrollMode: Boolean,
     isBuiltinSerifFont: Boolean,
     hasCustomFont: Boolean,
+    textJustifyEnabled: Boolean,
     volumeKeyPagingEnabled: Boolean,
     keepScreenOnEnabled: Boolean,
     edgeBrightnessDragEnabled: Boolean,
@@ -5406,6 +5414,7 @@ private fun ReaderTypographyReflowOverlay(
     onSelectPaperPreset: (ReaderPaperPreset) -> Unit,
     onSelectCustomBackground: () -> Unit,
     onSelectColumnMode: (ReaderColumnMode) -> Unit,
+    onTextJustifyChanged: (Boolean) -> Unit,
     onSelectScreenOrientationMode: (AppScreenOrientationMode) -> Unit,
     onSelectBuiltinSerifFont: () -> Unit,
     onPickCustomFont: () -> Unit,
@@ -5599,6 +5608,14 @@ private fun ReaderTypographyReflowOverlay(
             }
 
             if (!isCapsuleMode) {
+                ReaderToggleSettingRow(
+                    title = stringResource(R.string.reader_text_justify_title),
+                    subtitle = stringResource(R.string.reader_text_justify_desc),
+                    checked = textJustifyEnabled,
+                    switchTag = ReaderTestTags.SWITCH_TEXT_JUSTIFY,
+                    onCheckedChange = onTextJustifyChanged,
+                )
+
                 HorizontalDivider()
 
                 // Reader Font Selector (`系统无衬线` / `系统衬线` / `自定义 .ttf/.otf…`)

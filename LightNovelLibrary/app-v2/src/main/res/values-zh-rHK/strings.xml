@@ -818,6 +818,8 @@
     <!-- Reader decoupled appearance & live color/background studio (#254, #122) -->
     <string name="theme_section_reader_decoupled_desc">僅影響書架、發現與設定介面，閱讀紙張與配色獨立設定</string>
     <string name="reader_typography_studio_title">排版與紙張工作室</string>
+    <string name="reader_text_justify_title">正文兩端對齊</string>
+    <string name="reader_text_justify_desc">開啟後自動對齊段落左右邊緣，關閉則保持自然均勻字距</string>
     <string name="reader_paper_preset_parchment">羊皮紙</string>
     <string name="reader_paper_preset_pure_white">純白</string>
     <string name="reader_paper_preset_eye_care_green">護眼綠</string>

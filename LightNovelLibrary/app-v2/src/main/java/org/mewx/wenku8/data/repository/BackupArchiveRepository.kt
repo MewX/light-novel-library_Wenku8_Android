@@ -886,6 +886,7 @@ class BackupArchiveRepository(
             put("readerNightTextColorArgb", prefs.readerNightTextColorArgb)
             put("readerPageTurnMode", prefs.readerPageTurnMode.name)
             put("readerColumnMode", prefs.readerColumnMode.name)
+            put("readerTextJustifyEnabled", prefs.readerTextJustifyEnabled)
             put("readerPaperPreset", prefs.readerPaperPreset.name)
             put("lastDayPaperPreset", prefs.lastDayPaperPreset.name)
             put("lastNightPaperPreset", prefs.lastNightPaperPreset.name)
@@ -1023,6 +1024,10 @@ class BackupArchiveRepository(
                 .normalizeOpaqueArgbOrZero(obj.optLong("readerNightTextColorArgb", fallbackPrefs.readerNightTextColorArgb)),
             readerPageTurnMode = pageTurnMode,
             readerColumnMode = columnMode,
+            readerTextJustifyEnabled = obj.optBoolean(
+                "readerTextJustifyEnabled",
+                fallbackPrefs.readerTextJustifyEnabled,
+            ),
             readerPaperPreset = paperPreset,
             lastDayPaperPreset = lastDayPaperPreset,
             lastNightPaperPreset = lastNightPaperPreset,

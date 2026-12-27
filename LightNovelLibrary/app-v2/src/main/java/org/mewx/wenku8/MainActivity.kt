@@ -361,6 +361,11 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
                                         preferencesRepository.setReaderColumnMode(columnMode)
                                     }
                                 },
+                                onReaderTextJustifyChanged = { enabled ->
+                                    coroutineScope.launch {
+                                        preferencesRepository.setReaderTextJustifyEnabled(enabled)
+                                    }
+                                },
                                 onReaderPaperPresetChanged = { preset ->
                                     coroutineScope.launch {
                                         preferencesRepository.setReaderPaperPreset(preset)

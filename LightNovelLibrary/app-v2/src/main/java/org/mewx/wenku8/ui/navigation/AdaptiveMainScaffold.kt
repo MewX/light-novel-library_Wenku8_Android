@@ -458,6 +458,7 @@ fun AdaptiveMainScaffold(
     onReaderCustomBackgroundPathChanged: (String) -> Unit = {},
     onReaderPageTurnModeChanged: (ReaderPageTurnMode) -> Unit = {},
     onReaderColumnModeChanged: (ReaderColumnMode) -> Unit = {},
+    onReaderTextJustifyChanged: (Boolean) -> Unit = {},
     onReaderPaperPresetChanged: (ReaderPaperPreset) -> Unit = {},
     onReaderAppearanceChanged: (ReaderAppearanceConfig) -> Unit = {},
     onToggleReaderDayNight: (() -> Unit)? = null,
@@ -1708,6 +1709,7 @@ fun AdaptiveMainScaffold(
                                                 onReaderAppearanceChanged = onReaderAppearanceChanged,
                                                 onReaderCustomFontPathChanged = onReaderCustomFontPathChanged,
                                                 onReaderCustomBackgroundPathChanged = onReaderCustomBackgroundPathChanged,
+                                                onReaderTextJustifyChanged = onReaderTextJustifyChanged,
                                                 onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
                                                 ttsPreferencesActions = ttsPreferencesActions,
                                                 database = database,
@@ -1890,6 +1892,7 @@ fun AdaptiveMainScaffold(
                                                     onReaderAppearanceChanged = onReaderAppearanceChanged,
                                                     onReaderCustomFontPathChanged = onReaderCustomFontPathChanged,
                                                     onReaderCustomBackgroundPathChanged = onReaderCustomBackgroundPathChanged,
+                                                    onReaderTextJustifyChanged = onReaderTextJustifyChanged,
                                                     onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
                                                     ttsPreferencesActions = ttsPreferencesActions,
                                                     database = database,
@@ -2186,6 +2189,14 @@ fun AdaptiveMainScaffold(
                                     )
                                     onReaderColumnModeChanged(mode)
                                 },
+                                onReaderTextJustifyChanged = { enabled ->
+                                    org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                        setting = "text_justify",
+                                        value = enabled.toString(),
+                                        source = "profile_reader_settings",
+                                    )
+                                    onReaderTextJustifyChanged(enabled)
+                                },
                                 ttsPreferencesActions = ttsPreferencesActions,
                                 onBeforeTtsPreviewSpeak = {
                                     ttsPlaybackCoordinator?.pauseForAudition()
@@ -2354,6 +2365,14 @@ fun AdaptiveMainScaffold(
                                             source = "in_reader_sheet",
                                         )
                                         onReaderColumnModeChanged(mode)
+                                    },
+                                    onReaderTextJustifyChanged = { enabled ->
+                                        org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
+                                            setting = "text_justify",
+                                            value = enabled.toString(),
+                                            source = "in_reader_sheet",
+                                        )
+                                        onReaderTextJustifyChanged(enabled)
                                     },
                                     onScreenOrientationModeSelected = { mode ->
                                         org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
@@ -2810,6 +2829,7 @@ private fun MainDestinationBody(
     onReaderAppearanceChanged: (ReaderAppearanceConfig) -> Unit = {},
     onReaderCustomFontPathChanged: (String) -> Unit,
     onReaderCustomBackgroundPathChanged: (String) -> Unit,
+    onReaderTextJustifyChanged: (Boolean) -> Unit = {},
     onVolumeKeyPagingChanged: (Boolean) -> Unit,
     ttsPreferencesActions: TtsPreferencesActions,
     database: Wenku8Database?,
@@ -2996,6 +3016,7 @@ private fun MainDestinationBody(
             onReaderAppearanceChanged = onReaderAppearanceChanged,
             onReaderCustomFontPathChanged = onReaderCustomFontPathChanged,
             onReaderCustomBackgroundPathChanged = onReaderCustomBackgroundPathChanged,
+            onReaderTextJustifyChanged = onReaderTextJustifyChanged,
             onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
             ttsPreferencesActions = ttsPreferencesActions,
             userSessionRepository = userSessionRepository,

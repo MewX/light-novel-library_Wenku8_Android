@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.Contrast
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.FormatAlignJustify
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Policy
 import androidx.compose.material.icons.outlined.Restore
@@ -496,6 +497,7 @@ fun ProfileSettingsSubscreen(
     onReaderAppearanceChanged: (ReaderAppearanceConfig) -> Unit = {},
     onReaderCustomFontPathChanged: (String) -> Unit,
     onReaderCustomBackgroundPathChanged: (String) -> Unit = {},
+    onReaderTextJustifyChanged: (Boolean) -> Unit = {},
     onVolumeKeyPagingChanged: (Boolean) -> Unit,
     onScreenOrientationModeSelected: (AppScreenOrientationMode) -> Unit = {},
     onReaderColumnModeChanged: (ReaderColumnMode) -> Unit = {},
@@ -605,6 +607,7 @@ fun ProfileSettingsSubscreen(
                         onOpenCaptionCalibration = { isCaptionCalibrationOpen = true },
                         onOpenAppearanceStudio = { isAppearanceStudioOpen = true },
                         onCustomFontPathChanged = onReaderCustomFontPathChanged,
+                        onTextJustifyChanged = onReaderTextJustifyChanged,
                         onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
                         onReaderColumnModeChanged = onReaderColumnModeChanged,
                         modifier = containerModifier,
@@ -885,6 +888,7 @@ private fun ReaderTypographySettingsBody(
     onOpenCaptionCalibration: () -> Unit = {},
     onOpenAppearanceStudio: () -> Unit = {},
     onCustomFontPathChanged: (String) -> Unit,
+    onTextJustifyChanged: (Boolean) -> Unit = {},
     onVolumeKeyPagingChanged: (Boolean) -> Unit,
     onReaderColumnModeChanged: (ReaderColumnMode) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -1002,6 +1006,7 @@ private fun ReaderTypographySettingsBody(
                     fontSizeSp = preferences.readerFontSizeSp,
                     lineDistanceDp = preferences.readerLineDistanceDp,
                     density = LocalDensity.current,
+                    justifyText = preferences.readerTextJustifyEnabled,
                 ).copy(fontFamily = previewFontFamily)
                 val minPreviewContentWidth = maxOf(64.dp, (preferences.readerFontSizeSp.coerceAtLeast(8) * 3).dp)
                 val maxSafePreviewHorizontalPadding = ((maxWidth - minPreviewContentWidth) * 0.5f).coerceAtLeast(10.dp)
@@ -1024,6 +1029,7 @@ private fun ReaderTypographySettingsBody(
                             text = paragraph,
                             style = previewBodyStyle,
                             color = previewPalette.primaryInkColor,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
@@ -1209,6 +1215,19 @@ private fun ReaderTypographySettingsBody(
                         }
                     }
                 }
+            }
+
+            item(key = "reader_text_justify") {
+                ProfileSegmentedSwitchRow(
+                    index = 0,
+                    count = 1,
+                    icon = Icons.Outlined.FormatAlignJustify,
+                    title = stringResource(R.string.reader_text_justify_title),
+                    subtitle = stringResource(R.string.reader_text_justify_desc),
+                    checked = preferences.readerTextJustifyEnabled,
+                    onCheckedChange = onTextJustifyChanged,
+                    switchTestTag = ProfileStudioTestTags.TEXT_JUSTIFY_SWITCH,
+                )
             }
 
             item(key = "reader_caption_layout") {

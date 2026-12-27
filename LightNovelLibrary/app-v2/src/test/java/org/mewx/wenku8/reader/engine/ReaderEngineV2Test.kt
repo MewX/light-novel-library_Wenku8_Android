@@ -173,7 +173,7 @@ class ReaderEngineV2Test {
         )
 
         val paginator = StaticLayoutPaginator(lineBreaker = DeterministicCellLineBreaker)
-        val config = ReaderLayoutConfig(
+        val defaultConfig = ReaderLayoutConfig(
             viewportWidthPx = 240,
             viewportHeightPx = 900,
             fontSizePx = 20f,
@@ -181,14 +181,16 @@ class ReaderEngineV2Test {
             paragraphDistancePx = 16f,
             pageEdgeDistancePx = 20f, // contentWidthPx = 200 -> exactly 10 CJK cells max per line
         )
+        assertFalse("Justification must default to off (#284)", defaultConfig.justifyText)
 
-        val layout = paginator.paginate(ast, config)
-        val textLines = layout.pages
+        // 1. Default (justifyText = false): Kinsoku is strictly enforced while extra letter spacing stays 0f.
+        val unjustifiedLayout = paginator.paginate(ast, defaultConfig)
+        val unjustifiedLines = unjustifiedLayout.pages
             .flatMap { it.elements }
             .filterIsInstance<ReaderPageElement.TextLine>()
 
-        assertTrue(textLines.size >= 5)
-        for (line in textLines) {
+        assertTrue(unjustifiedLines.size >= 5)
+        for (line in unjustifiedLines) {
             if (!line.isParagraphFirstLine) {
                 val firstChar = line.text.first()
                 assertFalse(
@@ -203,12 +205,127 @@ class ReaderEngineV2Test {
                     StaticLayoutPaginator.isForbiddenLineEndChar(lastChar),
                 )
             }
+            assertEquals(
+                "Unjustified line '${line.text}' must keep 0f extraLetterSpacingPx",
+                0f,
+                line.extraLetterSpacingPx,
+                0.0001f,
+            )
         }
 
-        // At least one Kinsoku-pulled wrapped line must carry positive CJK justification letter spacing,
-        // whereas paragraph-ending lines must never be justified (`0f`).
-        assertTrue(textLines.any { !it.isParagraphLastLine && it.extraLetterSpacingPx > 0f })
-        assertTrue(textLines.filter { it.isParagraphLastLine }.all { it.extraLetterSpacingPx == 0f })
+        // 2. Opt-in justification (justifyText = true): preserves identical line breaks & page count,
+        // distributes trailing slack across visible content gaps (excluding leading \u3000\u3000
+        // paragraph indentation), and keeps paragraph-ending lines unjustified.
+        val justifiedLayout = paginator.paginate(ast, defaultConfig.copy(justifyText = true))
+        val justifiedLines = justifiedLayout.pages
+            .flatMap { it.elements }
+            .filterIsInstance<ReaderPageElement.TextLine>()
+
+        assertEquals(unjustifiedLayout.pages.size, justifiedLayout.pages.size)
+        assertEquals(unjustifiedLines.map { it.text }, justifiedLines.map { it.text })
+        assertTrue(justifiedLines.any { !it.isParagraphLastLine && it.extraLetterSpacingPx > 0f })
+        assertTrue(justifiedLines.filter { it.isParagraphLastLine }.all { it.extraLetterSpacingPx == 0f })
+
+        val justifiedFirstLine = justifiedLines.first {
+            it.isParagraphFirstLine && !it.isParagraphLastLine && it.text.startsWith("\u3000\u3000") && it.extraLetterSpacingPx > 0f
+        }
+        val contentCharCount = justifiedFirstLine.text.length - 2
+        val expectedSlackPx = defaultConfig.singleColumnWidthPx.toFloat() - (justifiedFirstLine.text.length * 20f)
+        val expectedExtraSpacing = (expectedSlackPx / (contentCharCount - 1).toFloat())
+            .coerceIn(0f, 20f * 0.28f)
+        assertEquals(
+            "First-line justification must distribute slack across visible content chars without stretching leading \\u3000\\u3000",
+            expectedExtraSpacing,
+            justifiedFirstLine.extraLetterSpacingPx,
+            0.01f,
+        )
+    }
+
+    @Test
+    fun chapterWindowBuffer_togglingJustifyTextReflowsInMemoryAndPreservesAnchorAndPageCount(): Unit = runBlocking {
+        val aid = 7001
+        val vid = 7010
+        val cid = 7011
+        val longBody = buildString {
+            append("第一卷 对齐测试\n")
+            repeat(22) { idx ->
+                append("第${idx + 1}段一二三四五六七八。」九十甲乙丙丁戊「己庚辛壬！」用来验证两端对齐切换前后页码与锚点保持不变。\n")
+            }
+        }
+        database.novelDao().upsertNovel(NovelEntity(aid = aid, title = "对齐测试轻小说"))
+        tocSyncRepository.syncNovelIndexAtomically(
+            aid = aid,
+            language = Wenku8API.AppLanguage.SC,
+            requestStartedAtMs = 2_000L,
+            parsedVolumes = listOf(
+                ParsedVolumeToc(
+                    vid = vid,
+                    volumeTitle = "第一卷",
+                    chapters = listOf(ParsedChapterToc(cid = cid, chapterTitle = "对齐测试")),
+                ),
+            ),
+        )
+        database.chapterContentDao().upsertChapterContent(
+            ChapterContentEntity(
+                cid = cid,
+                aid = aid,
+                contentLang = "SC",
+                contentText = longBody,
+                byteLength = longBody.toByteArray().size,
+                imageUrlsJson = "[]",
+                imageCount = 0,
+                sha256Checksum = DigestUtils.sha256Hex(longBody),
+                downloadedAtMs = 1_000L,
+            ),
+        )
+
+        val buffer = ChapterWindowBuffer(
+            aid = aid,
+            appLanguageProvider = { Wenku8API.AppLanguage.SC },
+            tocDao = database.tocDao(),
+            chapterContentDao = database.chapterContentDao(),
+            catalogGateway = fakeGateway,
+            novelTocSyncRepository = tocSyncRepository,
+            paginator = StaticLayoutPaginator(lineBreaker = DeterministicCellLineBreaker),
+            scope = testScope,
+            ioDispatcher = Dispatchers.Unconfined,
+            computeDispatcher = Dispatchers.Unconfined,
+        )
+        val baseConfig = ReaderLayoutConfig(
+            viewportWidthPx = 280,
+            viewportHeightPx = 360,
+            fontSizePx = 20f,
+            lineDistancePx = 8f,
+            paragraphDistancePx = 14f,
+            pageEdgeDistancePx = 20f,
+            justifyText = false,
+        )
+
+        buffer.openChapter(cid = cid, initialAnchor = ReadingAnchor(), layoutConfig = baseConfig)
+        val initialSnap = buffer.snapshotFlow.value
+        assertTrue("Expected multi-page chapter", initialSnap.currentPageCount >= 3)
+
+        buffer.onVirtualPageSettled(initialSnap.prevPageCount + 1)
+        val midSnap = buffer.snapshotFlow.value
+        val anchorBeforeToggle = midSnap.activeReaderPage?.startAnchor
+        assertNotNull(anchorBeforeToggle)
+        val initialLines = (midSnap.currentSlot as ChapterWindowSlot.Loaded)
+            .layout.pages.flatMap { it.elements }.filterIsInstance<ReaderPageElement.TextLine>()
+        assertTrue(initialLines.all { it.extraLetterSpacingPx == 0f })
+
+        val justifiedSnap = buffer.updateLayoutConfig(baseConfig.copy(justifyText = true))
+        assertEquals(midSnap.currentPageCount, justifiedSnap.currentPageCount)
+        assertEquals(anchorBeforeToggle, justifiedSnap.activeReaderPage?.startAnchor)
+        val justifiedLines = (justifiedSnap.currentSlot as ChapterWindowSlot.Loaded)
+            .layout.pages.flatMap { it.elements }.filterIsInstance<ReaderPageElement.TextLine>()
+        assertTrue(justifiedLines.any { !it.isParagraphLastLine && it.extraLetterSpacingPx > 0f })
+
+        val revertedSnap = buffer.updateLayoutConfig(baseConfig.copy(justifyText = false))
+        assertEquals(midSnap.currentPageCount, revertedSnap.currentPageCount)
+        assertEquals(anchorBeforeToggle, revertedSnap.activeReaderPage?.startAnchor)
+        val revertedLines = (revertedSnap.currentSlot as ChapterWindowSlot.Loaded)
+            .layout.pages.flatMap { it.elements }.filterIsInstance<ReaderPageElement.TextLine>()
+        assertTrue(revertedLines.all { it.extraLetterSpacingPx == 0f })
     }
 
     @Test

@@ -94,7 +94,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -1212,6 +1211,7 @@ internal fun ReaderAppearanceFullscreenStudioOverlay(
                 fontSizeSp = preferences.readerFontSizeSp,
                 lineDistanceDp = preferences.readerLineDistanceDp,
                 density = density,
+                justifyText = preferences.readerTextJustifyEnabled,
             ).copy(fontFamily = previewFontFamily)
 
             Box(
@@ -1240,7 +1240,6 @@ internal fun ReaderAppearanceFullscreenStudioOverlay(
                             text = paragraph,
                             color = palette.primaryInkColor,
                             style = bodyStyle,
-                            textAlign = TextAlign.Justify,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
