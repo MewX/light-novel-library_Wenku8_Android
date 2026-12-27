@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -47,6 +48,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -107,6 +110,7 @@ import org.mewx.wenku8.data.donor.DonorVisualTier
 import org.mewx.wenku8.data.donor.RenewLeaseOutcome
 import org.mewx.wenku8.data.donor.RequestOtpOutcome
 import org.mewx.wenku8.data.donor.VerifyOtpOutcome
+import org.mewx.wenku8.data.local.preferences.DonorBadgeNotificationMode
 import org.mewx.wenku8.ui.components.TooltipIconButton
 import org.mewx.wenku8.ui.components.Wenku8ModalBottomSheet
 import org.mewx.wenku8.ui.theme.LocalEinkMode
@@ -128,6 +132,10 @@ object DonorProfileTestTags {
     const val SERVER_COUNT_TEXT = "donor_server_count_text"
     const val HIDE_ADS_SWITCH = "donor_hide_ads_switch"
     const val IN_APP_UPDATE_SWITCH = "donor_in_app_update_switch"
+    const val BADGE_MODE_DROPDOWN_BUTTON = "donor_badge_mode_dropdown_button"
+    const val BADGE_MODE_OPTION_DEFAULT = "donor_badge_mode_option_default"
+    const val BADGE_MODE_OPTION_SHOW_ONCE = "donor_badge_mode_option_show_once"
+    const val BADGE_MODE_OPTION_OFF = "donor_badge_mode_option_off"
     const val REFRESH_BUTTON = "donor_refresh_button"
     const val REFRESH_FEEDBACK_TEXT = "donor_refresh_feedback_text"
     const val LOGOUT_BUTTON = "donor_logout_button"
@@ -742,6 +750,8 @@ fun DonorHonorCard(
     showInAppUpdateOption: Boolean = false,
     inAppUpdateEnabled: Boolean = true,
     onInAppUpdateChanged: (Boolean) -> Unit = {},
+    badgeNotificationMode: DonorBadgeNotificationMode = DonorBadgeNotificationMode.DEFAULT,
+    onBadgeNotificationModeChanged: (DonorBadgeNotificationMode) -> Unit = {},
 ) {
     val isEink = LocalEinkMode.current
     val scope = rememberCoroutineScope()
@@ -1050,7 +1060,7 @@ fun DonorHonorCard(
                     )
                     .padding(
                         horizontal = 14.dp,
-                        vertical = if (showDirectUpdateToggle) 4.dp else 8.dp,
+                        vertical = 4.dp,
                     ),
             ) {
                 DonorControlDockToggleRow(
@@ -1078,7 +1088,7 @@ fun DonorHonorCard(
                     secondaryTextColor = secondaryTextColor,
                     accentGold = palette.accentGold,
                     isEink = isEink,
-                    rowVerticalPadding = if (showDirectUpdateToggle) 6.dp else 2.dp,
+                    rowVerticalPadding = 6.dp,
                 )
 
                 if (showDirectUpdateToggle) {
@@ -1105,6 +1115,20 @@ fun DonorHonorCard(
                         rowVerticalPadding = 6.dp,
                     )
                 }
+
+                HorizontalDivider(
+                    thickness = 0.75.dp,
+                    color = if (isEink) Color.Black.copy(alpha = 0.35f) else palette.dockBorder,
+                )
+                DonorControlDockBadgeModeRow(
+                    selectedMode = badgeNotificationMode,
+                    onModeSelected = onBadgeNotificationModeChanged,
+                    primaryTextColor = primaryTextColor,
+                    secondaryTextColor = secondaryTextColor,
+                    palette = palette,
+                    isEink = isEink,
+                    rowVerticalPadding = 6.dp,
+                )
             }
 
             refreshFeedbackResId?.let { resId ->
@@ -1309,6 +1333,136 @@ private fun DonorControlDockToggleRow(
             },
             modifier = Modifier.testTag(switchTestTag),
         )
+    }
+}
+
+@Composable
+private fun DonorControlDockBadgeModeRow(
+    selectedMode: DonorBadgeNotificationMode,
+    onModeSelected: (DonorBadgeNotificationMode) -> Unit,
+    primaryTextColor: Color,
+    secondaryTextColor: Color,
+    palette: DonorPassPalette,
+    isEink: Boolean,
+    rowVerticalPadding: Dp,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val selectedLabel = stringResource(
+        when (selectedMode) {
+            DonorBadgeNotificationMode.DEFAULT -> R.string.donor_badge_mode_option_default
+            DonorBadgeNotificationMode.SHOW_ONCE -> R.string.donor_badge_mode_option_show_once
+            DonorBadgeNotificationMode.OFF -> R.string.donor_badge_mode_option_off
+        },
+    )
+    val description = stringResource(
+        when (selectedMode) {
+            DonorBadgeNotificationMode.DEFAULT -> R.string.donor_badge_mode_desc_default
+            DonorBadgeNotificationMode.SHOW_ONCE -> R.string.donor_badge_mode_desc_show_once
+            DonorBadgeNotificationMode.OFF -> R.string.donor_badge_mode_desc_off
+        },
+    )
+    val pillShape = RoundedCornerShape(10.dp)
+    val pillAccent = if (isEink) Color.Black else palette.accentGold
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = rowVerticalPadding),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(R.string.donor_badge_mode_title),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = primaryTextColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.height(1.dp))
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.sp),
+                color = secondaryTextColor,
+            )
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Box {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(pillShape)
+                    .background(if (isEink) Color.White else palette.badgeTrayBg)
+                    .border(
+                        width = 1.dp,
+                        color = if (isEink) Color.Black else palette.badgeTrayBorder,
+                        shape = pillShape,
+                    )
+                    .clickable(
+                        role = Role.DropdownList,
+                        onClick = { menuExpanded = true },
+                    )
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag(DonorProfileTestTags.BADGE_MODE_DROPDOWN_BUTTON),
+            ) {
+                Text(
+                    text = selectedLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = pillAccent,
+                    maxLines = 1,
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+                Icon(
+                    imageVector = Icons.Outlined.ExpandMore,
+                    contentDescription = null,
+                    tint = pillAccent,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+            ) {
+                listOf(
+                    Triple(
+                        DonorBadgeNotificationMode.DEFAULT,
+                        R.string.donor_badge_mode_option_default,
+                        DonorProfileTestTags.BADGE_MODE_OPTION_DEFAULT,
+                    ),
+                    Triple(
+                        DonorBadgeNotificationMode.SHOW_ONCE,
+                        R.string.donor_badge_mode_option_show_once,
+                        DonorProfileTestTags.BADGE_MODE_OPTION_SHOW_ONCE,
+                    ),
+                    Triple(
+                        DonorBadgeNotificationMode.OFF,
+                        R.string.donor_badge_mode_option_off,
+                        DonorProfileTestTags.BADGE_MODE_OPTION_OFF,
+                    ),
+                ).forEach { (optionMode, labelRes, optionTag) ->
+                    DropdownMenuItem(
+                        text = { Text(text = stringResource(labelRes)) },
+                        trailingIcon = if (selectedMode == optionMode) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Outlined.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onModeSelected(optionMode)
+                        },
+                        modifier = Modifier.testTag(optionTag),
+                    )
+                }
+            }
+        }
     }
 }
 

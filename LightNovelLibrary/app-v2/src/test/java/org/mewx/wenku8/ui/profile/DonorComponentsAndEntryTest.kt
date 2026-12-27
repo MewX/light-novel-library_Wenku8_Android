@@ -25,6 +25,7 @@ import org.mewx.wenku8.data.donor.DonorEntryMode
 import org.mewx.wenku8.data.donor.RenewLeaseOutcome
 import org.mewx.wenku8.data.donor.RequestOtpOutcome
 import org.mewx.wenku8.data.donor.VerifyOtpOutcome
+import org.mewx.wenku8.data.local.preferences.DonorBadgeNotificationMode
 import org.mewx.wenku8.data.remote.parser.ParsedUserInfo
 import org.mewx.wenku8.data.repository.AccountSessionState
 import org.mewx.wenku8.data.repository.DailySignOutcome
@@ -34,7 +35,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "w412dp-h892dp")
 class DonorComponentsAndEntryTest {
 
     @get:Rule
@@ -505,5 +506,80 @@ class DonorComponentsAndEntryTest {
         showInAppUpdate = false
         composeRule.waitForIdle()
         assertEquals(0, composeRule.onAllNodesWithTag(DonorProfileTestTags.IN_APP_UPDATE_SWITCH).fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `DonorHonorCard badge notification mode dropdown switches all three modes across standard neutral and E-Ink themes`() {
+        var badgeMode by mutableStateOf(DonorBadgeNotificationMode.DEFAULT)
+        var entryMode by mutableStateOf(DonorEntryMode.VISIBLE)
+        var eink by mutableStateOf(false)
+        var collapsed by mutableStateOf(false)
+
+        composeRule.setContent {
+            Wenku8ExpressiveTheme(
+                themeMode = if (eink) Wenku8ThemeMode.E_INK else Wenku8ThemeMode.CLASSIC_BLUE,
+                einkModeOverride = eink,
+            ) {
+                DonorHonorCard(
+                    state = sampleVerified(serverCount = 10),
+                    hideAdsEnabled = true,
+                    entryMode = entryMode,
+                    isCollapsed = collapsed,
+                    onCollapsedChanged = { collapsed = it },
+                    onHideAdsChanged = {},
+                    showInAppUpdateOption = true,
+                    inAppUpdateEnabled = true,
+                    onInAppUpdateChanged = {},
+                    badgeNotificationMode = badgeMode,
+                    onBadgeNotificationModeChanged = { badgeMode = it },
+                    onRefreshLease = { RenewLeaseOutcome.SkippedNotDue },
+                    onLogoutConfirmed = {},
+                )
+            }
+        }
+
+        // Default state
+        composeRule.onNodeWithText("红点提示").assertIsDisplayed()
+        composeRule.onNodeWithTag(DonorProfileTestTags.BADGE_MODE_DROPDOWN_BUTTON)
+            .assertIsDisplayed()
+            .assertTextContains("默认")
+        composeRule.onNodeWithText("新公告看过即消，发现新版本后持续提醒直至更新").assertIsDisplayed()
+
+        // Switch to SHOW_ONCE
+        composeRule.onNodeWithTag(DonorProfileTestTags.BADGE_MODE_DROPDOWN_BUTTON).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(DonorProfileTestTags.BADGE_MODE_OPTION_SHOW_ONCE).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(DonorBadgeNotificationMode.SHOW_ONCE, badgeMode)
+        composeRule.onNodeWithTag(DonorProfileTestTags.BADGE_MODE_DROPDOWN_BUTTON).assertTextContains("只显示一次")
+        composeRule.onNodeWithText("新公告与每个新版本仅首次提醒一次").assertIsDisplayed()
+
+        // Switch to OFF
+        composeRule.onNodeWithTag(DonorProfileTestTags.BADGE_MODE_DROPDOWN_BUTTON).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(DonorProfileTestTags.BADGE_MODE_OPTION_OFF).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(DonorBadgeNotificationMode.OFF, badgeMode)
+        composeRule.onNodeWithTag(DonorProfileTestTags.BADGE_MODE_DROPDOWN_BUTTON).assertTextContains("完全关闭")
+        composeRule.onNodeWithText("已关闭导航栏、公告与更新红点提示").assertIsDisplayed()
+
+        // Neutral Play Store mode & E-Ink mode keep badge dropdown available and interactive
+        entryMode = DonorEntryMode.HIDDEN_GESTURE
+        eink = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(DonorProfileTestTags.BADGE_MODE_DROPDOWN_BUTTON).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(DonorProfileTestTags.BADGE_MODE_OPTION_DEFAULT).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(DonorBadgeNotificationMode.DEFAULT, badgeMode)
+        composeRule.onNodeWithTag(DonorProfileTestTags.BADGE_MODE_DROPDOWN_BUTTON).assertTextContains("默认")
+
+        // Collapsing donor card hides the dropdown cleanly
+        collapsed = true
+        composeRule.waitForIdle()
+        assertEquals(
+            0,
+            composeRule.onAllNodesWithTag(DonorProfileTestTags.BADGE_MODE_DROPDOWN_BUTTON).fetchSemanticsNodes().size,
+        )
     }
 }

@@ -751,6 +751,13 @@
     <string name="donor_in_app_update_switch_title">应用内一键更新</string>
     <string name="donor_in_app_update_on_desc">新版本支持应用内加速下载与一键安装</string>
     <string name="donor_in_app_update_off_desc">检测到更新时将打开官网浏览器下载</string>
+    <string name="donor_badge_mode_title">红点提示</string>
+    <string name="donor_badge_mode_option_default">默认</string>
+    <string name="donor_badge_mode_option_show_once">只显示一次</string>
+    <string name="donor_badge_mode_option_off">完全关闭</string>
+    <string name="donor_badge_mode_desc_default">新公告看过即消，发现新版本后持续提醒直至更新</string>
+    <string name="donor_badge_mode_desc_show_once">新公告与每个新版本仅首次提醒一次</string>
+    <string name="donor_badge_mode_desc_off">已关闭导航栏、公告与更新红点提示</string>
     <string name="donor_refresh_action">刷新贡献</string>
     <string name="donor_refresh_success">已同步最新贡献状态</string>
     <string name="donor_refresh_offline_fallback">暂无法连接服务器，将继续使用本机离线凭证</string>
