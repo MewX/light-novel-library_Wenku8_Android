@@ -118,25 +118,29 @@ class DirectAppUpdateCoordinatorTest {
             val prompt1 = coordinator.pendingAutoPrompt.value as AppUpdateAutoPrompt.DirectDownloadDialog
             assertEquals(105, prompt1.targetVersionCode)
 
-            // 2. Dismiss prompt -> persists dismissed version 105; clearing badge hides red dot
+            // 2. Dismiss prompt -> persists dismissed version 105 (auto-dialog suppressed),
+            //    while known available update stays persisted; explicit clearProfileUpdateBadge clears memory flag
             coordinator.dismissAutoPrompt(suppressForThisVersion = true)
             assertNull(coordinator.pendingAutoPrompt.value)
             assertEquals(105, prefsRepo.preferencesFlow.first().dismissedUpdateVersionCode)
+            assertEquals(105, prefsRepo.preferencesFlow.first().lastKnownAvailableUpdateVersionCode)
             coordinator.clearProfileUpdateBadge()
             assertFalse(coordinator.showProfileUpdateBadge.value)
 
-            // 3. Another silent check within 24h is throttled -> zero extra network hits
+            // 3. Another silent check within 24h is throttled (0 network hits) yet restores persistent badge
             nowMs += AppUpdateCoordinator.AUTO_CHECK_INTERVAL_MS - 1_000L
             coordinator.checkForUpdate(isUserInitiated = false)
             assertEquals(1, networkCalls)
             assertNull(coordinator.pendingAutoPrompt.value)
+            assertTrue(coordinator.showProfileUpdateBadge.value)
 
-            // 4. After 24h, same build 105 stays suppressed (no auto dialog, no badge re-trigger)
+            // 4. After 24h, same build 105 keeps auto-dialog suppressed while persistent update badge stays ON
             nowMs += 2_000L
+            coordinator.clearProfileUpdateBadge()
             coordinator.checkForUpdate(isUserInitiated = false)
             assertEquals(2, networkCalls)
             assertNull(coordinator.pendingAutoPrompt.value)
-            assertFalse(coordinator.showProfileUpdateBadge.value)
+            assertTrue(coordinator.showProfileUpdateBadge.value)
 
             // 5. After another 24h, build 106 is released -> auto dialog and badge appear again
             nowMs += AppUpdateCoordinator.AUTO_CHECK_INTERVAL_MS + 1_000L
@@ -144,8 +148,83 @@ class DirectAppUpdateCoordinatorTest {
             coordinator.checkForUpdate(isUserInitiated = false)
             assertEquals(3, networkCalls)
             assertTrue(coordinator.showProfileUpdateBadge.value)
+            assertEquals(106, prefsRepo.preferencesFlow.first().lastKnownAvailableUpdateVersionCode)
             val prompt2 = coordinator.pendingAutoPrompt.value as AppUpdateAutoPrompt.DirectDownloadDialog
             assertEquals(106, prompt2.targetVersionCode)
+        }
+
+    @Test
+    fun persistedKnownUpdateRestoresBadgeAcrossCooldownColdRestartAndSelfHealsAfterUpgrade() =
+        runTest(UnconfinedTestDispatcher()) {
+            var nowMs = 30_000_000L
+            var networkCalls = 0
+            val transport = FakeVersionTransport(
+                onGet = { url ->
+                    if (url == ServerNoticeAndUpdateRepository.UPDATE_MANIFEST_URL) {
+                        networkCalls++
+                        manifestJson(versionCode = 120, versionName = "2.4.0").toByteArray(StandardCharsets.UTF_8)
+                    } else {
+                        null
+                    }
+                },
+                onHead = { url -> HeadResourceResult(200, 12_567_147L, url) },
+            )
+            val noticeRepo = ServerNoticeAndUpdateRepository(
+                transport = transport,
+                assetRootsProvider = { emptyList() },
+                ioDispatcher = UnconfinedTestDispatcher(),
+            )
+            val prefsRepo = createPrefs(this, "direct_restart_persist")
+
+            // 1. Cold start discovers v120 (2.4.0), user dismisses auto-dialog without updating
+            val firstSession = DirectAppUpdateCoordinator(
+                serverNoticeAndUpdateRepository = noticeRepo,
+                userPreferencesRepository = prefsRepo,
+                coordinatorScope = backgroundScope,
+                ioDispatcher = UnconfinedTestDispatcher(),
+                currentVersionCode = 115,
+                clockEpochMs = { nowMs },
+            )
+            firstSession.checkForUpdate(isUserInitiated = false)
+            firstSession.dismissAutoPrompt(suppressForThisVersion = true)
+            assertEquals(1, networkCalls)
+            assertEquals(120, prefsRepo.preferencesFlow.first().lastKnownAvailableUpdateVersionCode)
+            assertEquals("2.4.0", prefsRepo.preferencesFlow.first().lastKnownAvailableUpdateVersionName)
+            assertTrue(firstSession.showProfileUpdateBadge.value)
+
+            // 2. Process killed & restarted 1 hour later (still inside 24h cooldown):
+            //    zero network hits, yet badge AND UpdateAvailable UI state restore immediately!
+            nowMs += 3_600_000L
+            val restartedSession = DirectAppUpdateCoordinator(
+                serverNoticeAndUpdateRepository = noticeRepo,
+                userPreferencesRepository = prefsRepo,
+                coordinatorScope = backgroundScope,
+                ioDispatcher = UnconfinedTestDispatcher(),
+                currentVersionCode = 115,
+                clockEpochMs = { nowMs },
+            )
+            assertTrue(restartedSession.showProfileUpdateBadge.value)
+            val restoredState = restartedSession.uiState.value as AppUpdateUiState.UpdateAvailable
+            assertEquals(120, restoredState.targetVersionCode)
+            assertEquals("2.4.0", restoredState.versionName)
+            restartedSession.checkForUpdate(isUserInitiated = false)
+            assertEquals(1, networkCalls)
+            assertNull(restartedSession.pendingAutoPrompt.value)
+            assertTrue(restartedSession.showProfileUpdateBadge.value)
+
+            // 3. User installs v120 -> next startup self-heals persisted known version and turns badge OFF!
+            val upgradedSession = DirectAppUpdateCoordinator(
+                serverNoticeAndUpdateRepository = noticeRepo,
+                userPreferencesRepository = prefsRepo,
+                coordinatorScope = backgroundScope,
+                ioDispatcher = UnconfinedTestDispatcher(),
+                currentVersionCode = 120,
+                clockEpochMs = { nowMs },
+            )
+            assertFalse(upgradedSession.showProfileUpdateBadge.value)
+            assertEquals(AppUpdateUiState.Idle, upgradedSession.uiState.value)
+            assertEquals(0, prefsRepo.preferencesFlow.first().lastKnownAvailableUpdateVersionCode)
+            assertEquals("", prefsRepo.preferencesFlow.first().lastKnownAvailableUpdateVersionName)
         }
 
     @Test

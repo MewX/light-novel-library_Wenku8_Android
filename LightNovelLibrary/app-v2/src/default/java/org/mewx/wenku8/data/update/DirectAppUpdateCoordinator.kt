@@ -22,6 +22,7 @@ import kotlinx.coroutines.withContext
 import org.mewx.wenku8.BuildConfig
 import org.mewx.wenku8.R
 import org.mewx.wenku8.data.local.preferences.UserPreferencesRepository
+import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.data.remote.diagnostics.AutoRoutingModeState
 import org.mewx.wenku8.data.remote.diagnostics.RelayRouteController
 import org.mewx.wenku8.data.repository.AppUpdateReleaseInfo
@@ -136,8 +137,9 @@ class DirectAppUpdateCoordinator(
     private val hasCleanedStaleOnStartup = AtomicBoolean(false)
 
     init {
-        if (platformBridge != null) {
-            coordinatorScope.launch(ioDispatcher) {
+        coordinatorScope.launch(ioDispatcher) {
+            reconcileKnownUpdateFromPreferences()
+            if (platformBridge != null) {
                 reconcileDiskState(allowAutoInstallFromPendingMarker = false)
             }
         }
@@ -166,6 +168,7 @@ class DirectAppUpdateCoordinator(
             if (prefs.lastAutoUpdateCheckEpochMs > 0L &&
                 nowMs - prefs.lastAutoUpdateCheckEpochMs in 0L until AppUpdateCoordinator.AUTO_CHECK_INTERVAL_MS
             ) {
+                reconcileKnownUpdateFromPreferences(prefs)
                 return
             }
 
@@ -183,6 +186,10 @@ class DirectAppUpdateCoordinator(
                     }
                     userPreferencesRepository.recordAutoUpdateCheck(nowMs)
                     val release = result.releaseInfo
+                    userPreferencesRepository.recordKnownAvailableUpdate(
+                        versionCode = result.latestVersionCode,
+                        versionName = release?.versionName,
+                    )
                     cachedReleaseInfo = release
                     val canDownloadInApp = canPerformInAppDownload(release)
                     _uiState.value = buildUpdateAvailableState(
@@ -192,8 +199,9 @@ class DirectAppUpdateCoordinator(
                         release = release,
                         supportsInAppDownload = canDownloadInApp,
                     )
+                    // Keep update badge lit persistently until upgraded (decoupled from auto-dialog suppression).
+                    _showProfileUpdateBadge.value = true
                     if (result.latestVersionCode > prefs.dismissedUpdateVersionCode) {
-                        _showProfileUpdateBadge.value = true
                         _pendingAutoPrompt.value = buildDirectDialogPrompt(
                             currentCode = result.currentVersionCode,
                             targetCode = result.latestVersionCode,
@@ -206,10 +214,12 @@ class DirectAppUpdateCoordinator(
 
                 is AppVersionCheckResult.UpToDate -> {
                     userPreferencesRepository.recordAutoUpdateCheck(nowMs)
+                    userPreferencesRepository.clearKnownAvailableUpdate()
                     _showProfileUpdateBadge.value = false
                 }
 
                 AppVersionCheckResult.NetworkOrParseFailure -> {
+                    reconcileKnownUpdateFromPreferences(prefs)
                     // Silent cold-start checks swallow transient failures without burning cooldown.
                     // If Auto-Optimize is ON and no Cloudflare edge IP was active yet, arm a
                     // one-shot retry as soon as OptimizedRouteActive becomes ready!
@@ -245,6 +255,10 @@ class DirectAppUpdateCoordinator(
             is AppVersionCheckResult.UpdateAvailable -> {
                 val release = result.releaseInfo
                 cachedReleaseInfo = release
+                userPreferencesRepository.recordKnownAvailableUpdate(
+                    versionCode = result.latestVersionCode,
+                    versionName = release?.versionName,
+                )
                 // If user already downloaded this exact (or newer) version, keep ReadyToInstall!
                 if (isInAppDownloadEligible() &&
                     previousReadyApk != null &&
@@ -265,6 +279,7 @@ class DirectAppUpdateCoordinator(
                     release = release,
                     supportsInAppDownload = canDownloadInApp,
                 )
+                _showProfileUpdateBadge.value = true
                 _pendingAutoPrompt.value = buildDirectDialogPrompt(
                     currentCode = result.currentVersionCode,
                     targetCode = result.latestVersionCode,
@@ -276,6 +291,7 @@ class DirectAppUpdateCoordinator(
 
             is AppVersionCheckResult.UpToDate -> {
                 cachedReleaseInfo = null
+                userPreferencesRepository.clearKnownAvailableUpdate()
                 _uiState.value = AppUpdateUiState.UpToDate(result.currentVersionCode)
                 _showProfileUpdateBadge.value = false
                 _pendingAutoPrompt.value = null
@@ -452,6 +468,12 @@ class DirectAppUpdateCoordinator(
             (cached == null || cached.supportsInAppDownload)
 
         _showProfileUpdateBadge.value = true
+        coordinatorScope.launch(ioDispatcher) {
+            userPreferencesRepository.recordKnownAvailableUpdate(
+                versionCode = targetCode,
+                versionName = minVersionName ?: cached?.versionName,
+            )
+        }
         if (_uiState.value !is AppUpdateUiState.Downloading && _uiState.value !is AppUpdateUiState.ReadyToInstall) {
             _uiState.value = buildUpdateAvailableState(
                 currentCode = currentVersionCode,
@@ -475,6 +497,11 @@ class DirectAppUpdateCoordinator(
 
     override fun onServerUpdateHint(minVersionCode: Int?) {
         _showProfileUpdateBadge.value = true
+        if (minVersionCode != null && minVersionCode > currentVersionCode) {
+            coordinatorScope.launch(ioDispatcher) {
+                userPreferencesRepository.recordKnownAvailableUpdate(versionCode = minVersionCode)
+            }
+        }
         if (_uiState.value is AppUpdateUiState.Idle || _uiState.value is AppUpdateUiState.UpToDate) {
             val targetCode = (minVersionCode ?: (currentVersionCode + 1)).coerceAtLeast(currentVersionCode + 1)
             val cached = cachedReleaseInfo
@@ -652,6 +679,46 @@ class DirectAppUpdateCoordinator(
         }
     }
 
+    private suspend fun reconcileKnownUpdateFromPreferences() {
+        val prefs = userPreferencesRepository.preferencesFlow.first()
+        reconcileKnownUpdateFromPreferences(prefs)
+    }
+
+    private suspend fun reconcileKnownUpdateFromPreferences(prefs: Wenku8UserPreferences) {
+        val knownCode = prefs.lastKnownAvailableUpdateVersionCode
+        if (knownCode <= 0) return
+        if (knownCode <= currentVersionCode) {
+            // App has been upgraded to (or past) the previously known release -> clear persisted flag.
+            userPreferencesRepository.clearKnownAvailableUpdate()
+            if (_uiState.value !is AppUpdateUiState.ReadyToInstall &&
+                _uiState.value !is AppUpdateUiState.Downloading
+            ) {
+                _showProfileUpdateBadge.value = false
+            }
+            return
+        }
+        _showProfileUpdateBadge.value = true
+        if (_uiState.value is AppUpdateUiState.Idle) {
+            val cached = cachedReleaseInfo?.takeIf { it.versionCode >= knownCode }
+            val supportsInApp = if (cached != null) {
+                canPerformInAppDownload(cached)
+            } else {
+                isInAppDownloadEligible() && apkDownloader != null && platformBridge != null
+            }
+            _uiState.value = AppUpdateUiState.UpdateAvailable(
+                currentVersionCode = currentVersionCode,
+                targetVersionCode = cached?.versionCode ?: knownCode,
+                isPlayStoreManaged = false,
+                downloadPageUrl = cached?.releasePageUrl ?: ServerNoticeAndUpdateRepository.BLOG_DOWNLOAD_URL,
+                versionName = cached?.versionName ?: prefs.lastKnownAvailableUpdateVersionName.ifBlank { null },
+                sizeBytes = cached?.sizeBytes,
+                releaseNotesSc = cached?.releaseNotesSc,
+                releaseNotesTc = cached?.releaseNotesTc,
+                supportsInAppDownload = supportsInApp,
+            )
+        }
+    }
+
     private suspend fun reconcileDiskState(allowAutoInstallFromPendingMarker: Boolean) {
         val bridge = platformBridge ?: return
         withContext(ioDispatcher) {
@@ -803,7 +870,8 @@ class DirectAppUpdateCoordinator(
             val supportsInApp = if (cached != null) {
                 canPerformInAppDownload(cached)
             } else {
-                _pendingAutoPrompt.value is AppUpdateAutoPrompt.RequiredUpgradeDialog &&
+                (_pendingAutoPrompt.value is AppUpdateAutoPrompt.RequiredUpgradeDialog ||
+                    currentUi.targetVersionCode > currentVersionCode) &&
                     apkDownloader != null &&
                     platformBridge != null
             }

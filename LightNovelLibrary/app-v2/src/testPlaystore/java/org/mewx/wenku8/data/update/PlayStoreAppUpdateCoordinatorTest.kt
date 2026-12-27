@@ -71,6 +71,8 @@ class PlayStoreAppUpdateCoordinatorTest {
             val coordinator = PlayStoreAppUpdateCoordinator(
                 appUpdateManager = fakeManager,
                 userPreferencesRepository = prefsRepo,
+                coordinatorScope = backgroundScope,
+                ioDispatcher = UnconfinedTestDispatcher(),
                 currentVersionCode = 101,
                 clockEpochMs = { nowMs },
             )
@@ -117,12 +119,13 @@ class PlayStoreAppUpdateCoordinatorTest {
             assertEquals(AppUpdateUiState.ReadyToInstall, coordinator.uiState.value)
             assertTrue(coordinator.showProfileUpdateBadge.value)
 
-            // 5. Complete update triggers Play install splash screen -> INSTALLED resets state
+            // 5. Complete update triggers Play install splash screen -> INSTALLED resets state & persisted version
             coordinator.completeUpdate()
             assertTrue(fakeManager.isInstallSplashScreenVisible)
             fakeManager.installCompletes()
             assertEquals(AppUpdateUiState.Idle, coordinator.uiState.value)
             assertFalse(coordinator.showProfileUpdateBadge.value)
+            assertEquals(0, prefsRepo.preferencesFlow.first().lastKnownAvailableUpdateVersionCode)
 
             coordinator.dispose()
         }
@@ -138,6 +141,8 @@ class PlayStoreAppUpdateCoordinatorTest {
             val coordinator = PlayStoreAppUpdateCoordinator(
                 appUpdateManager = fakeManager,
                 userPreferencesRepository = prefsRepo,
+                coordinatorScope = backgroundScope,
+                ioDispatcher = UnconfinedTestDispatcher(),
                 currentVersionCode = 101,
                 clockEpochMs = { nowMs },
             )
@@ -151,12 +156,14 @@ class PlayStoreAppUpdateCoordinatorTest {
             assertEquals(109, prefsRepo.preferencesFlow.first().dismissedUpdateVersionCode)
             assertTrue(coordinator.uiState.value is AppUpdateUiState.UpdateAvailable)
 
-            // After 24h cooldown, silent check does NOT re-pop Play sheet for dismissed version 109
+            // After 24h cooldown, silent check does NOT re-pop Play sheet for dismissed version 109,
+            // while the persistent update badge stays ON until the user updates
             nowMs += AppUpdateCoordinator.AUTO_CHECK_INTERVAL_MS + 1_000L
             coordinator.clearProfileUpdateBadge()
             coordinator.checkForUpdate(isUserInitiated = false)
             assertNull(coordinator.pendingAutoPrompt.value)
-            assertFalse(coordinator.showProfileUpdateBadge.value)
+            assertTrue(coordinator.showProfileUpdateBadge.value)
+            assertEquals(109, prefsRepo.preferencesFlow.first().lastKnownAvailableUpdateVersionCode)
 
             // Manual check bypasses suppression and requests a fresh AppUpdateInfo
             coordinator.checkForUpdate(isUserInitiated = true)
@@ -258,6 +265,59 @@ class PlayStoreAppUpdateCoordinatorTest {
             assertNull(prompt.downloadPageUrl)
 
             coordinator.dispose()
+        }
+
+    @Test
+    fun persistedKnownUpdateRestoresOfflineWithinCooldownAndSelfHealsOnUpgrade() =
+        runTest(UnconfinedTestDispatcher()) {
+            val fakeManager = FakeAppUpdateManager(ApplicationProvider.getApplicationContext()).apply {
+                setUpdateAvailable(112, AppUpdateType.FLEXIBLE)
+            }
+            val prefsRepo = createPrefs(this, "play_restart_persist")
+            var nowMs = 40_000_000L
+
+            val firstSession = PlayStoreAppUpdateCoordinator(
+                appUpdateManager = fakeManager,
+                userPreferencesRepository = prefsRepo,
+                coordinatorScope = backgroundScope,
+                ioDispatcher = UnconfinedTestDispatcher(),
+                currentVersionCode = 105,
+                clockEpochMs = { nowMs },
+            )
+            firstSession.checkForUpdate(isUserInitiated = false)
+            assertEquals(112, prefsRepo.preferencesFlow.first().lastKnownAvailableUpdateVersionCode)
+            assertTrue(firstSession.showProfileUpdateBadge.value)
+
+            // Cold restart offline within 24h cooldown restores Play UpdateAvailable + badge
+            nowMs += 3_600_000L
+            val offlineRestart = PlayStoreAppUpdateCoordinator(
+                appUpdateManager = FailingAppUpdateManager(),
+                userPreferencesRepository = prefsRepo,
+                coordinatorScope = backgroundScope,
+                ioDispatcher = UnconfinedTestDispatcher(),
+                currentVersionCode = 105,
+                clockEpochMs = { nowMs },
+            )
+            assertTrue(offlineRestart.showProfileUpdateBadge.value)
+            val restored = offlineRestart.uiState.value as AppUpdateUiState.UpdateAvailable
+            assertEquals(112, restored.targetVersionCode)
+            assertTrue(restored.isPlayStoreManaged)
+            assertNull(restored.downloadPageUrl)
+            offlineRestart.checkForUpdate(isUserInitiated = false)
+            assertTrue(offlineRestart.showProfileUpdateBadge.value)
+
+            // Once upgraded to build 112, next startup clears persisted known update & badge
+            val upgradedSession = PlayStoreAppUpdateCoordinator(
+                appUpdateManager = FailingAppUpdateManager(),
+                userPreferencesRepository = prefsRepo,
+                coordinatorScope = backgroundScope,
+                ioDispatcher = UnconfinedTestDispatcher(),
+                currentVersionCode = 112,
+                clockEpochMs = { nowMs },
+            )
+            assertFalse(upgradedSession.showProfileUpdateBadge.value)
+            assertEquals(AppUpdateUiState.Idle, upgradedSession.uiState.value)
+            assertEquals(0, prefsRepo.preferencesFlow.first().lastKnownAvailableUpdateVersionCode)
         }
 
     private class FailingAppUpdateManager : AppUpdateManager {

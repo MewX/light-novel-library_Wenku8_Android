@@ -19,7 +19,6 @@ object ChannelAppUpdateFactory {
         @Suppress("UNUSED_PARAMETER")
         serverNoticeAndUpdateRepository: ServerNoticeAndUpdateRepository,
         userPreferencesRepository: UserPreferencesRepository,
-        @Suppress("UNUSED_PARAMETER")
         applicationScope: CoroutineScope,
         @Suppress("UNUSED_PARAMETER")
         directGetCallFactory: Call.Factory,
@@ -30,5 +29,6 @@ object ChannelAppUpdateFactory {
     ): AppUpdateCoordinator = PlayStoreAppUpdateCoordinator(
         appUpdateManager = AppUpdateManagerFactory.create(context.applicationContext),
         userPreferencesRepository = userPreferencesRepository,
+        coordinatorScope = applicationScope,
     )
 }

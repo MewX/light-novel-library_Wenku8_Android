@@ -13,12 +13,18 @@ import com.google.android.play.core.install.model.InstallStatus
 import com.google.android.play.core.install.model.UpdateAvailability
 import com.google.android.play.core.ktx.requestAppUpdateInfo
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import org.mewx.wenku8.BuildConfig
 import org.mewx.wenku8.data.local.preferences.UserPreferencesRepository
+import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 
 /**
  * Google Play (`playstore` flavor) implementation of [AppUpdateCoordinator].
@@ -30,6 +36,8 @@ import org.mewx.wenku8.data.local.preferences.UserPreferencesRepository
 class PlayStoreAppUpdateCoordinator(
     private val appUpdateManager: AppUpdateManager,
     private val userPreferencesRepository: UserPreferencesRepository,
+    private val coordinatorScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val currentVersionCode: Int = BuildConfig.VERSION_CODE,
     private val clockEpochMs: () -> Long = System::currentTimeMillis,
 ) : AppUpdateCoordinator {
@@ -61,6 +69,12 @@ class PlayStoreAppUpdateCoordinator(
         handleInstallStateUpdate(state)
     }
 
+    init {
+        coordinatorScope.launch(ioDispatcher) {
+            reconcileKnownUpdateFromPreferences()
+        }
+    }
+
     override suspend fun checkForUpdate(isUserInitiated: Boolean) {
         // Preserve active download / ready-to-install states instead of overwriting with Checking.
         val currentState = _uiState.value
@@ -76,11 +90,35 @@ class PlayStoreAppUpdateCoordinator(
             val withinCooldown = prefs.lastAutoUpdateCheckEpochMs > 0L &&
                 nowMs - prefs.lastAutoUpdateCheckEpochMs in 0L until AppUpdateCoordinator.AUTO_CHECK_INTERVAL_MS
 
-            val info = fetchAppUpdateInfoOrNull() ?: return
+            val info = fetchAppUpdateInfoOrNull()
+            if (info == null) {
+                reconcileKnownUpdateFromPreferences(prefs)
+                return
+            }
             if (handleExistingInstallProgress(info)) {
                 return
             }
             if (withinCooldown) {
+                when {
+                    info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE &&
+                        info.isUpdateTypeAllowed(AppUpdateType.FLEXIBLE) -> {
+                        cachedAppUpdateInfo = info
+                        val targetCode = info.availableVersionCode()
+                        userPreferencesRepository.recordKnownAvailableUpdate(targetCode)
+                        _uiState.value = AppUpdateUiState.UpdateAvailable(
+                            currentVersionCode = currentVersionCode,
+                            targetVersionCode = targetCode,
+                            isPlayStoreManaged = true,
+                            downloadPageUrl = null,
+                        )
+                        _showProfileUpdateBadge.value = true
+                    }
+                    info.updateAvailability() == UpdateAvailability.UPDATE_NOT_AVAILABLE -> {
+                        userPreferencesRepository.clearKnownAvailableUpdate()
+                        _showProfileUpdateBadge.value = false
+                    }
+                    else -> reconcileKnownUpdateFromPreferences(prefs)
+                }
                 return
             }
 
@@ -91,19 +129,22 @@ class PlayStoreAppUpdateCoordinator(
             ) {
                 cachedAppUpdateInfo = info
                 val targetCode = info.availableVersionCode()
+                userPreferencesRepository.recordKnownAvailableUpdate(targetCode)
                 _uiState.value = AppUpdateUiState.UpdateAvailable(
                     currentVersionCode = currentVersionCode,
                     targetVersionCode = targetCode,
                     isPlayStoreManaged = true,
                     downloadPageUrl = null,
                 )
+                // Keep update badge lit persistently until upgraded (decoupled from Play sheet suppression).
+                _showProfileUpdateBadge.value = true
                 if (targetCode > prefs.dismissedUpdateVersionCode) {
-                    _showProfileUpdateBadge.value = true
                     _pendingAutoPrompt.value = AppUpdateAutoPrompt.PlayStoreFlexible(
                         targetVersionCode = targetCode,
                     )
                 }
             } else {
+                userPreferencesRepository.clearKnownAvailableUpdate()
                 _showProfileUpdateBadge.value = false
             }
             return
@@ -125,17 +166,20 @@ class PlayStoreAppUpdateCoordinator(
         ) {
             cachedAppUpdateInfo = info
             val targetCode = info.availableVersionCode()
+            userPreferencesRepository.recordKnownAvailableUpdate(targetCode)
             _uiState.value = AppUpdateUiState.UpdateAvailable(
                 currentVersionCode = currentVersionCode,
                 targetVersionCode = targetCode,
                 isPlayStoreManaged = true,
                 downloadPageUrl = null,
             )
+            _showProfileUpdateBadge.value = true
             _pendingAutoPrompt.value = AppUpdateAutoPrompt.PlayStoreFlexible(
                 targetVersionCode = targetCode,
             )
         } else {
             cachedAppUpdateInfo = null
+            userPreferencesRepository.clearKnownAvailableUpdate()
             _uiState.value = AppUpdateUiState.UpToDate(currentVersionCode)
             _showProfileUpdateBadge.value = false
             _pendingAutoPrompt.value = null
@@ -144,7 +188,12 @@ class PlayStoreAppUpdateCoordinator(
 
     override suspend fun onHostResumed() {
         val info = fetchAppUpdateInfoOrNull() ?: return
-        handleExistingInstallProgress(info)
+        if (!handleExistingInstallProgress(info) &&
+            info.updateAvailability() == UpdateAvailability.UPDATE_NOT_AVAILABLE
+        ) {
+            userPreferencesRepository.clearKnownAvailableUpdate()
+            _showProfileUpdateBadge.value = false
+        }
     }
 
     override fun startFlexibleUpdate(launcher: ActivityResultLauncher<IntentSenderRequest>): Boolean {
@@ -249,6 +298,12 @@ class PlayStoreAppUpdateCoordinator(
     override fun onServerUpgradeRequired(minVersionCode: Int?, minVersionName: String?) {
         val targetCode = (minVersionCode ?: (currentVersionCode + 1)).coerceAtLeast(currentVersionCode + 1)
         _showProfileUpdateBadge.value = true
+        coordinatorScope.launch(ioDispatcher) {
+            userPreferencesRepository.recordKnownAvailableUpdate(
+                versionCode = targetCode,
+                versionName = minVersionName,
+            )
+        }
         val current = _uiState.value
         if (current !is AppUpdateUiState.Downloading && current !is AppUpdateUiState.ReadyToInstall) {
             _uiState.value = AppUpdateUiState.UpdateAvailable(
@@ -271,6 +326,11 @@ class PlayStoreAppUpdateCoordinator(
 
     override fun onServerUpdateHint(minVersionCode: Int?) {
         _showProfileUpdateBadge.value = true
+        if (minVersionCode != null && minVersionCode > currentVersionCode) {
+            coordinatorScope.launch(ioDispatcher) {
+                userPreferencesRepository.recordKnownAvailableUpdate(versionCode = minVersionCode)
+            }
+        }
     }
 
     override fun dispose() {
@@ -333,6 +393,9 @@ class PlayStoreAppUpdateCoordinator(
                 _pendingAutoPrompt.value = null
                 _showProfileUpdateBadge.value = false
                 _uiState.value = AppUpdateUiState.Idle
+                coordinatorScope.launch(ioDispatcher) {
+                    userPreferencesRepository.clearKnownAvailableUpdate()
+                }
             }
             InstallStatus.CANCELED -> {
                 unregisterInstallListenerIfNeeded()
@@ -352,6 +415,35 @@ class PlayStoreAppUpdateCoordinator(
                 _uiState.value = AppUpdateUiState.Failed(canOpenPlayStoreFallback = true)
             }
             else -> Unit
+        }
+    }
+
+    private suspend fun reconcileKnownUpdateFromPreferences() {
+        val prefs = userPreferencesRepository.preferencesFlow.first()
+        reconcileKnownUpdateFromPreferences(prefs)
+    }
+
+    private suspend fun reconcileKnownUpdateFromPreferences(prefs: Wenku8UserPreferences) {
+        val knownCode = prefs.lastKnownAvailableUpdateVersionCode
+        if (knownCode <= 0) return
+        if (knownCode <= currentVersionCode) {
+            userPreferencesRepository.clearKnownAvailableUpdate()
+            if (_uiState.value !is AppUpdateUiState.ReadyToInstall &&
+                _uiState.value !is AppUpdateUiState.Downloading
+            ) {
+                _showProfileUpdateBadge.value = false
+            }
+            return
+        }
+        _showProfileUpdateBadge.value = true
+        if (_uiState.value is AppUpdateUiState.Idle) {
+            _uiState.value = AppUpdateUiState.UpdateAvailable(
+                currentVersionCode = currentVersionCode,
+                targetVersionCode = knownCode,
+                isPlayStoreManaged = true,
+                downloadPageUrl = null,
+                versionName = prefs.lastKnownAvailableUpdateVersionName.ifBlank { null },
+            )
         }
     }
 
