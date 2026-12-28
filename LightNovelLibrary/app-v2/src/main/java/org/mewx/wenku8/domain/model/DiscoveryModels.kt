@@ -68,6 +68,16 @@ fun resolveRankingSortedBy(metric: RankingMetric, period: RankingPeriod): Wenku8
 }
 
 /**
+ * Returns `true` when [title] is blank or a synthesized fallback placeholder (`"AID #1306"`,
+ * `"AID 1306"`, or bare `"1306"`) rather than real server/cached novel metadata.
+ */
+fun isPlaceholderAidTitle(title: String, aid: Int): Boolean {
+    val trimmed = title.trim()
+    if (trimmed.isEmpty()) return true
+    return trimmed == "AID #$aid" || trimmed == "AID $aid" || trimmed == aid.toString()
+}
+
+/**
  * UI-ready summary model for a novel card across `最新`, `排行`, and `UnifiedSearchScreen`.
  */
 data class DiscoveryNovelCardItem(
@@ -82,7 +92,11 @@ data class DiscoveryNovelCardItem(
     val inLocalBookshelf: Boolean = false,
     val isHydratingMetadata: Boolean = false,
     val isIntroTruncatedPreview: Boolean = true,
+    val metadataHydrationFailed: Boolean = false,
 ) {
+    val hasPlaceholderTitle: Boolean
+        get() = isPlaceholderAidTitle(title, aid)
+
     /**
      * Completeness score modeled on `v1.31`'s `NovelItemInfoUpdate.populatedFieldCount()` so a
      * sparser endpoint response (e.g. `do=bookinfo` lacking `Tags`) never overwrites richer cached
@@ -90,7 +104,7 @@ data class DiscoveryNovelCardItem(
      */
     fun populatedFieldScore(): Int {
         var score = 0
-        if (title.isNotBlank() && title != aid.toString()) score += 2
+        if (!hasPlaceholderTitle) score += 2
         if (author.isNotBlank()) score += 1
         if (bookStatus.isNotBlank()) score += 1
         if (lastUpdate.isNotBlank()) score += 1
@@ -290,4 +304,5 @@ data class OnlineSearchExecutionState(
     val hasCompletedSearch: Boolean = false,
     val errorKind: DiscoveryFeedErrorKind? = null,
     val errorServerCode: Int? = null,
+    val searchSessionId: Long = 0L,
 )

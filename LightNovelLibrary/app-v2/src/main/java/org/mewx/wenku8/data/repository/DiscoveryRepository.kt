@@ -2,10 +2,8 @@ package org.mewx.wenku8.data.repository
 
 import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,9 +14,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.data.local.db.Wenku8Database
 import org.mewx.wenku8.data.local.db.dao.SearchHistoryDao
@@ -36,8 +32,10 @@ import org.mewx.wenku8.domain.model.PaginatedNovelFeedState
 import org.mewx.wenku8.domain.model.RankingMetric
 import org.mewx.wenku8.domain.model.RankingPeriod
 import org.mewx.wenku8.domain.model.UnifiedSearchMode
+import org.mewx.wenku8.domain.model.isPlaceholderAidTitle
 import org.mewx.wenku8.ui.navigation.Wenku8DeepLinks
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.coroutineContext
 
 /**
  * Coordinates Discovery feeds (`最新` & `排行`), completeness-monotonic card metadata caching,
@@ -82,20 +80,39 @@ class DiscoveryRepository(
     @Volatile
     var activeRankingPeriod: RankingPeriod = RankingPeriod.WEEK
 
+    private data class CardCacheKey(
+        val aid: Int,
+        val appLanguage: Wenku8API.AppLanguage,
+    )
+
+    private enum class HydrationFailureKind {
+        RETRYABLE,
+        TERMINAL,
+    }
+
     /**
-     * Process-wide completeness-monotonic novel summary cache.
+     * Process-wide language-scoped completeness-monotonic novel summary cache.
      *
      * Merges incoming fields with any previously cached record so a sparser endpoint (such as
      * `do=bookinfo` which omits `Tags`) never wipes out tags or synopsis already fetched from
      * `novellist` or Room.
      */
-    private val cardCache = ConcurrentHashMap<Int, DiscoveryNovelCardItem>()
+    private val cardCache = ConcurrentHashMap<CardCacheKey, DiscoveryNovelCardItem>()
 
     private val searchMutex = Mutex()
     private var lastOnlineSearchTimestampMillis: Long? = null
     private var activeSearchJob: Job? = null
     private val _onlineSearchState = MutableStateFlow(OnlineSearchExecutionState())
     val onlineSearchState: StateFlow<OnlineSearchExecutionState> = _onlineSearchState.asStateFlow()
+
+    private val hydrationLock = Any()
+    private var nextSearchSessionId: Long = 0L
+    private var activeHydrationSessionId: Long = 0L
+    private val pendingHydrationAids = ArrayDeque<Int>()
+    private val inFlightHydrationAids = HashSet<Int>()
+    private val completedOrTerminalAids = HashSet<Int>()
+    private val retryableFailedAids = HashSet<Int>()
+    private val activeHydrationWorkers = ArrayList<Job>()
 
     fun observeFeedState(sortedBy: Wenku8API.NovelSortedBy): StateFlow<PaginatedNovelFeedState> {
         return getOrCreateFeedFlow(sortedBy).asStateFlow()
@@ -162,6 +179,7 @@ class DiscoveryRepository(
                     val mappedItems = response.data.items.map { parsed ->
                         mergeAndCacheParsedItem(
                             parsed = parsed,
+                            appLanguage = appLanguage,
                             inBookshelf = bookshelfAidSet.contains(parsed.aid),
                             cachedFullIntro = cachedFullIntros[parsed.aid],
                         )
@@ -232,6 +250,7 @@ class DiscoveryRepository(
                     val incomingCards = response.data.items.map { parsed ->
                         mergeAndCacheParsedItem(
                             parsed = parsed,
+                            appLanguage = appLanguage,
                             inBookshelf = bookshelfAidSet.contains(parsed.aid),
                             cachedFullIntro = cachedFullIntros[parsed.aid],
                         )
@@ -378,6 +397,7 @@ class DiscoveryRepository(
                         isSearchingOnline = false,
                         results = it.results,
                         hasCompletedSearch = false,
+                        searchSessionId = it.searchSessionId,
                     )
                 }
                 delay(minOf(COOLDOWN_TICK_INTERVAL_MILLIS, remaining))
@@ -388,6 +408,7 @@ class DiscoveryRepository(
                 lastOnlineSearchTimestampMillis = monotonicClockMillis()
             }
 
+            val sessionId = invalidateHydrationSession()
             _onlineSearchState.value = OnlineSearchExecutionState(
                 submittedQuery = trimmedQuery,
                 mode = mode,
@@ -395,6 +416,7 @@ class DiscoveryRepository(
                 remainingCooldownMillis = 0L,
                 totalCooldownMillis = ONLINE_SEARCH_COOLDOWN_MILLIS,
                 isSearchingOnline = true,
+                searchSessionId = sessionId,
             )
 
             when (val aidListResponse = apiClient.searchNovelsByField(trimmedQuery, onlineField, appLanguage)) {
@@ -406,29 +428,69 @@ class DiscoveryRepository(
                             mode = mode,
                             hasCompletedSearch = true,
                             results = emptyList(),
+                            searchSessionId = sessionId,
                         )
                         return@launch
                     }
 
-                    val bookshelfMap = database.novelDao().observeBookshelfNovels().first()
-                        .associateBy { it.aid }
+                    val localNovelMap = database.novelDao().getNovelsByAids(aids).associateBy { it.aid }
 
-                    // Immediately render cached/Room metadata or clean loading cards, then hydrate.
+                    // Immediately render Room/memory cached metadata or clean loading cards, then
+                    // hydrate incrementally (initial screenful immediately + viewport-driven on scroll).
                     val initialCards = aids.map { aid ->
-                        bookshelfMap[aid]?.toCardItem()
-                            ?: cardCache[aid]?.copy(inLocalBookshelf = bookshelfMap.containsKey(aid))
-                            ?: DiscoveryNovelCardItem(
-                                aid = aid,
-                                title = "AID #$aid",
-                                author = "",
-                                bookStatus = "",
-                                lastUpdate = "",
-                                tags = emptyList(),
-                                introShort = "",
-                                coverUrl = apiClient.resolveCoverUrl(aid),
-                                inLocalBookshelf = false,
-                                isHydratingMetadata = true,
-                            )
+                        val localNovel = localNovelMap[aid]
+                        val inBookshelf = localNovel?.inBookshelf == true
+                        val cacheKey = CardCacheKey(aid = aid, appLanguage = appLanguage)
+                        val memoryCached = cardCache[cacheKey]?.takeUnless { it.hasPlaceholderTitle }
+                        val usableLocalNovel = localNovel?.takeIf { entity ->
+                            !isPlaceholderAidTitle(entity.title, aid) &&
+                                (entity.inBookshelf || entity.contentLang.isBlank() || entity.contentLang == appLanguage.name)
+                        }
+
+                        when {
+                            usableLocalNovel != null -> {
+                                val merged = mergeCardsMonotonically(
+                                    existing = memoryCached,
+                                    incoming = usableLocalNovel.toCardItem(),
+                                )
+                                if (usableLocalNovel.contentLang.isBlank() || usableLocalNovel.contentLang == appLanguage.name) {
+                                    cardCache[cacheKey] = merged
+                                }
+                                merged
+                            }
+                            memoryCached != null -> {
+                                memoryCached.copy(
+                                    inLocalBookshelf = inBookshelf,
+                                    isHydratingMetadata = false,
+                                    metadataHydrationFailed = false,
+                                )
+                            }
+                            else -> {
+                                DiscoveryNovelCardItem(
+                                    aid = aid,
+                                    title = "AID #$aid",
+                                    author = "",
+                                    bookStatus = "",
+                                    lastUpdate = "",
+                                    tags = emptyList(),
+                                    introShort = "",
+                                    coverUrl = apiClient.resolveCoverUrl(aid),
+                                    inLocalBookshelf = inBookshelf,
+                                    isHydratingMetadata = true,
+                                    metadataHydrationFailed = false,
+                                )
+                            }
+                        }
+                    }
+
+                    synchronized(hydrationLock) {
+                        if (sessionId == activeHydrationSessionId) {
+                            for (card in initialCards) {
+                                if (!card.isHydratingMetadata && !card.metadataHydrationFailed) {
+                                    completedOrTerminalAids.add(card.aid)
+                                }
+                            }
+                        }
                     }
 
                     _onlineSearchState.value = OnlineSearchExecutionState(
@@ -437,15 +499,23 @@ class DiscoveryRepository(
                         isSearchingOnline = false,
                         hasCompletedSearch = true,
                         results = initialCards,
+                        searchSessionId = sessionId,
                     )
 
-                    hydrateSparseSearchCards(
-                        submittedQuery = trimmedQuery,
-                        mode = mode,
-                        cards = initialCards,
-                        bookshelfAids = bookshelfMap.keys,
-                        appLanguage = appLanguage,
-                    )
+                    val initialBatchAids = initialCards
+                        .asSequence()
+                        .filter { it.isHydratingMetadata }
+                        .map { it.aid }
+                        .take(INITIAL_HYDRATION_BATCH_SIZE)
+                        .toList()
+                    if (initialBatchAids.isNotEmpty()) {
+                        requestSearchResultsHydration(
+                            scope = scope,
+                            sessionId = sessionId,
+                            prioritizedAids = initialBatchAids,
+                            appLanguage = appLanguage,
+                        )
+                    }
                 }
                 else -> {
                     val (errorKind, serverCode) = aidListResponse.toFeedError()
@@ -456,10 +526,127 @@ class DiscoveryRepository(
                         hasCompletedSearch = true,
                         errorKind = errorKind,
                         errorServerCode = serverCode,
+                        searchSessionId = sessionId,
                     )
                 }
             }
         }
+    }
+
+    /**
+     * Schedules viewport-prioritized `do=bookinfo` metadata hydration for unhydrated cards in the
+     * active online search session.
+     *
+     * Replaces any not-yet-started pending queue with [prioritizedAids] (visible items first,
+     * followed by lookahead/lookbehind) while preserving in-flight requests and capping concurrency
+     * at [SEARCH_HYDRATION_CONCURRENCY]. Fast flings therefore never stall behind off-screen items
+     * that already scrolled past.
+     */
+    fun requestSearchResultsHydration(
+        scope: CoroutineScope,
+        sessionId: Long,
+        prioritizedAids: List<Int>,
+        appLanguage: Wenku8API.AppLanguage,
+        retryableAidsToRetry: Set<Int> = emptySet(),
+    ) {
+        if (sessionId <= 0L || prioritizedAids.isEmpty()) return
+
+        val aidsResetToHydrating = HashSet<Int>()
+        val spawnedJobs = ArrayList<Job>()
+
+        synchronized(hydrationLock) {
+            if (sessionId != activeHydrationSessionId) return
+
+            for (aid in retryableAidsToRetry) {
+                if (retryableFailedAids.remove(aid) && aid !in completedOrTerminalAids) {
+                    aidsResetToHydrating.add(aid)
+                }
+            }
+
+            val seen = HashSet<Int>(prioritizedAids.size)
+            val nextQueue = ArrayDeque<Int>(prioritizedAids.size)
+            for (aid in prioritizedAids) {
+                if (aid <= 0 || !seen.add(aid)) continue
+                if (aid in inFlightHydrationAids) continue
+                if (aid in completedOrTerminalAids) continue
+                if (aid in retryableFailedAids) continue
+                nextQueue.addLast(aid)
+            }
+
+            pendingHydrationAids.clear()
+            pendingHydrationAids.addAll(nextQueue)
+
+            activeHydrationWorkers.removeAll { it.isCompleted }
+            val desiredWorkers = minOf(
+                SEARCH_HYDRATION_CONCURRENCY,
+                inFlightHydrationAids.size + pendingHydrationAids.size,
+            )
+            val workersToSpawn = (desiredWorkers - activeHydrationWorkers.size).coerceAtLeast(0)
+            repeat(workersToSpawn) {
+                val worker = scope.launch(start = CoroutineStart.LAZY) {
+                    runSearchHydrationWorker(
+                        sessionId = sessionId,
+                        appLanguage = appLanguage,
+                    )
+                }
+                activeHydrationWorkers.add(worker)
+                spawnedJobs.add(worker)
+            }
+        }
+
+        if (aidsResetToHydrating.isNotEmpty()) {
+            markSearchCardsHydrating(sessionId = sessionId, aids = aidsResetToHydrating)
+        }
+        spawnedJobs.forEach { it.start() }
+    }
+
+    /**
+     * Manually retries hydration for a single failed search result card, placing [aid] at the front
+     * of the active session's hydration queue (including cards previously marked as terminal).
+     */
+    fun retrySearchCardHydration(
+        scope: CoroutineScope,
+        sessionId: Long,
+        aid: Int,
+        appLanguage: Wenku8API.AppLanguage,
+    ) {
+        if (sessionId <= 0L || aid <= 0) return
+
+        var shouldMarkHydrating = false
+        val spawnedJobs = ArrayList<Job>()
+
+        synchronized(hydrationLock) {
+            if (sessionId != activeHydrationSessionId) return
+            if (aid in inFlightHydrationAids) return
+
+            retryableFailedAids.remove(aid)
+            completedOrTerminalAids.remove(aid)
+            pendingHydrationAids.remove(aid)
+            pendingHydrationAids.addFirst(aid)
+            shouldMarkHydrating = true
+
+            activeHydrationWorkers.removeAll { it.isCompleted }
+            val desiredWorkers = minOf(
+                SEARCH_HYDRATION_CONCURRENCY,
+                inFlightHydrationAids.size + pendingHydrationAids.size,
+            )
+            val workersToSpawn = (desiredWorkers - activeHydrationWorkers.size).coerceAtLeast(0)
+            repeat(workersToSpawn) {
+                val worker = scope.launch(start = CoroutineStart.LAZY) {
+                    runSearchHydrationWorker(
+                        sessionId = sessionId,
+                        appLanguage = appLanguage,
+                    )
+                }
+                activeHydrationWorkers.add(worker)
+                spawnedJobs.add(worker)
+            }
+        }
+
+        if (shouldMarkHydrating) {
+            markSearchCardsHydrating(sessionId = sessionId, aids = setOf(aid))
+        }
+        spawnedJobs.forEach { it.start() }
     }
 
     fun cancelPendingOnlineSearch() {
@@ -477,6 +664,7 @@ class DiscoveryRepository(
     fun resetOnlineSearchSession() {
         activeSearchJob?.cancel()
         activeSearchJob = null
+        invalidateHydrationSession()
         cachedLocalShelfQuery = ""
         cachedLocalShelfMatches = emptyList()
         _onlineSearchState.value = OnlineSearchExecutionState()
@@ -487,10 +675,12 @@ class DiscoveryRepository(
         aid: Int,
         appLanguage: Wenku8API.AppLanguage,
     ) {
+        val sessionId = invalidateHydrationSession()
         _onlineSearchState.value = OnlineSearchExecutionState(
             submittedQuery = submittedQuery,
             mode = UnifiedSearchMode.DIRECT_AID,
             isSearchingOnline = true,
+            searchSessionId = sessionId,
         )
 
         val localNovel = database.novelDao().getNovelByAid(aid)
@@ -500,21 +690,25 @@ class DiscoveryRepository(
                     inBookshelf = localNovel?.inBookshelf ?: false,
                     cachedFullIntro = localNovel?.fullIntro,
                 )
-                cardCache[aid] = mergeCardsMonotonically(cardCache[aid], card)
+                val cacheKey = CardCacheKey(aid = aid, appLanguage = appLanguage)
+                val merged = mergeCardsMonotonically(cardCache[cacheKey], card)
+                cardCache[cacheKey] = merged
                 _onlineSearchState.value = OnlineSearchExecutionState(
                     submittedQuery = submittedQuery,
                     mode = UnifiedSearchMode.DIRECT_AID,
                     hasCompletedSearch = true,
-                    results = listOf(cardCache[aid] ?: card),
+                    results = listOf(merged),
+                    searchSessionId = sessionId,
                 )
             }
             else -> {
-                if (localNovel != null) {
+                if (localNovel != null && !isPlaceholderAidTitle(localNovel.title, aid)) {
                     _onlineSearchState.value = OnlineSearchExecutionState(
                         submittedQuery = submittedQuery,
                         mode = UnifiedSearchMode.DIRECT_AID,
                         hasCompletedSearch = true,
                         results = listOf(localNovel.toCardItem()),
+                        searchSessionId = sessionId,
                     )
                 } else {
                     val (errorKind, serverCode) = metaResult.toFeedError()
@@ -524,54 +718,214 @@ class DiscoveryRepository(
                         hasCompletedSearch = true,
                         errorKind = errorKind,
                         errorServerCode = serverCode,
+                        searchSessionId = sessionId,
                     )
                 }
             }
         }
     }
 
-    private suspend fun hydrateSparseSearchCards(
-        submittedQuery: String,
-        mode: UnifiedSearchMode,
-        cards: List<DiscoveryNovelCardItem>,
-        bookshelfAids: Set<Int>,
+    private fun invalidateHydrationSession(): Long {
+        val jobsToCancel: List<Job>
+        val newSessionId: Long
+        synchronized(hydrationLock) {
+            nextSearchSessionId += 1L
+            activeHydrationSessionId = nextSearchSessionId
+            newSessionId = activeHydrationSessionId
+            pendingHydrationAids.clear()
+            inFlightHydrationAids.clear()
+            completedOrTerminalAids.clear()
+            retryableFailedAids.clear()
+            jobsToCancel = activeHydrationWorkers.toList()
+            activeHydrationWorkers.clear()
+        }
+        jobsToCancel.forEach { it.cancel() }
+        return newSessionId
+    }
+
+    private fun dequeueNextPendingAid(
+        sessionId: Long,
+        workerJob: Job?,
+    ): Int? {
+        synchronized(hydrationLock) {
+            if (sessionId != activeHydrationSessionId || pendingHydrationAids.isEmpty()) {
+                if (workerJob != null) {
+                    activeHydrationWorkers.remove(workerJob)
+                }
+                return null
+            }
+            val aid = pendingHydrationAids.removeFirst()
+            inFlightHydrationAids.add(aid)
+            return aid
+        }
+    }
+
+    private suspend fun runSearchHydrationWorker(
+        sessionId: Long,
         appLanguage: Wenku8API.AppLanguage,
     ) {
-        val candidatesToHydrate = cards
-            .filter { it.isHydratingMetadata }
-            .take(INITIAL_HYDRATION_BATCH_SIZE)
-        if (candidatesToHydrate.isEmpty()) return
+        val workerJob = coroutineContext[Job]
+        try {
+            while (true) {
+                val aid = dequeueNextPendingAid(sessionId = sessionId, workerJob = workerJob) ?: return
+                var resolvedCard: DiscoveryNovelCardItem? = null
+                var failureKind: HydrationFailureKind? = null
+                try {
+                    val cacheKey = CardCacheKey(aid = aid, appLanguage = appLanguage)
+                    val cached = cardCache[cacheKey]?.takeUnless { it.hasPlaceholderTitle }
+                    val localNovel = database.novelDao().getNovelByAid(aid)
+                    val inBookshelf = localNovel?.inBookshelf == true
+                    val usableLocalNovel = localNovel?.takeIf { entity ->
+                        !isPlaceholderAidTitle(entity.title, aid) &&
+                            (entity.inBookshelf || entity.contentLang.isBlank() || entity.contentLang == appLanguage.name)
+                    }
 
-        val cachedFullIntros = loadCachedFullIntroMap(candidatesToHydrate.map { it.aid })
-        val semaphore = Semaphore(SEARCH_HYDRATION_CONCURRENCY)
-        val hydratedByAid = coroutineScope {
-            candidatesToHydrate.map { placeholder ->
-                async {
-                    semaphore.withPermit {
-                        val response = apiClient.fetchNovelShortInfo(placeholder.aid, appLanguage)
-                        if (response is WenkuApiResult.Success) {
-                            placeholder.aid to mergeAndCacheParsedItem(
-                                parsed = response.data,
-                                inBookshelf = bookshelfAids.contains(placeholder.aid),
-                                cachedFullIntro = cachedFullIntros[placeholder.aid],
+                    resolvedCard = when {
+                        usableLocalNovel != null -> {
+                            val merged = mergeCardsMonotonically(
+                                existing = cached,
+                                incoming = usableLocalNovel.toCardItem(),
                             )
-                        } else {
-                            placeholder.aid to placeholder.copy(isHydratingMetadata = false)
+                            if (usableLocalNovel.contentLang.isBlank() || usableLocalNovel.contentLang == appLanguage.name) {
+                                cardCache[cacheKey] = merged
+                            }
+                            merged
+                        }
+                        cached != null -> {
+                            cached.copy(
+                                inLocalBookshelf = inBookshelf,
+                                isHydratingMetadata = false,
+                                metadataHydrationFailed = false,
+                            )
+                        }
+                        else -> {
+                            when (val response = apiClient.fetchNovelShortInfo(aid, appLanguage)) {
+                                is WenkuApiResult.Success -> {
+                                    mergeAndCacheParsedItem(
+                                        parsed = response.data,
+                                        appLanguage = appLanguage,
+                                        inBookshelf = inBookshelf,
+                                        cachedFullIntro = localNovel?.fullIntro?.takeIf { it.isNotBlank() },
+                                    )
+                                }
+                                is WenkuApiResult.ParseError,
+                                WenkuApiResult.EmptyResponse,
+                                -> {
+                                    failureKind = HydrationFailureKind.TERMINAL
+                                    null
+                                }
+                                WenkuApiResult.ApiNotConfigured,
+                                is WenkuApiResult.UpgradeRequired,
+                                WenkuApiResult.AuthRejected,
+                                is WenkuApiResult.NetworkError,
+                                is WenkuApiResult.ServerErrorCode,
+                                -> {
+                                    failureKind = HydrationFailureKind.RETRYABLE
+                                    null
+                                }
+                            }
                         }
                     }
+                } finally {
+                    finishAidHydration(
+                        sessionId = sessionId,
+                        aid = aid,
+                        resolvedCard = resolvedCard,
+                        failureKind = failureKind,
+                    )
                 }
-            }.awaitAll().toMap()
+            }
+        } finally {
+            if (workerJob != null) {
+                synchronized(hydrationLock) {
+                    activeHydrationWorkers.remove(workerJob)
+                }
+            }
+        }
+    }
+
+    private fun finishAidHydration(
+        sessionId: Long,
+        aid: Int,
+        resolvedCard: DiscoveryNovelCardItem?,
+        failureKind: HydrationFailureKind?,
+    ) {
+        val shouldUpdateState = synchronized(hydrationLock) {
+            if (sessionId != activeHydrationSessionId) {
+                return
+            }
+            inFlightHydrationAids.remove(aid)
+            when {
+                resolvedCard != null -> {
+                    retryableFailedAids.remove(aid)
+                    completedOrTerminalAids.add(aid)
+                    true
+                }
+                failureKind == HydrationFailureKind.TERMINAL -> {
+                    retryableFailedAids.remove(aid)
+                    completedOrTerminalAids.add(aid)
+                    true
+                }
+                failureKind == HydrationFailureKind.RETRYABLE -> {
+                    retryableFailedAids.add(aid)
+                    true
+                }
+                else -> {
+                    // Coroutine cancelled before completion (e.g. navigating to NovelDetailScreen):
+                    // leave the card as hydrating so returning resumes hydration cleanly.
+                    false
+                }
+            }
         }
 
+        if (!shouldUpdateState) return
+
         _onlineSearchState.update { current ->
-            if (current.submittedQuery != submittedQuery || current.mode != mode) {
+            if (current.searchSessionId != sessionId) {
                 current
             } else {
-                current.copy(
-                    results = current.results.map { existing ->
-                        hydratedByAid[existing.aid] ?: existing
-                    },
-                )
+                var changed = false
+                val updatedResults = current.results.map { existing ->
+                    if (existing.aid != aid) {
+                        existing
+                    } else if (resolvedCard != null) {
+                        changed = true
+                        resolvedCard
+                    } else {
+                        changed = true
+                        existing.copy(
+                            isHydratingMetadata = false,
+                            metadataHydrationFailed = true,
+                        )
+                    }
+                }
+                if (changed) current.copy(results = updatedResults) else current
+            }
+        }
+    }
+
+    private fun markSearchCardsHydrating(
+        sessionId: Long,
+        aids: Set<Int>,
+    ) {
+        if (aids.isEmpty()) return
+        _onlineSearchState.update { current ->
+            if (current.searchSessionId != sessionId) {
+                current
+            } else {
+                var changed = false
+                val updatedResults = current.results.map { existing ->
+                    if (existing.aid in aids && (!existing.isHydratingMetadata || existing.metadataHydrationFailed)) {
+                        changed = true
+                        existing.copy(
+                            isHydratingMetadata = true,
+                            metadataHydrationFailed = false,
+                        )
+                    } else {
+                        existing
+                    }
+                }
+                if (changed) current.copy(results = updatedResults) else current
             }
         }
     }
@@ -602,6 +956,7 @@ class DiscoveryRepository(
 
     private fun mergeAndCacheParsedItem(
         parsed: ParsedNovelListItem,
+        appLanguage: Wenku8API.AppLanguage,
         inBookshelf: Boolean,
         cachedFullIntro: String? = null,
     ): DiscoveryNovelCardItem {
@@ -621,9 +976,11 @@ class DiscoveryRepository(
             inLocalBookshelf = inBookshelf,
             isHydratingMetadata = false,
             isIntroTruncatedPreview = isTruncatedPreview,
+            metadataHydrationFailed = false,
         )
-        val merged = mergeCardsMonotonically(cardCache[parsed.aid], incoming)
-        cardCache[parsed.aid] = merged
+        val cacheKey = CardCacheKey(aid = parsed.aid, appLanguage = appLanguage)
+        val merged = mergeCardsMonotonically(cardCache[cacheKey], incoming)
+        cardCache[cacheKey] = merged
         return merged
     }
 
@@ -632,7 +989,7 @@ class DiscoveryRepository(
         incoming: DiscoveryNovelCardItem,
     ): DiscoveryNovelCardItem {
         if (existing == null) return incoming
-        val preferIncomingTitle = incoming.title.isNotBlank() && !incoming.title.startsWith("AID #")
+        val preferIncomingTitle = !isPlaceholderAidTitle(incoming.title, incoming.aid)
         val keepExistingRicherIntro = existing.introShort.isNotBlank() && (
             incoming.introShort.isBlank() ||
                 (
@@ -657,6 +1014,7 @@ class DiscoveryRepository(
             } else {
                 incoming.isIntroTruncatedPreview
             },
+            metadataHydrationFailed = false,
         )
     }
 

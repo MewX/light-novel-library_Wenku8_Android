@@ -179,6 +179,8 @@ object DiscoveryTestTags {
     const val RANKING_METRIC_PREFIX = "ranking_metric_"
     const val RANKING_PERIOD_PREFIX = "ranking_period_"
     const val NOVEL_CARD_PREFIX = "novel_card_"
+    const val NOVEL_CARD_HYDRATING_PREFIX = "novel_card_hydrating_"
+    const val NOVEL_CARD_RETRY_PREFIX = "novel_card_retry_"
     const val FEED_LIST = "discovery_feed_list"
     const val FEED_ERROR_CARD = "discovery_feed_error_card"
     const val FEED_RETRY_BUTTON = "discovery_feed_retry_button"
@@ -235,6 +237,7 @@ fun DiscoveryNovelCard(
     modifier: Modifier = Modifier,
     rankNumber: Int? = null,
     sharedTransitionOrigin: String = Wenku8SharedElementKeys.NOVEL_DEFAULT_ORIGIN,
+    onRetryHydration: (() -> Unit)? = null,
 ) {
     val isEink = LocalEinkMode.current
     val coverShape = MaterialTheme.shapes.medium
@@ -292,7 +295,11 @@ fun DiscoveryNovelCard(
                         WenkuCoverAsyncImage(
                             aid = item.aid,
                             coverUrl = item.coverUrl,
-                            contentDescription = item.title,
+                            contentDescription = if (item.isHydratingMetadata) {
+                                stringResource(R.string.search_card_hydrating)
+                            } else {
+                                item.title
+                            },
                             contentScale = ContentScale.Crop,
                             enableCrossfade = false,
                             modifier = Modifier.fillMaxSize(),
@@ -333,115 +340,215 @@ fun DiscoveryNovelCard(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.wenku8SharedNovelTitle(
-                            origin = sharedTransitionOrigin,
-                            aid = item.aid,
-                        ),
-                    )
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        itemVerticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (item.author.isNotBlank()) {
+                    if (item.isHydratingMetadata) {
+                        val barColor = if (isEink) {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHighest
+                        }
+                        val barShape = MaterialTheme.shapes.extraSmall
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(DiscoveryTestTags.NOVEL_CARD_HYDRATING_PREFIX + item.aid),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.76f)
+                                    .height(18.dp)
+                                    .clip(barShape)
+                                    .background(barColor)
+                                    .einkHairlineBorder(barShape),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.42f)
+                                    .height(12.dp)
+                                    .clip(barShape)
+                                    .background(barColor)
+                                    .einkHairlineBorder(barShape),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.92f)
+                                    .height(12.dp)
+                                    .clip(barShape)
+                                    .background(barColor)
+                                    .einkHairlineBorder(barShape),
+                            )
                             Text(
-                                text = item.author,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
+                                text = stringResource(R.string.search_card_hydrating),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        BookStatusBadge(
-                            rawStatus = item.bookStatus,
-                            modifier = Modifier.testTag(DiscoveryTestTags.BOOK_STATUS_BADGE_PREFIX + item.aid),
-                        )
-                        if (item.inLocalBookshelf) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.tertiaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                                shape = MaterialTheme.shapes.extraSmall,
-                                modifier = Modifier.einkHairlineBorder(MaterialTheme.shapes.extraSmall),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.BookmarkAdded,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(12.dp),
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.badge_in_bookshelf),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (item.tags.isNotEmpty() || item.lastUpdate.isNotBlank()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            itemVerticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            item.tags.take(3).forEach { tag ->
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    shape = MaterialTheme.shapes.extraSmall,
-                                    modifier = Modifier.einkHairlineBorder(MaterialTheme.shapes.extraSmall),
-                                ) {
-                                    Text(
-                                        text = tag,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    )
-                                }
-                            }
-                            if (item.lastUpdate.isNotBlank()) {
-                                Text(
-                                    text = item.lastUpdate,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(vertical = 2.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    val formattedIntro = remember(item.introShort, item.isIntroTruncatedPreview) {
-                        formatCardIntroPreview(
-                            rawIntro = item.introShort,
-                            allowTruncationEllipsis = item.isIntroTruncatedPreview,
-                        )
-                    }
-                    if (formattedIntro.isNotEmpty()) {
+                    } else if (item.metadataHydrationFailed && item.hasPlaceholderTitle) {
                         Text(
-                            text = formattedIntro,
-                            style = MaterialTheme.typography.bodySmall,
+                            text = item.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.wenku8SharedNovelTitle(
+                                origin = sharedTransitionOrigin,
+                                aid = item.aid,
+                            ),
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ErrorOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.search_card_hydrate_failed),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (onRetryHydration != null) {
+                                FilledTonalButton(
+                                    onClick = onRetryHydration,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.testTag(DiscoveryTestTags.NOVEL_CARD_RETRY_PREFIX + item.aid),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.action_retry),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.wenku8SharedNovelTitle(
+                                origin = sharedTransitionOrigin,
+                                aid = item.aid,
+                            ),
+                        )
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (item.author.isNotBlank()) {
+                                Text(
+                                    text = item.author,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BookStatusBadge(
+                                rawStatus = item.bookStatus,
+                                modifier = Modifier.testTag(DiscoveryTestTags.BOOK_STATUS_BADGE_PREFIX + item.aid),
+                            )
+                            if (item.inLocalBookshelf) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    shape = MaterialTheme.shapes.extraSmall,
+                                    modifier = Modifier.einkHairlineBorder(MaterialTheme.shapes.extraSmall),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.BookmarkAdded,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.badge_in_bookshelf),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (item.tags.isNotEmpty() || item.lastUpdate.isNotBlank()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                item.tags.take(3).forEach { tag ->
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        shape = MaterialTheme.shapes.extraSmall,
+                                        modifier = Modifier.einkHairlineBorder(MaterialTheme.shapes.extraSmall),
+                                    ) {
+                                        Text(
+                                            text = tag,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                                if (item.lastUpdate.isNotBlank()) {
+                                    Text(
+                                        text = item.lastUpdate,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        val formattedIntro = remember(item.introShort, item.isIntroTruncatedPreview) {
+                            formatCardIntroPreview(
+                                rawIntro = item.introShort,
+                                allowTruncationEllipsis = item.isIntroTruncatedPreview,
+                            )
+                        }
+                        if (formattedIntro.isNotEmpty()) {
+                            Text(
+                                text = formattedIntro,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }

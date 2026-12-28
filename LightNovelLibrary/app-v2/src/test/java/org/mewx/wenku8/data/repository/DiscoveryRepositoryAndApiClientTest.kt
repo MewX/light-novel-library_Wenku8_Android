@@ -4,7 +4,11 @@ import android.content.ContentValues
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -14,6 +18,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -838,14 +843,326 @@ class DiscoveryRepositoryAndApiClientTest {
         assertTrue(aidCard.introShort.contains("为了应对其攻势"))
     }
 
+    @Test
+    fun onlineSearchViewportHydration_hydratesItemsBeyondInitialTwelveAndReusesNonBookshelfRoomCache() = runTest {
+        database.novelDao().upsertNovels(
+            listOf(
+                NovelEntity(
+                    aid = 1001,
+                    contentLang = Wenku8API.AppLanguage.SC.name,
+                    title = "本地书架第一本",
+                    author = "书架作者",
+                    inBookshelf = true,
+                ),
+                NovelEntity(
+                    aid = 1015,
+                    contentLang = Wenku8API.AppLanguage.SC.name,
+                    title = "已浏览非书架缓存",
+                    author = "缓存作者",
+                    inBookshelf = false,
+                ),
+            ),
+        )
+
+        val aids = (1001..1030).toList()
+        val gateway = FakeCatalogGateway().apply {
+            searchResultsByQuery["异世界"] = aids
+            for (aid in aids) {
+                shortInfoByAid[aid] = ParsedNovelListItem(
+                    aid = aid,
+                    title = "轻小说标题 #$aid",
+                    author = "作者 $aid",
+                    bookStatus = "连载中",
+                    lastUpdate = "2026-12-01",
+                    introShort = "简介 $aid",
+                )
+            }
+        }
+
+        val repository = DiscoveryRepository(database = database, apiClient = gateway)
+        repository.submitOnlineSearch(
+            scope = this,
+            rawQuery = "异世界",
+            mode = UnifiedSearchMode.NOVEL_TITLE,
+            appLanguage = Wenku8API.AppLanguage.SC,
+        )
+        runCurrent()
+
+        val afterInitial = repository.onlineSearchState.value
+        assertEquals(30, afterInitial.results.size)
+        assertTrue(afterInitial.searchSessionId > 0L)
+        // Both bookshelf (1001) and non-bookshelf cached Room row (1015) resolved immediately without network.
+        assertEquals("本地书架第一本", afterInitial.results.first { it.aid == 1001 }.title)
+        assertEquals("已浏览非书架缓存", afterInitial.results.first { it.aid == 1015 }.title)
+        assertFalse(1001 in gateway.requestedShortInfoAids)
+        assertFalse(1015 in gateway.requestedShortInfoAids)
+
+        // First 12 uncached items (1002..1013) hydrated automatically; later items remain queued for scroll.
+        for (aid in 1002..1013) {
+            val card = afterInitial.results.first { it.aid == aid }
+            assertEquals("轻小说标题 #$aid", card.title)
+            assertFalse(card.isHydratingMetadata)
+        }
+        assertTrue(afterInitial.results.first { it.aid == 1020 }.isHydratingMetadata)
+
+        // Simulate scrolling down through items 14..30 -> every card hydrates cleanly.
+        repository.requestSearchResultsHydration(
+            scope = this,
+            sessionId = afterInitial.searchSessionId,
+            prioritizedAids = (1014..1030).toList(),
+            appLanguage = Wenku8API.AppLanguage.SC,
+        )
+        runCurrent()
+
+        val afterScroll = repository.onlineSearchState.value
+        for (card in afterScroll.results) {
+            assertFalse("Card ${card.aid} should finish hydrating", card.isHydratingMetadata)
+            assertFalse("Card ${card.aid} should not fail hydration", card.metadataHydrationFailed)
+            assertFalse("Card ${card.aid} must not keep AID placeholder", card.hasPlaceholderTitle)
+        }
+        assertEquals("轻小说标题 #1030", afterScroll.results.last().title)
+        assertFalse(1001 in gateway.requestedShortInfoAids)
+        assertFalse(1015 in gateway.requestedShortInfoAids)
+    }
+
+    @Test
+    fun onlineSearchHydration_streamsIncrementallyAndPrioritizesLatestViewportOnFastScroll() = runTest {
+        val aids = (2001..2024).toList()
+        val gates = aids.associateWith { CompletableDeferred<Unit>() }
+        val gateway = FakeCatalogGateway().apply {
+            searchResultsByQuery["魔法"] = aids
+            shortInfoInterceptor = { aid, _ ->
+                gates.getValue(aid).await()
+                WenkuApiResult.Success(
+                    ParsedNovelListItem(
+                        aid = aid,
+                        title = "魔法作品 #$aid",
+                        author = "作者 $aid",
+                    ),
+                )
+            }
+        }
+
+        val repository = DiscoveryRepository(database = database, apiClient = gateway)
+        repository.submitOnlineSearch(
+            scope = this,
+            rawQuery = "魔法",
+            mode = UnifiedSearchMode.NOVEL_TITLE,
+            appLanguage = Wenku8API.AppLanguage.SC,
+        )
+        runCurrent()
+
+        val sessionId = repository.onlineSearchState.value.searchSessionId
+        // Exactly 4 workers are active in-flight initially (2001..2004).
+        assertEquals(listOf(2001, 2002, 2003, 2004), gateway.requestedShortInfoAids)
+
+        // User flings straight to the bottom (2020..2024) while 2001..2004 are still in flight.
+        repository.requestSearchResultsHydration(
+            scope = this,
+            sessionId = sessionId,
+            prioritizedAids = (2020..2024).toList(),
+            appLanguage = Wenku8API.AppLanguage.SC,
+        )
+        runCurrent()
+
+        // Complete ONLY 2001 -> must update onlineSearchState immediately (incremental streaming)
+        // AND the freed worker must pick up 2020 next (skipping off-screen 2005..2019)!
+        gates.getValue(2001).complete(Unit)
+        runCurrent()
+
+        assertEquals("魔法作品 #2001", repository.onlineSearchState.value.results.first { it.aid == 2001 }.title)
+        assertTrue(repository.onlineSearchState.value.results.first { it.aid == 2002 }.isHydratingMetadata)
+        assertEquals(listOf(2001, 2002, 2003, 2004, 2020), gateway.requestedShortInfoAids)
+
+        // Complete the remaining in-flight + bottom viewport items.
+        listOf(2002, 2003, 2004, 2020, 2021, 2022, 2023, 2024).forEach { gates.getValue(it).complete(Unit) }
+        runCurrent()
+
+        for (aid in 2020..2024) {
+            assertEquals("魔法作品 #$aid", repository.onlineSearchState.value.results.first { it.aid == aid }.title)
+        }
+        // Skipped middle items (2005..2019) were never fetched while off-screen.
+        for (aid in 2005..2019) {
+            assertFalse("Skipped off-screen aid $aid should not be fetched", aid in gateway.requestedShortInfoAids)
+        }
+    }
+
+    @Test
+    fun onlineSearchHydration_distinguishesRetryableVsTerminalFailureAndSupportsManualRetry() = runTest {
+        val gateway = FakeCatalogGateway().apply {
+            searchResultsByQuery["重试测试"] = listOf(3001, 3002)
+            shortInfoResultByAid[3001] = WenkuApiResult.NetworkError("timeout")
+            shortInfoResultByAid[3002] = WenkuApiResult.ParseError("malformed")
+        }
+
+        val repository = DiscoveryRepository(database = database, apiClient = gateway)
+        repository.submitOnlineSearch(
+            scope = this,
+            rawQuery = "重试测试",
+            mode = UnifiedSearchMode.NOVEL_TITLE,
+            appLanguage = Wenku8API.AppLanguage.SC,
+        )
+        runCurrent()
+
+        val initialFailed = repository.onlineSearchState.value
+        val sessionId = initialFailed.searchSessionId
+        assertTrue(initialFailed.results.first { it.aid == 3001 }.metadataHydrationFailed)
+        assertTrue(initialFailed.results.first { it.aid == 3002 }.metadataHydrationFailed)
+        assertEquals(listOf(3001, 3002), gateway.requestedShortInfoAids)
+
+        // Now server recovers for both AIDs.
+        gateway.shortInfoResultByAid.clear()
+        gateway.shortInfoByAid[3001] = ParsedNovelListItem(aid = 3001, title = "恢复作品 3001", author = "作者A")
+        gateway.shortInfoByAid[3002] = ParsedNovelListItem(aid = 3002, title = "恢复作品 3002", author = "作者B")
+
+        // Regular viewport update without retryableAidsToRetry does NOT cause an infinite retry loop.
+        repository.requestSearchResultsHydration(
+            scope = this,
+            sessionId = sessionId,
+            prioritizedAids = listOf(3001, 3002),
+            appLanguage = Wenku8API.AppLanguage.SC,
+        )
+        runCurrent()
+        assertEquals(2, gateway.requestedShortInfoAids.size)
+
+        // Re-entering viewport flags both in retryableAidsToRetry: ONLY 3001 (transient) auto-retries;
+        // 3002 (terminal ParseError) stays settled until manual retry.
+        repository.requestSearchResultsHydration(
+            scope = this,
+            sessionId = sessionId,
+            prioritizedAids = listOf(3001, 3002),
+            appLanguage = Wenku8API.AppLanguage.SC,
+            retryableAidsToRetry = setOf(3001, 3002),
+        )
+        runCurrent()
+        assertEquals("恢复作品 3001", repository.onlineSearchState.value.results.first { it.aid == 3001 }.title)
+        assertTrue(repository.onlineSearchState.value.results.first { it.aid == 3002 }.metadataHydrationFailed)
+        assertEquals(listOf(3001, 3002, 3001), gateway.requestedShortInfoAids)
+
+        // Explicit manual retry on 3002 overrides terminal marker and recovers cleanly.
+        repository.retrySearchCardHydration(
+            scope = this,
+            sessionId = sessionId,
+            aid = 3002,
+            appLanguage = Wenku8API.AppLanguage.SC,
+        )
+        runCurrent()
+        val card3002 = repository.onlineSearchState.value.results.first { it.aid == 3002 }
+        assertEquals("恢复作品 3002", card3002.title)
+        assertFalse(card3002.metadataHydrationFailed)
+        assertFalse(card3002.isHydratingMetadata)
+    }
+
+    @Test
+    fun onlineSearchHydration_resumesAfterCancellationIsolatesLanguagesAndProtectsDetailSeed() = runTest {
+        val gate4001 = CompletableDeferred<Unit>()
+        val gate4002 = CompletableDeferred<Unit>()
+        val gateway = FakeCatalogGateway().apply {
+            searchResultsByQuery["恢复"] = listOf(4001, 4002)
+            shortInfoInterceptor = { aid, lang ->
+                when (aid) {
+                    4001 -> gate4001.await()
+                    4002 -> gate4002.await()
+                }
+                val suffix = if (lang == Wenku8API.AppLanguage.TC) "繁體" else "简体"
+                WenkuApiResult.Success(
+                    ParsedNovelListItem(
+                        aid = aid,
+                        title = "作品 $aid ($suffix)",
+                        author = "作者",
+                    ),
+                )
+            }
+        }
+
+        val repository = DiscoveryRepository(
+            database = database,
+            apiClient = gateway,
+            monotonicClockMillis = { 10_000L + testScheduler.currentTime },
+        )
+        val transientUiScope = CoroutineScope(coroutineContext + SupervisorJob())
+        repository.submitOnlineSearch(
+            scope = transientUiScope,
+            rawQuery = "恢复",
+            mode = UnifiedSearchMode.NOVEL_TITLE,
+            appLanguage = Wenku8API.AppLanguage.SC,
+        )
+        runCurrent()
+
+        val sessionId = repository.onlineSearchState.value.searchSessionId
+        val placeholder4001 = repository.onlineSearchState.value.results.first { it.aid == 4001 }
+        assertTrue(placeholder4001.isHydratingMetadata)
+
+        // Verify tapping an unhydrated placeholder never seeds an "AID #4001" stub row into Room.
+        val detailRepo = NovelDetailRepository(
+            database = database,
+            catalogGateway = gateway,
+            novelTocSyncRepository = NovelTocSyncRepository(database),
+            ioDispatcher = StandardTestDispatcher(testScheduler),
+        )
+        detailRepo.seedFromDiscoveryItemIfNeeded(placeholder4001, Wenku8API.AppLanguage.SC)
+        assertNull(database.novelDao().getNovelByAid(4001))
+
+        // Cancel UI scope mid-hydration (simulates leaving UnifiedSearchScreen for NovelDetailScreen).
+        transientUiScope.cancel()
+        runCurrent()
+
+        // Cards remain marked hydrating (not falsely failed and not stuck in inFlightHydrationAids).
+        assertTrue(repository.onlineSearchState.value.results.first { it.aid == 4001 }.isHydratingMetadata)
+        assertFalse(repository.onlineSearchState.value.results.first { it.aid == 4001 }.metadataHydrationFailed)
+
+        // Simulate NovelDetailScreen persisting 4001 to Room before user presses Back.
+        database.novelDao().upsertNovel(
+            NovelEntity(
+                aid = 4001,
+                contentLang = Wenku8API.AppLanguage.SC.name,
+                title = "详情页写入的 4001",
+                author = "作者",
+                inBookshelf = false,
+            ),
+        )
+        gate4002.complete(Unit)
+
+        // Returning to UnifiedSearchScreen triggers viewport hydration on a new scope:
+        // 4001 resolves from Room with zero extra network call; 4002 finishes via network.
+        val callsBeforeResume = gateway.requestedShortInfoAids.count { it == 4001 }
+        repository.requestSearchResultsHydration(
+            scope = this,
+            sessionId = sessionId,
+            prioritizedAids = listOf(4001, 4002),
+            appLanguage = Wenku8API.AppLanguage.SC,
+        )
+        runCurrent()
+
+        assertEquals("详情页写入的 4001", repository.onlineSearchState.value.results.first { it.aid == 4001 }.title)
+        assertEquals("作品 4002 (简体)", repository.onlineSearchState.value.results.first { it.aid == 4002 }.title)
+        assertEquals(callsBeforeResume, gateway.requestedShortInfoAids.count { it == 4001 })
+
+        // Verify language isolation in cardCache: switching to TC fetches TC title for 4002.
+        repository.resetOnlineSearchSession()
+        advanceTimeBy(DiscoveryRepository.ONLINE_SEARCH_COOLDOWN_MILLIS)
+        gate4001.complete(Unit)
+        repository.submitOnlineSearch(
+            scope = this,
+            rawQuery = "恢复",
+            mode = UnifiedSearchMode.NOVEL_TITLE,
+            appLanguage = Wenku8API.AppLanguage.TC,
+        )
+        runCurrent()
+        assertEquals("作品 4002 (繁體)", repository.onlineSearchState.value.results.first { it.aid == 4002 }.title)
+    }
+
     private class FakeCatalogGateway : WenkuCatalogGateway {
         override val isApiConfigured: Boolean = true
 
         val listPages = mutableMapOf<Int, WenkuApiResult<ParsedNovelListPage>>()
         val searchResultsByQuery = mutableMapOf<String, List<Int>>()
         val shortInfoByAid = mutableMapOf<Int, ParsedNovelListItem>()
+        val shortInfoResultByAid = mutableMapOf<Int, WenkuApiResult<ParsedNovelListItem>>()
+        var shortInfoInterceptor: (suspend (aid: Int, lang: Wenku8API.AppLanguage) -> WenkuApiResult<ParsedNovelListItem>?)? = null
         val fullMetaByAid = mutableMapOf<Int, ParsedNovelFullMeta>()
         val dispatchedSearchQueries = mutableListOf<String>()
+        val requestedShortInfoAids = mutableListOf<Int>()
 
         override fun resolveCoverUrl(aid: Int): String = "https://img.example.test/$aid.jpg"
 
@@ -870,6 +1187,9 @@ class DiscoveryRepositoryAndApiClientTest {
             aid: Int,
             appLanguage: Wenku8API.AppLanguage,
         ): WenkuApiResult<ParsedNovelListItem> {
+            requestedShortInfoAids += aid
+            shortInfoInterceptor?.invoke(aid, appLanguage)?.let { return it }
+            shortInfoResultByAid[aid]?.let { return it }
             val item = shortInfoByAid[aid] ?: return WenkuApiResult.NetworkError("missing short info")
             return WenkuApiResult.Success(item)
         }

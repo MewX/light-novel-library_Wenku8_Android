@@ -19,6 +19,7 @@ import org.mewx.wenku8.data.local.db.entity.ReadingProgressEntity
 import org.mewx.wenku8.data.remote.api.WenkuApiResult
 import org.mewx.wenku8.data.remote.api.WenkuCatalogGateway
 import org.mewx.wenku8.domain.model.DiscoveryNovelCardItem
+import org.mewx.wenku8.domain.model.isPlaceholderAidTitle
 
 data class ChapterRowModel(
     val cid: Int,
@@ -181,7 +182,9 @@ class NovelDetailRepository(
         item: DiscoveryNovelCardItem,
         appLanguage: Wenku8API.AppLanguage,
     ) = withContext(ioDispatcher) {
-        if (item.aid <= 0) return@withContext
+        if (item.aid <= 0 || item.isHydratingMetadata || isPlaceholderAidTitle(item.title, item.aid)) {
+            return@withContext
+        }
         val existing = novelDao.getNovelByAid(item.aid)
         // Skip redundant pre-refresh Room invalidations when the local row already carries metadata.
         if (existing != null &&
@@ -318,8 +321,9 @@ class NovelDetailRepository(
 
         val currentStored = novelDao.getNovelByAid(aid)
         val mergedTitle = fullMeta?.title?.takeIf { it.isNotBlank() }
-            ?: currentStored?.title
-            ?: fallbackSeedItem?.title
+            ?: currentStored?.title?.takeIf { !isPlaceholderAidTitle(it, aid) }
+            ?: fallbackSeedItem?.title?.takeIf { !isPlaceholderAidTitle(it, aid) }
+            ?: currentStored?.title?.takeIf { it.isNotBlank() }
             ?: "AID #$aid"
 
         val incomingNovel = NovelEntity(

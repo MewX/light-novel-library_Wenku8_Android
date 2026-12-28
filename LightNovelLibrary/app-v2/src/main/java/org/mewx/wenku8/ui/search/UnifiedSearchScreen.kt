@@ -60,8 +60,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -75,6 +77,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.R
@@ -109,7 +112,13 @@ object UnifiedSearchTestTags {
     const val DIRECT_AID_ERROR = "unified_search_direct_aid_error"
     const val ONLINE_RESULTS_HEADER = "unified_search_online_results_header"
     const val ONLINE_EMPTY_TEXT = "unified_search_online_empty_text"
+    const val RESULTS_LIST = "unified_search_results_list"
 }
+
+private const val ONLINE_RESULT_KEY_PREFIX = "online_"
+private const val SEARCH_HYDRATION_PREFETCH_AHEAD = 10
+private const val SEARCH_HYDRATION_PREFETCH_BEHIND = 4
+private const val SEARCH_HYDRATION_FALLBACK_TOP_WINDOW = 12
 
 /**
  * Full-screen M3 Expressive Unified Search Studio (`05-screen-by-screen-ui-specifications.md` §Screen 4).
@@ -162,6 +171,108 @@ fun UnifiedSearchScreen(
     val onlineSearchState by discoveryRepository
         .onlineSearchState
         .collectAsStateWithLifecycle()
+
+    val latestResults by rememberUpdatedState(onlineSearchState.results)
+    val latestSessionId by rememberUpdatedState(onlineSearchState.searchSessionId)
+    var lastObservedSearchSessionId by rememberSaveable { mutableStateOf(onlineSearchState.searchSessionId) }
+
+    // Scroll back to top only when a brand-new search session replaces results; keep scroll
+    // position intact when returning from NovelDetailScreen to the same session.
+    LaunchedEffect(onlineSearchState.searchSessionId) {
+        val sid = onlineSearchState.searchSessionId
+        if (sid > 0L && sid != lastObservedSearchSessionId) {
+            lastObservedSearchSessionId = sid
+            if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+                listState.scrollToItem(0)
+            }
+        }
+    }
+
+    // Viewport-prioritized lazy metadata hydration for online search results (visible items first,
+    // followed by lookahead/lookbehind). Automatically resumes on scroll and on returning from
+    // NovelDetailScreen, and auto-retries transient failures when cards freshly re-enter view.
+    LaunchedEffect(onlineSearchState.searchSessionId, appLanguage, listState) {
+        val sessionId = onlineSearchState.searchSessionId
+        if (sessionId <= 0L) return@LaunchedEffect
+
+        var lastVisibleOnlineAids = emptySet<Int>()
+        snapshotFlow {
+            val results = latestResults
+            if (results.isEmpty() || latestSessionId != sessionId) {
+                null
+            } else {
+                val visibleOnlineAids = listState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                    val key = info.key as? String ?: return@mapNotNull null
+                    if (key.startsWith(ONLINE_RESULT_KEY_PREFIX)) {
+                        key.removePrefix(ONLINE_RESULT_KEY_PREFIX).toIntOrNull()
+                    } else {
+                        null
+                    }
+                }
+                visibleOnlineAids to results.size
+            }
+        }
+            .distinctUntilChanged()
+            .collect { snapshot ->
+                if (snapshot == null) return@collect
+                val (visibleOnlineAids, _) = snapshot
+                val results = latestResults
+                if (results.isEmpty() || latestSessionId != sessionId) return@collect
+
+                val aidToIndex = HashMap<Int, Int>(results.size)
+                results.forEachIndexed { idx, item -> aidToIndex[item.aid] = idx }
+                val visibleIndices = visibleOnlineAids.mapNotNull { aidToIndex[it] }
+
+                val (firstIdx, lastIdx) = if (visibleIndices.isNotEmpty()) {
+                    visibleIndices.min() to visibleIndices.max()
+                } else {
+                    0 to results.lastIndex.coerceAtMost(SEARCH_HYDRATION_FALLBACK_TOP_WINDOW - 1)
+                }
+
+                val aheadEnd = (lastIdx + SEARCH_HYDRATION_PREFETCH_AHEAD).coerceAtMost(results.lastIndex)
+                val behindStart = (firstIdx - SEARCH_HYDRATION_PREFETCH_BEHIND).coerceAtLeast(0)
+
+                val prioritizedAids = ArrayList<Int>((aheadEnd - behindStart + 1).coerceAtLeast(0))
+                val retryAids = HashSet<Int>()
+
+                // 1. Currently visible items first (top-to-bottom)
+                for (idx in firstIdx..lastIdx) {
+                    val card = results[idx]
+                    if (card.isHydratingMetadata) {
+                        prioritizedAids.add(card.aid)
+                    } else if (card.metadataHydrationFailed && card.aid !in lastVisibleOnlineAids) {
+                        prioritizedAids.add(card.aid)
+                        retryAids.add(card.aid)
+                    }
+                }
+                // 2. Lookahead below viewport
+                for (idx in (lastIdx + 1)..aheadEnd) {
+                    val card = results[idx]
+                    if (card.isHydratingMetadata) {
+                        prioritizedAids.add(card.aid)
+                    }
+                }
+                // 3. Lookbehind above viewport
+                for (idx in (firstIdx - 1) downTo behindStart) {
+                    val card = results[idx]
+                    if (card.isHydratingMetadata) {
+                        prioritizedAids.add(card.aid)
+                    }
+                }
+
+                lastVisibleOnlineAids = visibleOnlineAids.toHashSet()
+
+                if (prioritizedAids.isNotEmpty()) {
+                    discoveryRepository.requestSearchResultsHydration(
+                        scope = coroutineScope,
+                        sessionId = sessionId,
+                        prioritizedAids = prioritizedAids,
+                        appLanguage = appLanguage,
+                        retryableAidsToRetry = retryAids,
+                    )
+                }
+            }
+    }
 
     // Instant <1ms local Room bookshelf filter updated on every keystroke.
     LaunchedEffect(queryText) {
@@ -444,7 +555,9 @@ fun UnifiedSearchScreen(
 
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag(UnifiedSearchTestTags.RESULTS_LIST),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -682,15 +795,28 @@ fun UnifiedSearchScreen(
                     } else {
                         items(
                             items = onlineSearchState.results,
-                            key = { "online_${it.aid}" },
+                            key = { "$ONLINE_RESULT_KEY_PREFIX${it.aid}" },
                         ) { onlineItem ->
                             val onlineOrigin = Wenku8SharedElementKeys.NOVEL_SEARCH_ONLINE_ORIGIN
+                            val activeSessionId = onlineSearchState.searchSessionId
                             DiscoveryNovelCard(
                                 item = onlineItem,
                                 sharedTransitionOrigin = onlineOrigin,
                                 onClick = {
                                     onNovelClickedWithOrigin?.invoke(onlineItem, onlineOrigin)
                                         ?: onNovelClicked(onlineItem)
+                                },
+                                onRetryHydration = if (onlineItem.metadataHydrationFailed) {
+                                    {
+                                        discoveryRepository.retrySearchCardHydration(
+                                            scope = coroutineScope,
+                                            sessionId = activeSessionId,
+                                            aid = onlineItem.aid,
+                                            appLanguage = appLanguage,
+                                        )
+                                    }
+                                } else {
+                                    null
                                 },
                             )
                         }

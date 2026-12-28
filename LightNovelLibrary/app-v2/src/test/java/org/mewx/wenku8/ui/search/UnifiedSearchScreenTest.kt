@@ -9,10 +9,12 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -252,11 +254,134 @@ class UnifiedSearchScreenTest {
         composeTestRule.onNodeWithTag(UnifiedSearchTestTags.SCREEN_ROOT).assertDoesNotExist()
     }
 
+    @Test
+    fun scrollingPastInitialTwelveOnlineResultsHydratesLaterTitlesInsteadOfAidPlaceholder() {
+        val aids = (101..125).toList()
+        val gateway = FakeSearchGateway().apply {
+            searchResultsByQuery["异世界"] = aids
+            for (aid in aids) {
+                shortInfoByAid[aid] = ParsedNovelListItem(
+                    aid = aid,
+                    title = "轻小说作品 #$aid",
+                    author = "作者 $aid",
+                    bookStatus = "连载中",
+                    lastUpdate = "2026-12-20",
+                    tagsCsv = "奇幻 冒险",
+                    introShort = "这是第 $aid 部作品的简介。",
+                )
+            }
+        }
+        val repository = DiscoveryRepository(database = database, apiClient = gateway)
+
+        composeTestRule.setContent {
+            Box(modifier = Modifier.size(width = 412.dp, height = 892.dp)) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    UnifiedSearchScreen(
+                        discoveryRepository = repository,
+                        appLanguage = Wenku8API.AppLanguage.SC,
+                        onNavigateBack = {},
+                        onNovelClicked = {},
+                        onOpenNetworkDiagnostics = {},
+                        autoFocusInputOnEntry = false,
+                    )
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithTag(UnifiedSearchTestTags.QUERY_INPUT).performTextReplacement("异世界")
+        composeTestRule.onNodeWithTag(UnifiedSearchTestTags.SUBMIT_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("轻小说作品 #101").assertIsDisplayed()
+
+        // Scroll past the old 12-item hydration cliff all the way to item #25 (aid 125).
+        composeTestRule
+            .onNodeWithTag(UnifiedSearchTestTags.RESULTS_LIST)
+            .performScrollToKey("online_125")
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("轻小说作品 #125").assertIsDisplayed()
+        composeTestRule.onNodeWithText("AID #125").assertDoesNotExist()
+    }
+
+    @Test
+    fun hydratingCardShowsLoadingSkeletonAndFailedCardRecoversViaInlineRetryButton() {
+        val gate5001 = CompletableDeferred<Unit>()
+        val gateway = FakeSearchGateway().apply {
+            searchResultsByQuery["加载态"] = listOf(5001, 5002)
+            shortInfoInterceptor = { aid, _ ->
+                if (aid == 5001) {
+                    gate5001.await()
+                    WenkuApiResult.Success(
+                        ParsedNovelListItem(
+                            aid = 5001,
+                            title = "挂起后完成的 5001",
+                            author = "作者一",
+                        ),
+                    )
+                } else {
+                    null
+                }
+            }
+        }
+        val repository = DiscoveryRepository(database = database, apiClient = gateway)
+
+        composeTestRule.setContent {
+            Box(modifier = Modifier.size(width = 412.dp, height = 892.dp)) {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    UnifiedSearchScreen(
+                        discoveryRepository = repository,
+                        appLanguage = Wenku8API.AppLanguage.SC,
+                        onNavigateBack = {},
+                        onNovelClicked = {},
+                        onOpenNetworkDiagnostics = {},
+                        autoFocusInputOnEntry = false,
+                    )
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithTag(UnifiedSearchTestTags.QUERY_INPUT).performTextReplacement("加载态")
+        composeTestRule.onNodeWithTag(UnifiedSearchTestTags.SUBMIT_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+
+        // 5001 is still in flight: shows hydrating skeleton instead of raw "AID #5001".
+        composeTestRule
+            .onNodeWithTag("${DiscoveryTestTags.NOVEL_CARD_HYDRATING_PREFIX}5001", useUnmergedTree = true)
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("正在加载书籍信息…").assertIsDisplayed()
+        composeTestRule.onNodeWithText("AID #5001").assertDoesNotExist()
+
+        // 5002 failed transiently: shows fallback "AID #5002" + inline retry button.
+        composeTestRule.onNodeWithText("AID #5002").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("${DiscoveryTestTags.NOVEL_CARD_RETRY_PREFIX}5002").assertIsDisplayed()
+
+        // Complete 5001 -> transitions smoothly to real title.
+        gate5001.complete(Unit)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("挂起后完成的 5001").assertIsDisplayed()
+        composeTestRule
+            .onNodeWithTag("${DiscoveryTestTags.NOVEL_CARD_HYDRATING_PREFIX}5001", useUnmergedTree = true)
+            .assertDoesNotExist()
+
+        // Make 5002 succeed and tap inline Retry button -> recovers to real title.
+        gateway.shortInfoByAid[5002] = ParsedNovelListItem(
+            aid = 5002,
+            title = "重试成功的 5002",
+            author = "作者二",
+        )
+        composeTestRule.onNodeWithTag("${DiscoveryTestTags.NOVEL_CARD_RETRY_PREFIX}5002").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("重试成功的 5002").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("${DiscoveryTestTags.NOVEL_CARD_RETRY_PREFIX}5002").assertDoesNotExist()
+    }
+
     private class FakeSearchGateway : WenkuCatalogGateway {
         override val isApiConfigured: Boolean = true
         var onlineSearchCallCount: Int = 0
         val searchResultsByQuery = mutableMapOf<String, List<Int>>()
         val shortInfoByAid = mutableMapOf<Int, ParsedNovelListItem>()
+        var shortInfoInterceptor: (suspend (aid: Int, lang: Wenku8API.AppLanguage) -> WenkuApiResult<ParsedNovelListItem>?)? = null
         val fullMetaByAid = mutableMapOf<Int, ParsedNovelFullMeta>()
 
         override fun resolveCoverUrl(aid: Int): String = ""
@@ -282,6 +407,7 @@ class UnifiedSearchScreenTest {
             aid: Int,
             appLanguage: Wenku8API.AppLanguage,
         ): WenkuApiResult<ParsedNovelListItem> {
+            shortInfoInterceptor?.invoke(aid, appLanguage)?.let { return it }
             return shortInfoByAid[aid]?.let { WenkuApiResult.Success(it) }
                 ?: WenkuApiResult.NetworkError("missing short info")
         }

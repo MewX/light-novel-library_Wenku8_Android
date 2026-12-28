@@ -66,6 +66,8 @@
     <string name="search_online_results_section">全站搜索结果 (%1$d)</string>
     <string name="search_online_empty">未找到与「%1$s」匹配的作品</string>
     <string name="search_direct_aid_invalid">请输入有效的数字 AID（例如 1306 或 AID 1306）</string>
+    <string name="search_card_hydrating">正在加载书籍信息…</string>
+    <string name="search_card_hydrate_failed">书籍信息加载失败</string>
 
     <!-- Theme & Home Preview Controls -->
     <string name="theme_section_title">阅读主题与墨水屏预览 (M3 Expressive)</string>

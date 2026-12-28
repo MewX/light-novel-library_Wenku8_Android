@@ -54,6 +54,16 @@ interface NovelDao {
     @Query("SELECT * FROM novels WHERE aid = :aid LIMIT 1")
     suspend fun getNovelByAid(aid: Int): NovelEntity?
 
+    @Query("SELECT * FROM novels WHERE aid IN (:aids)")
+    suspend fun getNovelsByAidsChunk(aids: List<Int>): List<NovelEntity>
+
+    suspend fun getNovelsByAids(aids: List<Int>): List<NovelEntity> {
+        if (aids.isEmpty()) return emptyList()
+        return aids.distinct().chunked(SQLITE_SAFE_BIND_CHUNK_SIZE).flatMap { chunk ->
+            getNovelsByAidsChunk(chunk)
+        }
+    }
+
     @Query("SELECT * FROM novels WHERE aid = :aid LIMIT 1")
     fun observeNovelByAid(aid: Int): Flow<NovelEntity?>
 
