@@ -786,6 +786,130 @@ class NovelDetailAndDownloadTest {
     }
 
     @Test
+    fun buildWenku8WebBookUrl_formatsCanonicalWenku8ComUrlAndRejectsNonPositiveAid() {
+        assertEquals("https://www.wenku8.com/book/5.htm", buildWenku8WebBookUrl(5))
+        assertEquals("https://www.wenku8.com/book/3770.htm", buildWenku8WebBookUrl(3770))
+        assertNull(buildWenku8WebBookUrl(0))
+        assertNull(buildWenku8WebBookUrl(-7))
+    }
+
+    @Test
+    fun openWebButton_opensWenku8ComBookPageShowsTooltipAndLogsAnalyticsAcrossLocales() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        Shadows.shadowOf(app).clearNextStartedActivities()
+
+        val loggedEvents = mutableListOf<Pair<String, Map<String, Any>>>()
+        org.mewx.wenku8.util.AnalyticsTracker.setTestBackend(
+            object : org.mewx.wenku8.util.AnalyticsTracker.Backend {
+                override fun logEvent(eventName: String, params: Map<String, Any>) {
+                    loggedEvents.add(eventName to params)
+                }
+
+                override fun setUserProperty(name: String, value: String?) = Unit
+            },
+        )
+
+        try {
+            composeTestRule.setContent {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    NovelDetailScreen(
+                        aid = 5,
+                        novelDetailRepository = detailRepository,
+                        bookshelfRepository = bookshelfRepository,
+                        novelDownloadRepository = downloadRepository,
+                        appLanguage = Wenku8API.AppLanguage.SC,
+                        onNavigateBack = {},
+                        onOpenReader = {},
+                        enableLiveAdViewInflation = false,
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            // Long-pressing shows the descriptive tooltip explaining web page + TXT download
+            composeTestRule.onNodeWithTag(NovelDetailTestTags.OPEN_WEB_BUTTON)
+                .assertIsDisplayed()
+                .performTouchInput { longClick() }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithText("打开作品官网（可下载 TXT）").assertIsDisplayed()
+
+            // Clicking opens https://www.wenku8.com/book/5.htm via system browser Intent.ACTION_VIEW
+            composeTestRule.onNodeWithTag(NovelDetailTestTags.OPEN_WEB_BUTTON).performClick()
+            composeTestRule.waitForIdle()
+
+            val viewIntent = Shadows.shadowOf(app).nextStartedActivity
+            assertNotNull("Expected ACTION_VIEW browser intent", viewIntent)
+            assertEquals(Intent.ACTION_VIEW, viewIntent.action)
+            assertEquals("https://www.wenku8.com/book/5.htm", viewIntent.data?.toString())
+            assertTrue(
+                "External browser intent should include FLAG_ACTIVITY_NEW_TASK",
+                (viewIntent.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0,
+            )
+
+            val webOpenEvent = loggedEvents.firstOrNull {
+                it.first == org.mewx.wenku8.util.AnalyticsTracker.Events.NOVEL_WEB_OPEN
+            }
+            assertNotNull("Expected novel_web_open analytics event", webOpenEvent)
+            assertEquals("5", webOpenEvent!!.second[org.mewx.wenku8.util.AnalyticsTracker.Params.ITEM_ID])
+            assertEquals(
+                "detail_top_bar",
+                webOpenEvent.second[org.mewx.wenku8.util.AnalyticsTracker.Params.SOURCE],
+            )
+
+            val expectedLabels = listOf(
+                Locale.SIMPLIFIED_CHINESE to "打开作品官网（可下载 TXT）",
+                Locale.TAIWAN to "開啟作品官網（可下載 TXT）",
+                Locale("zh", "HK") to "開啟作品官網（可下載 TXT）",
+            )
+            for ((locale, expectedLabel) in expectedLabels) {
+                val localizedConfig = Configuration(app.resources.configuration).apply {
+                    setLocale(locale)
+                }
+                val localizedContext = app.createConfigurationContext(localizedConfig)
+                assertEquals(expectedLabel, localizedContext.getString(R.string.detail_action_open_web))
+            }
+        } finally {
+            org.mewx.wenku8.util.AnalyticsTracker.resetForTests()
+        }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp")
+    fun openWebButton_usesCustomExternalUrlCallbackAndRendersCleanlyInNarrowEinkTopBar() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        Shadows.shadowOf(app).clearNextStartedActivities()
+
+        val openedUrls = mutableListOf<String>()
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.E_INK) {
+                NovelDetailScreen(
+                    aid = 12345,
+                    novelDetailRepository = detailRepository,
+                    bookshelfRepository = bookshelfRepository,
+                    novelDownloadRepository = downloadRepository,
+                    appLanguage = Wenku8API.AppLanguage.SC,
+                    onOpenExternalUrl = { url -> openedUrls.add(url) },
+                    enableLiveAdViewInflation = false,
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag(NovelDetailTestTags.SHARE_BUTTON).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(NovelDetailTestTags.REFRESH_BUTTON).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(NovelDetailTestTags.OPEN_WEB_BUTTON)
+            .assertIsDisplayed()
+            .performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(listOf("https://www.wenku8.com/book/12345.htm"), openedUrls)
+        assertNull(
+            "Custom external URL handler must intercept before starting a system Activity",
+            Shadows.shadowOf(app).nextStartedActivity,
+        )
+    }
+
+    @Test
     fun serverSupportBannerAd_debugBuildUsesTestAdMobAppAndBannerIdsExclusively() {
         val debugUnits = ServerSupportAdConstants.candidateBannerAdUnitIds(isDebugBuild = true)
         assertEquals(

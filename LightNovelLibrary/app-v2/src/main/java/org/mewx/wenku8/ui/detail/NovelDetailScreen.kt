@@ -61,6 +61,7 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.RestartAlt
@@ -166,6 +167,7 @@ import org.mewx.wenku8.ui.components.animateScrollToItemSafely
 import org.mewx.wenku8.ui.discovery.bookStatusLeadingIcon
 import org.mewx.wenku8.ui.discovery.formatBookStatusLabel
 import org.mewx.wenku8.ui.profile.formatByteSize
+import org.mewx.wenku8.ui.profile.openSafeBrowserUrl
 import org.mewx.wenku8.ui.reader.ArtbookLightboxOverlay
 import org.mewx.wenku8.ui.reader.ArtbookSourceAnchor
 import org.mewx.wenku8.ui.reader.captureArtbookSourceAnchorFromCoordinates
@@ -185,6 +187,7 @@ object NovelDetailTestTags {
     const val BACK_BUTTON = "novel_detail_back_button"
     const val SHARE_BUTTON = "novel_detail_share_button"
     const val REFRESH_BUTTON = "novel_detail_refresh_button"
+    const val OPEN_WEB_BUTTON = "novel_detail_open_web_button"
     const val COVER_IMAGE_TRIGGER = "novel_detail_cover_image_trigger"
     const val NOVEL_TITLE_TEXT = "novel_detail_title_text"
     const val BOOK_STATUS_BADGE = "novel_detail_book_status_badge"
@@ -273,6 +276,7 @@ fun NovelDetailScreen(
     onAuthorClicked: (String) -> Unit = {},
     onTagClicked: (String) -> Unit = {},
     onOpenNetworkDiagnostics: (() -> Unit)? = null,
+    onOpenExternalUrl: ((String) -> Unit)? = null,
     onOpenCoverLightbox: ((title: String, coverUrl: String) -> Unit)? = null,
     onOpenCoverLightboxWithAnchor: (
         (
@@ -632,6 +636,30 @@ fun NovelDetailScreen(
                                 imageVector = Icons.Outlined.Refresh,
                                 contentDescription = refreshLabel,
                             )
+                        }
+                        val webBookUrl = remember(aid) { buildWenku8WebBookUrl(aid) }
+                        if (webBookUrl != null) {
+                            val openWebLabel = stringResource(R.string.detail_action_open_web)
+                            TooltipIconButton(
+                                tooltipText = openWebLabel,
+                                onClick = {
+                                    org.mewx.wenku8.util.AnalyticsTracker.logNovelWebOpen(
+                                        aid = aid,
+                                        source = "detail_top_bar",
+                                    )
+                                    if (onOpenExternalUrl != null) {
+                                        onOpenExternalUrl(webBookUrl)
+                                    } else {
+                                        openSafeBrowserUrl(context, webBookUrl)
+                                    }
+                                },
+                                modifier = Modifier.testTag(NovelDetailTestTags.OPEN_WEB_BUTTON),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.OpenInBrowser,
+                                    contentDescription = openWebLabel,
+                                )
+                            }
                         }
                     },
                 )
@@ -3264,6 +3292,11 @@ private fun formatCompactCount(count: Int): String {
 private fun copyTextToClipboard(context: Context, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     cm.setPrimaryClip(ClipData.newPlainText("Wenku8 Novel", text))
+}
+
+internal fun buildWenku8WebBookUrl(aid: Int): String? {
+    if (aid <= 0) return null
+    return "https://www.wenku8.com/book/$aid.htm"
 }
 
 private fun shareNovelExternally(context: Context, shareText: String) {

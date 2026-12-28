@@ -540,6 +540,7 @@
     <string name="detail_top_bar_title_format">作品详情 · #%1$d</string>
     <string name="detail_action_share">分享作品</string>
     <string name="detail_action_refresh">刷新详情与目录</string>
+    <string name="detail_action_open_web">打开作品官网（可下载 TXT）</string>
     <string name="detail_author_prefix_format">作者：%1$s</string>
     <string name="detail_word_count_wan_format">全文 %1$.1f 万字</string>
     <string name="detail_word_count_char_format">全文 %1$d 字</string>

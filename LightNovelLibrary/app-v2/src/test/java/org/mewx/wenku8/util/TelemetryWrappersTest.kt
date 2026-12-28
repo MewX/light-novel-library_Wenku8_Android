@@ -181,6 +181,7 @@ class TelemetryWrappersTest {
         AnalyticsTracker.logDailyCheckIn(effectiveClick = true, outcome = "success")
         AnalyticsTracker.logLogin(method = "email", success = true)
         AnalyticsTracker.logShareNovel(aid = 1973)
+        AnalyticsTracker.logNovelWebOpen(aid = 1973, source = "DETAIL_TOP_BAR")
         AnalyticsTracker.logReaderOpen(
             aid = 1973,
             cid = 88001,
@@ -200,7 +201,7 @@ class TelemetryWrappersTest {
             distributionChannel = "playstore",
         )
 
-        assertEquals(9, analyticsBackend.events.size)
+        assertEquals(10, analyticsBackend.events.size)
 
         val screenEvent = analyticsBackend.events[0]
         assertEquals(AnalyticsTracker.Events.SCREEN_VIEW, screenEvent.name)
@@ -236,16 +237,21 @@ class TelemetryWrappersTest {
         assertEquals("novel", shareEvent.params[AnalyticsTracker.Params.CONTENT_TYPE])
         assertEquals("1973", shareEvent.params[AnalyticsTracker.Params.ITEM_ID])
 
-        val readerOpen = analyticsBackend.events[6]
+        val webOpenEvent = analyticsBackend.events[6]
+        assertEquals(AnalyticsTracker.Events.NOVEL_WEB_OPEN, webOpenEvent.name)
+        assertEquals("1973", webOpenEvent.params[AnalyticsTracker.Params.ITEM_ID])
+        assertEquals("detail_top_bar", webOpenEvent.params[AnalyticsTracker.Params.SOURCE])
+
+        val readerOpen = analyticsBackend.events[7]
         assertEquals(AnalyticsTracker.Events.READER_OPEN, readerOpen.name)
         assertEquals("curl", readerOpen.params[AnalyticsTracker.Params.PAGE_TURN_MODE])
         assertEquals("dual", readerOpen.params[AnalyticsTracker.Params.COLUMN_MODE])
 
-        val readerEnd = analyticsBackend.events[7]
+        val readerEnd = analyticsBackend.events[8]
         assertEquals(AnalyticsTracker.Events.READER_SESSION_END, readerEnd.name)
         assertEquals(720L, readerEnd.params[AnalyticsTracker.Params.DURATION_SEC])
 
-        val migrationPath = analyticsBackend.events[8]
+        val migrationPath = analyticsBackend.events[9]
         assertEquals(AnalyticsTracker.Events.SAVE_MIGRATION_PATH_SELECTION, migrationPath.name)
         assertEquals("true", migrationPath.params[AnalyticsTracker.Params.VALID_PATH])
 
@@ -263,6 +269,7 @@ class TelemetryWrappersTest {
         AnalyticsTracker.logSearch(searchTerm = "   ", mode = "title")
         AnalyticsTracker.logReaderSessionEnd(aid = 10, durationSec = 0L)
         AnalyticsTracker.logBookshelfRemove(count = 0, source = "bookshelf")
+        AnalyticsTracker.logNovelWebOpen(aid = 0, source = "detail_top_bar")
         assertTrue(analyticsBackend.events.isEmpty())
 
         // Without backend and with GMS disabled, initialize + log must safely no-op.

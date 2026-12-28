@@ -44,6 +44,7 @@ object AnalyticsTracker {
         const val READER_SESSION_END = "reader_session_end"
         const val NOVEL_DOWNLOAD_START = "novel_download_start"
         const val NOVEL_DOWNLOAD_COMPLETE = "novel_download_complete"
+        const val NOVEL_WEB_OPEN = "novel_web_open"
         const val REVIEW_POST = "review_post"
         const val REVIEW_REPLY = "review_reply"
         const val V1_STORAGE_MIGRATION = "v1_storage_migration"
@@ -295,6 +296,17 @@ object AnalyticsTracker {
             mapOf(
                 Params.CONTENT_TYPE to "novel",
                 Params.ITEM_ID to aid.toString(),
+            ),
+        )
+    }
+
+    fun logNovelWebOpen(aid: Int, source: String = "detail_top_bar") {
+        if (aid <= 0) return
+        logEvent(
+            Events.NOVEL_WEB_OPEN,
+            mapOf(
+                Params.ITEM_ID to aid.toString(),
+                Params.SOURCE to source.trim().ifBlank { "detail_top_bar" }.lowercase(),
             ),
         )
     }
