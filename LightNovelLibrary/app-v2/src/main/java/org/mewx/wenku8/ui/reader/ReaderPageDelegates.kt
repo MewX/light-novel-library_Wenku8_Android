@@ -1006,21 +1006,6 @@ fun resolveNineZoneTapAction(
 }
 
 /**
- * Predictive-Back-safe left-edge brightness gesture check (`10-next-gen-reader-engine-architecture.md` §6):
- * strictly inset to `24.dp .. 72.dp` so the outer `0 .. 24.dp` bezel always belongs to Android 14–16
- * system Predictive Back!
- */
-fun isWithinPredictiveBackSafeBrightnessStrip(
-    touchXPx: Float,
-    densityScale: Float,
-): Boolean {
-    val safeScale = densityScale.coerceAtLeast(0.5f)
-    val minX = 24f * safeScale
-    val maxX = 72f * safeScale
-    return touchXPx in minX..maxX
-}
-
-/**
  * Builds the active [ReaderVisualPalette] from a [ReaderAppearanceConfig], supporting both light
  * and dark custom background images, 3-level readability scrims, per-polarity custom ink colors
  * (`#122`), E-Ink monochrome override, and the reused app-v1 simulated parchment paper texture.
@@ -1182,7 +1167,6 @@ fun ReaderViewportHost(
     lineDistanceDp: Int,
     paragraphDistanceDp: Int,
     pageEdgeDistanceDp: Int,
-    leftEdgeBrightnessDragEnabled: Boolean,
     justifyText: Boolean = Wenku8UserPreferences.DEFAULT_READER_TEXT_JUSTIFY_ENABLED,
     contentHighlight: ReaderContentHighlight = ReaderContentHighlight(),
     continuousScrollJumpCommand: ContinuousScrollJumpCommand? = null,
@@ -1194,7 +1178,6 @@ fun ReaderViewportHost(
     dualColumnSpineCenterXPx: Float? = null,
     novelTitle: String = "",
     onTapZoneAction: (ReaderTapZoneAction) -> Unit,
-    onBrightnessDragDelta: (Float) -> Unit,
     onIllustrationClicked: (imageUrl: String, imageIndexInChapter: Int) -> Unit,
     onIllustrationClickedWithAnchor: ((imageUrl: String, imageIndexInChapter: Int, anchor: ArtbookSourceAnchor?) -> Unit)? = null,
     hiddenIllustrationKey: Pair<Int, Int>? = null,
@@ -1221,7 +1204,6 @@ fun ReaderViewportHost(
         pageTurnMode
     }
 
-    val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     val isRtlBunkobon = effectiveMode == ReaderPageTurnMode.VERTICAL_BUNKOBON
     val isInstantPageTurn = effectiveMode == ReaderPageTurnMode.EINK_INSTANT || (isEink && isRtlBunkobon)
@@ -1239,7 +1221,6 @@ fun ReaderViewportHost(
     }
     val latestOnTapZoneAction by rememberUpdatedState(onTapZoneAction)
     val latestOnInstantPageSwipe by rememberUpdatedState(onInstantPageSwipe)
-    val latestOnBrightnessDragDelta by rememberUpdatedState(onBrightnessDragDelta)
 
     Box(
         modifier = modifier
@@ -1379,72 +1360,6 @@ fun ReaderViewportHost(
                                 resultPos
                             }
                             if (upPos != null) dispatchTap(upPos)
-                        }
-                    }
-                }
-            }
-            .pointerInput(leftEdgeBrightnessDragEnabled, density.density) {
-                if (leftEdgeBrightnessDragEnabled) {
-                    // Intercept vertical drags inside `24..72dp` during `PointerEventPass.Initial`
-                    // (top-down, BEFORE child `LazyColumn` in `CONTINUOUS_SCROLL` consumes vertical
-                    // scroll events on `PointerEventPass.Main`), while letting taps, horizontal page
-                    // swipes, multi-touch pinches, and normal scrolling outside `24..72dp` pass through!
-                    awaitEachGesture {
-                        val down = awaitFirstDown(
-                            requireUnconsumed = false,
-                            pass = PointerEventPass.Initial,
-                        )
-                        if (!isWithinPredictiveBackSafeBrightnessStrip(
-                                touchXPx = down.position.x,
-                                densityScale = density.density,
-                            )
-                        ) {
-                            return@awaitEachGesture
-                        }
-
-                        val pointerId = down.id
-                        val touchSlop = viewConfiguration.touchSlop
-                        var lastY = down.position.y
-                        var lockedBrightnessDrag = false
-
-                        while (true) {
-                            val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                            if (!lockedBrightnessDrag && event.changes.count { it.pressed } > 1) {
-                                break
-                            }
-                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                            if (!change.pressed) {
-                                if (lockedBrightnessDrag) {
-                                    change.consume()
-                                }
-                                break
-                            }
-
-                            if (!lockedBrightnessDrag) {
-                                val totalDx = change.position.x - down.position.x
-                                val totalDy = change.position.y - down.position.y
-                                if (kotlin.math.abs(totalDx) > touchSlop &&
-                                    kotlin.math.abs(totalDx) > kotlin.math.abs(totalDy)
-                                ) {
-                                    break
-                                }
-                                if (kotlin.math.abs(totalDy) > touchSlop) {
-                                    lockedBrightnessDrag = true
-                                    val slopSign = if (totalDy > 0f) 1f else -1f
-                                    lastY = down.position.y + slopSign * touchSlop
-                                }
-                            }
-
-                            if (lockedBrightnessDrag) {
-                                val dragAmountY = change.position.y - lastY
-                                lastY = change.position.y
-                                change.consume()
-                                if (size.height > 0 && dragAmountY != 0f) {
-                                    // Dragging upward (`dragAmountY < 0`) increases brightness.
-                                    val deltaFraction = (-dragAmountY / (size.height * 0.65f))
-                                    latestOnBrightnessDragDelta(deltaFraction)
-                                }
-                            }
                         }
                     }
                 }

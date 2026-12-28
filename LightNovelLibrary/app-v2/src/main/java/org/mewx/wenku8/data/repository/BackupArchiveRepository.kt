@@ -891,7 +891,6 @@ class BackupArchiveRepository(
             put("lastDayPaperPreset", prefs.lastDayPaperPreset.name)
             put("lastNightPaperPreset", prefs.lastNightPaperPreset.name)
             put("readerKeepScreenOn", prefs.readerKeepScreenOn)
-            put("readerEdgeBrightnessDragEnabled", prefs.readerEdgeBrightnessDragEnabled)
             put("volumeKeyPagingEnabled", prefs.volumeKeyPagingEnabled)
             put("autoOptimizeConnectionEnabled", prefs.autoOptimizeConnectionEnabled)
             put("ttsAutoFallbackEnabled", prefs.ttsAutoFallbackEnabled)
@@ -1032,7 +1031,6 @@ class BackupArchiveRepository(
             lastDayPaperPreset = lastDayPaperPreset,
             lastNightPaperPreset = lastNightPaperPreset,
             readerKeepScreenOn = obj.optBoolean("readerKeepScreenOn", fallbackPrefs.readerKeepScreenOn),
-            readerEdgeBrightnessDragEnabled = obj.optBoolean("readerEdgeBrightnessDragEnabled", fallbackPrefs.readerEdgeBrightnessDragEnabled),
             volumeKeyPagingEnabled = obj.optBoolean("volumeKeyPagingEnabled", fallbackPrefs.volumeKeyPagingEnabled),
             autoOptimizeConnectionEnabled = obj.optBoolean("autoOptimizeConnectionEnabled", fallbackPrefs.autoOptimizeConnectionEnabled),
             ttsAutoFallbackEnabled = obj.optBoolean("ttsAutoFallbackEnabled", fallbackPrefs.ttsAutoFallbackEnabled),

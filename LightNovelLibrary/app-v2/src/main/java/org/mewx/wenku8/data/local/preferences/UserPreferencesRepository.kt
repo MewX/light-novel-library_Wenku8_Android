@@ -47,7 +47,7 @@ import java.io.IOException
  * - Plus `v2.0`: [themeMode] (where [Wenku8ThemeMode.SYSTEM] unifies system Day/Night + Material You
  *   dynamic color), [defaultHomeDestination] (`LATEST` default / `BOOKSHELF`), [bookshelfViewMode],
  *   [bookshelfSortMode], [readerPageTurnMode], [readerColumnMode], [readerPaperPreset],
- *   [readerKeepScreenOn], [readerEdgeBrightnessDragEnabled], [volumeKeyPagingEnabled],
+ *   [readerKeepScreenOn], [volumeKeyPagingEnabled],
  *   [autoOptimizeConnectionEnabled], and [legacyV1InternalMigrationVersion].
  */
 /**
@@ -284,7 +284,6 @@ data class Wenku8UserPreferences(
     val lastDayUsesCustomBackground: Boolean = false,
     val lastNightUsesCustomBackground: Boolean = false,
     val readerKeepScreenOn: Boolean = false,
-    val readerEdgeBrightnessDragEnabled: Boolean = false,
     val volumeKeyPagingEnabled: Boolean = true,
     val autoOptimizeConnectionEnabled: Boolean = false,
     val cachedNoticeText: String = "",
@@ -634,10 +633,6 @@ class UserPreferencesRepository(
         dataStore.edit { it[Keys.READER_KEEP_SCREEN_ON] = enabled }
     }
 
-    suspend fun setReaderEdgeBrightnessDragEnabled(enabled: Boolean) {
-        dataStore.edit { it[Keys.READER_EDGE_BRIGHTNESS_DRAG] = enabled }
-    }
-
     suspend fun setVolumeKeyPagingEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.VOLUME_KEY_PAGING_ENABLED] = enabled }
     }
@@ -962,7 +957,6 @@ class UserPreferencesRepository(
             prefs[Keys.LAST_NIGHT_USES_CUSTOM_BG] = imported.lastNightUsesCustomBackground &&
                 sanitizedAppearance.hasSavedCustomBackground && sanitizedAppearance.customBackgroundIsDark
             prefs[Keys.READER_KEEP_SCREEN_ON] = imported.readerKeepScreenOn
-            prefs[Keys.READER_EDGE_BRIGHTNESS_DRAG] = imported.readerEdgeBrightnessDragEnabled
             prefs[Keys.VOLUME_KEY_PAGING_ENABLED] = imported.volumeKeyPagingEnabled
             prefs[Keys.AUTO_OPTIMIZE_CONNECTION_ENABLED] = imported.autoOptimizeConnectionEnabled
             prefs[Keys.TTS_AUTO_FALLBACK_ENABLED] = imported.ttsAutoFallbackEnabled
@@ -1130,7 +1124,6 @@ class UserPreferencesRepository(
             lastDayUsesCustomBackground = prefs[Keys.LAST_DAY_USES_CUSTOM_BG] ?: false,
             lastNightUsesCustomBackground = prefs[Keys.LAST_NIGHT_USES_CUSTOM_BG] ?: false,
             readerKeepScreenOn = prefs[Keys.READER_KEEP_SCREEN_ON] ?: false,
-            readerEdgeBrightnessDragEnabled = prefs[Keys.READER_EDGE_BRIGHTNESS_DRAG] ?: false,
             volumeKeyPagingEnabled = prefs[Keys.VOLUME_KEY_PAGING_ENABLED] ?: true,
             autoOptimizeConnectionEnabled = prefs[Keys.AUTO_OPTIMIZE_CONNECTION_ENABLED] ?: false,
             cachedNoticeText = prefs[Keys.CACHED_NOTICE_TEXT] ?: "",
@@ -1240,7 +1233,6 @@ class UserPreferencesRepository(
         val LAST_DAY_USES_CUSTOM_BG = booleanPreferencesKey("last_day_uses_custom_bg")
         val LAST_NIGHT_USES_CUSTOM_BG = booleanPreferencesKey("last_night_uses_custom_bg")
         val READER_KEEP_SCREEN_ON = booleanPreferencesKey("reader_keep_screen_on")
-        val READER_EDGE_BRIGHTNESS_DRAG = booleanPreferencesKey("reader_edge_brightness_drag")
         val VOLUME_KEY_PAGING_ENABLED = booleanPreferencesKey("volume_key_paging_enabled")
         val AUTO_OPTIMIZE_CONNECTION_ENABLED = booleanPreferencesKey("auto_optimize_connection_enabled")
         val CACHED_NOTICE_TEXT = stringPreferencesKey("cached_notice_text")

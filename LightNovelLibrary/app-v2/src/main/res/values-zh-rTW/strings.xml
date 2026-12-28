@@ -891,7 +891,17 @@
     <string name="reader_appearance_custom_color_light_format">亮度：%1$d%%</string>
     <string name="reader_appearance_custom_color_apply">套用</string>
 
-    <!-- TTS audio cache (#285) -->
+    <!-- Reader HUD brightness & TTS volume capsules + TTS audio cache (#285) -->
+    <string name="reader_capsule_brightness_label">亮度</string>
+    <string name="reader_capsule_brightness_auto">自動</string>
+    <string name="reader_capsule_brightness_auto_tooltip">切換跟隨系統亮度</string>
+    <string name="reader_capsule_brightness_pill_format">螢幕亮度 %1$d%%</string>
+    <string name="reader_capsule_brightness_pill_auto">螢幕亮度 · 跟隨系統</string>
+    <string name="reader_capsule_volume_label">音量</string>
+    <string name="reader_capsule_volume_muted">靜音</string>
+    <string name="reader_capsule_volume_mute_tooltip">靜音或恢復朗讀音量</string>
+    <string name="reader_capsule_volume_pill_format">朗讀音量 %1$d%%</string>
+    <string name="reader_capsule_volume_pill_muted">朗讀音量 · 已靜音</string>
     <string name="tts_clear_audio_cache_title">清除語音合成快取</string>
     <string name="tts_clear_audio_cache_action">清除</string>
     <string name="tts_clear_audio_cache_summary_format">已快取 %1$s / %2$s（%3$d 個音訊片段），清除後朗讀將按需重新合成</string>

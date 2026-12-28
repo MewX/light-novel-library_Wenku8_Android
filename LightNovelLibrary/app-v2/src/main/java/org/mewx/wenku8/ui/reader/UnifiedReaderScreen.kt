@@ -62,9 +62,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Collections
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DarkMode
@@ -316,14 +319,21 @@ object ReaderTestTags {
     const val TOC_SHEET = "reader_toc_sheet"
     const val TOC_HEADER_TITLE = "reader_toc_header_title"
     const val TOC_VOLUME_SUBTITLE = "reader_toc_volume_subtitle"
+    const val TOC_CLOSE_BUTTON = "reader_toc_close_button"
     const val TOC_CHAPTER_ITEM_PREFIX = "reader_toc_chapter_"
     const val TOC_CURRENT_BADGE_PREFIX = "reader_toc_current_badge_"
     const val BOOKMARKS_SHEET = "reader_bookmarks_sheet"
     const val BRIGHTNESS_PILL = "reader_brightness_pill"
+    const val VOLUME_PILL = "reader_volume_pill"
+    const val HUD_BRIGHTNESS_CAPSULE = "reader_hud_brightness_capsule"
+    const val HUD_BRIGHTNESS_SLIDER = "reader_hud_brightness_slider"
+    const val HUD_BRIGHTNESS_AUTO_BUTTON = "reader_hud_brightness_auto_button"
+    const val HUD_VOLUME_CAPSULE = "reader_hud_volume_capsule"
+    const val HUD_VOLUME_SLIDER = "reader_hud_volume_slider"
+    const val HUD_VOLUME_MUTE_BUTTON = "reader_hud_volume_mute_button"
     const val SWITCH_TEXT_JUSTIFY = "reader_switch_text_justify"
     const val SWITCH_VOLUME_KEYS = "reader_switch_volume_keys"
     const val SWITCH_KEEP_SCREEN_ON = "reader_switch_keep_screen_on"
-    const val SWITCH_EDGE_BRIGHTNESS = "reader_switch_edge_brightness"
     const val OPEN_CAPTION_CALIBRATION_BUTTON = "reader_open_caption_calibration_button"
     const val CAPTION_FULLSCREEN_PREVIEW = "reader_caption_fullscreen_preview"
     const val CAPTION_CALIBRATION_CARD = "reader_caption_calibration_card"
@@ -947,7 +957,6 @@ fun UnifiedReaderScreen(
     @Suppress("UNUSED_PARAMETER")
     onThemeModeSelected: (Wenku8ThemeMode) -> Unit = {},
     onReaderKeepScreenOnChanged: (Boolean) -> Unit = {},
-    onReaderEdgeBrightnessDragChanged: (Boolean) -> Unit = {},
     onVolumeKeyPagingChanged: (Boolean) -> Unit = {},
     onTtsSpeechRateChanged: (Float) -> Unit = {},
     onTtsPronunciationRulesChanged: (List<org.mewx.wenku8.tts.TtsPronunciationRule>) -> Unit = {},
@@ -1230,19 +1239,115 @@ fun UnifiedReaderScreen(
         }
     }
 
-    // Brightness HUD pill state.
-    var brightnessFraction by remember {
-        val initialWinBrightness = context.findHostActivity()?.window?.attributes?.screenBrightness ?: -1f
-        mutableFloatStateOf(if (initialWinBrightness in 0.01f..1f) initialWinBrightness else 0.55f)
+    // Brightness & TTS media volume HUD state (#285).
+    val initialHostWindowBrightness = remember(context) {
+        context.findHostActivity()?.window?.attributes?.screenBrightness
+            ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+    }
+    var isFollowingSystemBrightness by remember(context) {
+        mutableStateOf(initialHostWindowBrightness !in 0.01f..1f)
+    }
+    var brightnessFraction by remember(context) {
+        mutableFloatStateOf(
+            if (initialHostWindowBrightness in 0.01f..1f) {
+                initialHostWindowBrightness
+            } else {
+                readSystemBrightnessFraction(context)
+            },
+        )
     }
     var brightnessDragTick by remember { mutableLongStateOf(0L) }
     var showBrightnessPill by remember { mutableStateOf(false) }
+
+    val volumeBridgeOverride = LocalReaderMediaVolumeBridgeOverride.current
+    val mediaVolumeBridge = remember(context, volumeBridgeOverride) {
+        volumeBridgeOverride ?: AndroidReaderMediaVolumeBridge(context)
+    }
+    var mediaVolumeFraction by remember(mediaVolumeBridge) {
+        mutableFloatStateOf(mediaVolumeBridge.getCurrentVolumeFraction())
+    }
+    var lastNonZeroVolumeFraction by remember(mediaVolumeBridge) {
+        mutableFloatStateOf(mediaVolumeBridge.getCurrentVolumeFraction().takeIf { it > 0.05f } ?: 0.5f)
+    }
+    var volumeDragTick by remember { mutableLongStateOf(0L) }
+    var showVolumePill by remember { mutableStateOf(false) }
+
+    // Restore pre-reader window brightness on exit so manual reader brightness never leaks to the
+    // rest of the app (#285).
+    DisposableEffect(context) {
+        onDispose {
+            context.findHostActivity()?.window?.let { win ->
+                val attrs = win.attributes
+                attrs.screenBrightness = initialHostWindowBrightness
+                win.attributes = attrs
+            }
+        }
+    }
+
+    fun applyManualBrightnessFraction(targetFraction: Float) {
+        val updated = targetFraction.coerceIn(0.02f, 1f)
+        isFollowingSystemBrightness = false
+        brightnessFraction = updated
+        showVolumePill = false
+        showBrightnessPill = true
+        brightnessDragTick += 1L
+        context.findHostActivity()?.window?.let { win ->
+            val attrs = win.attributes
+            attrs.screenBrightness = updated
+            win.attributes = attrs
+        }
+    }
+
+    fun toggleFollowSystemBrightness() {
+        if (isFollowingSystemBrightness) {
+            applyManualBrightnessFraction(brightnessFraction)
+        } else {
+            isFollowingSystemBrightness = true
+            brightnessFraction = readSystemBrightnessFraction(context)
+            showVolumePill = false
+            showBrightnessPill = true
+            brightnessDragTick += 1L
+            context.findHostActivity()?.window?.let { win ->
+                val attrs = win.attributes
+                attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                win.attributes = attrs
+            }
+        }
+    }
+
+    fun applyMediaVolumeFraction(targetFraction: Float) {
+        val applied = mediaVolumeBridge.setVolumeFraction(targetFraction.coerceIn(0f, 1f))
+        mediaVolumeFraction = applied
+        if (applied > 0.05f) {
+            lastNonZeroVolumeFraction = applied
+        }
+        showBrightnessPill = false
+        showVolumePill = true
+        volumeDragTick += 1L
+    }
+
+    fun toggleMuteMediaVolume() {
+        if (mediaVolumeFraction > 0.005f) {
+            lastNonZeroVolumeFraction = mediaVolumeFraction.coerceAtLeast(0.25f)
+            applyMediaVolumeFraction(0f)
+        } else {
+            applyMediaVolumeFraction(lastNonZeroVolumeFraction.coerceIn(0.25f, 1f))
+        }
+    }
 
     LaunchedEffect(brightnessDragTick) {
         if (brightnessDragTick > 0L) {
             showBrightnessPill = true
             delay(1_200L)
             showBrightnessPill = false
+        }
+    }
+
+    LaunchedEffect(volumeDragTick) {
+        if (volumeDragTick > 0L) {
+            showVolumePill = true
+            delay(1_200L)
+            showVolumePill = false
         }
     }
 
@@ -1706,9 +1811,9 @@ fun UnifiedReaderScreen(
                 dragLockedAnchor = null
                 isTypographyPanelOpen = false
             }
-            isHudVisible -> {
-                isHudVisible = false
-            }
+            // Bare HUD stays transparent to system Back so summoning the 3-button nav bar
+            // via HUD and tapping Back exits the reader cleanly instead of hiding Back again;
+            // dismissing bare HUD without exiting is already a single tap on the page canvas.
             bookmarkPeekState?.entryOrigin == BookmarkPeekEntryOrigin.IN_READER_SHEET &&
                 bookmarkPeekState?.originProgress != null &&
                 latestReturnToBookmarkPeekOrigin[0] != null -> {
@@ -1809,8 +1914,10 @@ fun UnifiedReaderScreen(
         else -> !palette.isDarkPalette
     }
     val shouldShowStatusBar = isHudVisible || activeArtbookState != null
+    val shouldShowNavigationBar = (isHudVisible && activeDraggingSlider == null) || activeArtbookState != null
     val latestShouldUseLightBars by rememberUpdatedState(shouldUseLightBarAppearance)
     val latestShouldShowStatusBar by rememberUpdatedState(shouldShowStatusBar)
+    val latestShouldShowNavigationBar by rememberUpdatedState(shouldShowNavigationBar)
     // In multi-window (split-screen / freeform / picture-in-picture) the system owns the bars (#37):
     // the reader neither hides them nor drives their icon appearance until it is fullscreen again.
     val isInMultiWindowMode = rememberIsInMultiWindowMode(context.findHostActivity())
@@ -1819,18 +1926,33 @@ fun UnifiedReaderScreen(
     }
 
     DisposableEffect(readerSystemBars, view, lifecycleOwner) {
-        readerSystemBars.apply(isInMultiWindowMode.value, shouldUseLightBarAppearance, shouldShowStatusBar)
+        readerSystemBars.apply(
+            isInMultiWindowMode = isInMultiWindowMode.value,
+            shouldUseLightBars = shouldUseLightBarAppearance,
+            shouldShowStatusBar = shouldShowStatusBar,
+            shouldShowNavigationBar = shouldShowNavigationBar,
+        )
 
         val focusListener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
             if (hasFocus) {
-                readerSystemBars.apply(isInMultiWindowMode.value, latestShouldUseLightBars, latestShouldShowStatusBar)
+                readerSystemBars.apply(
+                    isInMultiWindowMode = isInMultiWindowMode.value,
+                    shouldUseLightBars = latestShouldUseLightBars,
+                    shouldShowStatusBar = latestShouldShowStatusBar,
+                    shouldShowNavigationBar = latestShouldShowNavigationBar,
+                )
             }
         }
         view.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
 
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                readerSystemBars.apply(isInMultiWindowMode.value, latestShouldUseLightBars, latestShouldShowStatusBar)
+                readerSystemBars.apply(
+                    isInMultiWindowMode = isInMultiWindowMode.value,
+                    shouldUseLightBars = latestShouldUseLightBars,
+                    shouldShowStatusBar = latestShouldShowStatusBar,
+                    shouldShowNavigationBar = latestShouldShowNavigationBar,
+                )
             }
         }
         lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
@@ -1843,8 +1965,19 @@ fun UnifiedReaderScreen(
     }
 
     val currentOrientation = LocalConfiguration.current.orientation
-    LaunchedEffect(shouldUseLightBarAppearance, shouldShowStatusBar, currentOrientation, isInMultiWindowMode.value) {
-        readerSystemBars.apply(isInMultiWindowMode.value, shouldUseLightBarAppearance, shouldShowStatusBar)
+    LaunchedEffect(
+        shouldUseLightBarAppearance,
+        shouldShowStatusBar,
+        shouldShowNavigationBar,
+        currentOrientation,
+        isInMultiWindowMode.value,
+    ) {
+        readerSystemBars.apply(
+            isInMultiWindowMode = isInMultiWindowMode.value,
+            shouldUseLightBars = shouldUseLightBarAppearance,
+            shouldShowStatusBar = shouldShowStatusBar,
+            shouldShowNavigationBar = shouldShowNavigationBar,
+        )
     }
 
     LaunchedEffect(Unit) {
@@ -1923,6 +2056,7 @@ fun UnifiedReaderScreen(
         // reset the pager, cancel the chapter open in flight and close an open lightbox or sheet.
         val rawViewportWidthPx = constraints.maxWidth - safeLeftPx - safeRightPx
         val rawViewportHeightPx = constraints.maxHeight - safeTopPx - safeBottomPx
+        val paneMaxWidthDp = with(density) { constraints.maxWidth.toDp() }
         val paneMaxHeightDp = with(density) { constraints.maxHeight.toDp() }
         // Liveness fallback (#37 follow-up): a pane whose safe insets exceed its own size (a
         // freeform window collapsed below its caption bar, a divider slammed against the screen
@@ -3163,7 +3297,6 @@ fun UnifiedReaderScreen(
             lineDistanceDp = liveLineDistanceDp,
             paragraphDistanceDp = liveParagraphDistanceDp,
             pageEdgeDistanceDp = livePageEdgeDistanceDp,
-            leftEdgeBrightnessDragEnabled = preferences.readerEdgeBrightnessDragEnabled,
             justifyText = preferences.readerTextJustifyEnabled,
             contentHighlight = contentHighlight,
             continuousScrollJumpCommand = continuousScrollJumpCommand,
@@ -3205,18 +3338,6 @@ fun UnifiedReaderScreen(
                             isHudVisible = !isHudVisible
                         }
                     }
-                }
-            },
-            onBrightnessDragDelta = { delta ->
-                sessionTracker.onUserActivity(latestMonotonicClock())
-                val updated = (brightnessFraction + delta).coerceIn(0.04f, 1f)
-                brightnessFraction = updated
-                showBrightnessPill = true
-                brightnessDragTick += 1L
-                context.findHostActivity()?.window?.let { win ->
-                    val attrs = win.attributes
-                    attrs.screenBrightness = updated
-                    win.attributes = attrs
                 }
             },
             onIllustrationClicked = { clickedUrl, clickedIdx ->
@@ -3314,15 +3435,92 @@ fun UnifiedReaderScreen(
         )
         }
 
-        // Floating brightness indicator pill (`24..72dp` left-edge drag feedback).
+        var topHudBarHeightPx by remember { mutableIntStateOf(0) }
+        var bottomHudHeightPx by remember { mutableIntStateOf(0) }
+
+        // Keep TTS volume capsule synced with physical hardware volume keys while HUD + TTS are active.
+        LaunchedEffect(isHudVisible, ttsUiState.isSessionOpen, mediaVolumeBridge) {
+            if (isHudVisible && ttsUiState.isSessionOpen) {
+                val live = mediaVolumeBridge.getCurrentVolumeFraction()
+                mediaVolumeFraction = live
+                if (live > 0.05f) {
+                    lastNonZeroVolumeFraction = live
+                }
+            }
+        }
+        ObserveMediaVolumeChanges(
+            context = context,
+            active = isHudVisible && ttsUiState.isSessionOpen,
+            onVolumeExternallyChanged = {
+                val live = mediaVolumeBridge.getCurrentVolumeFraction()
+                mediaVolumeFraction = live
+                if (live > 0.05f) {
+                    lastNonZeroVolumeFraction = live
+                }
+            },
+        )
+
+        // Side vertical HUD capsules: Brightness on Start (Left) and, when TTS is active,
+        // Reading Volume on End (Right), responsively bounded between Top & Bottom HUD (#285).
+        val topHudReserveDpForCapsules = if (isHudVisible && activeDraggingSlider == null && topHudBarHeightPx > 0) {
+            with(density) { topHudBarHeightPx.toDp() }
+        } else {
+            0.dp
+        }
+        val bottomHudReserveDpForCapsules = if (isHudVisible && bottomHudHeightPx > 0) {
+            with(density) { bottomHudHeightPx.toDp() }
+        } else {
+            0.dp
+        }
+        ReaderSideControlCapsulesOverlay(
+            visible = isHudVisible &&
+                activeDraggingSlider == null &&
+                !isTypographyPanelOpen &&
+                !isCaptionCalibrationOpen &&
+                !isAppearanceStudioOpen &&
+                !isAnyModalOpen,
+            paneWidthDp = paneMaxWidthDp,
+            paneHeightDp = paneMaxHeightDp,
+            topHudReserveDp = topHudReserveDpForCapsules,
+            bottomHudReserveDp = bottomHudReserveDpForCapsules,
+            brightnessFraction = brightnessFraction,
+            isFollowingSystemBrightness = isFollowingSystemBrightness,
+            onBrightnessFractionSelected = { fraction ->
+                sessionTracker.onUserActivity(latestMonotonicClock())
+                applyManualBrightnessFraction(fraction)
+            },
+            onToggleFollowSystemBrightness = {
+                sessionTracker.onUserActivity(latestMonotonicClock())
+                toggleFollowSystemBrightness()
+            },
+            showVolumeCapsule = ttsUiState.isSessionOpen,
+            volumeFraction = mediaVolumeFraction,
+            onVolumeFractionSelected = { fraction ->
+                sessionTracker.onUserActivity(latestMonotonicClock())
+                applyMediaVolumeFraction(fraction)
+            },
+            onToggleMuteVolume = {
+                sessionTracker.onUserActivity(latestMonotonicClock())
+                toggleMuteMediaVolume()
+            },
+        )
+
+        // Floating brightness & volume indicator pills (sits below Top HUD when HUD is open).
+        val feedbackPillModifier = if (isHudVisible && activeDraggingSlider == null && topHudBarHeightPx > 0) {
+            Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = with(density) { topHudBarHeightPx.toDp() } + 10.dp)
+        } else {
+            Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 18.dp)
+        }
         AnimatedVisibility(
             visible = showBrightnessPill,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 18.dp),
+            modifier = feedbackPillModifier,
         ) {
             Surface(
                 shape = CircleShape,
@@ -3332,16 +3530,72 @@ fun UnifiedReaderScreen(
                     .einkHairlineBorder(CircleShape)
                     .testTag(ReaderTestTags.BRIGHTNESS_PILL),
             ) {
-                Text(
-                    text = "☀ 屏幕亮度 ${(brightnessFraction * 100f).roundToInt()}%",
-                    style = MaterialTheme.typography.labelLarge,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                )
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.LightMode,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = if (isFollowingSystemBrightness) {
+                            stringResource(R.string.reader_capsule_brightness_pill_auto)
+                        } else {
+                            stringResource(
+                                R.string.reader_capsule_brightness_pill_format,
+                                (brightnessFraction * 100f).roundToInt(),
+                            )
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+        }
+        AnimatedVisibility(
+            visible = showVolumePill,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = feedbackPillModifier,
+        ) {
+            val volPct = (mediaVolumeFraction.coerceIn(0f, 1f) * 100f).roundToInt()
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.90f),
+                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                modifier = Modifier
+                    .einkHairlineBorder(CircleShape)
+                    .testTag(ReaderTestTags.VOLUME_PILL),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    Icon(
+                        imageVector = if (volPct == 0) {
+                            Icons.AutoMirrored.Outlined.VolumeOff
+                        } else {
+                            Icons.AutoMirrored.Outlined.VolumeUp
+                        },
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = if (volPct == 0) {
+                            stringResource(R.string.reader_capsule_volume_pill_muted)
+                        } else {
+                            stringResource(R.string.reader_capsule_volume_pill_format, volPct)
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
             }
         }
 
         // Top HUD Bar (hidden while dragging a live-reflow slider).
-        var topHudBarHeightPx by remember { mutableIntStateOf(0) }
         AnimatedVisibility(
             visible = isHudVisible && activeDraggingSlider == null,
             enter = fadeIn(),
@@ -3803,6 +4057,7 @@ fun UnifiedReaderScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
+                .onSizeChanged { bottomHudHeightPx = it.height }
                 .navigationBarsPadding()
                 .padding(horizontal = 12.dp, vertical = ReaderHudColumnVerticalPadding),
         ) {
@@ -4018,7 +4273,6 @@ fun UnifiedReaderScreen(
                     textJustifyEnabled = preferences.readerTextJustifyEnabled,
                     volumeKeyPagingEnabled = preferences.volumeKeyPagingEnabled,
                     keepScreenOnEnabled = preferences.readerKeepScreenOn,
-                    edgeBrightnessDragEnabled = preferences.readerEdgeBrightnessDragEnabled,
                     captionLayoutConfig = liveCaptionLayoutConfig,
                     canImportCustomAssets = storageAndCacheRepository != null,
                     onSliderDragValueChanged = { field, newValue ->
@@ -4078,7 +4332,6 @@ fun UnifiedReaderScreen(
                     },
                     onVolumeKeyPagingChanged = onVolumeKeyPagingChanged,
                     onKeepScreenOnChanged = onReaderKeepScreenOnChanged,
-                    onEdgeBrightnessDragChanged = onReaderEdgeBrightnessDragChanged,
                     onOpenCaptionCalibration = {
                         activeDraggingSlider = null
                         dragLockedAnchor = null
@@ -4634,36 +4887,56 @@ fun UnifiedReaderScreen(
             )
             Wenku8ModalBottomSheet(
                 onDismissRequest = { isTocSheetOpen = false },
+                sheetGesturesEnabled = false,
+                dragHandle = null,
                 modifier = Modifier.testTag(ReaderTestTags.TOC_SHEET),
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 520.dp)
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
                 ) {
-                    Text(
-                        text = stringResource(
-                            R.string.reader_toc_current_volume_header_format,
-                            currentVolumeToc.size,
-                        ),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.testTag(ReaderTestTags.TOC_HEADER_TITLE),
-                    )
-                    if (activeVolumeTitle.isNotBlank()) {
-                        Text(
-                            text = activeVolumeTitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .padding(top = 2.dp, bottom = 12.dp)
-                                .testTag(ReaderTestTags.TOC_VOLUME_SUBTITLE),
-                        )
-                    } else {
-                        Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(
+                                    R.string.reader_toc_current_volume_header_format,
+                                    currentVolumeToc.size,
+                                ),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.testTag(ReaderTestTags.TOC_HEADER_TITLE),
+                            )
+                            if (activeVolumeTitle.isNotBlank()) {
+                                Text(
+                                    text = activeVolumeTitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .padding(top = 2.dp)
+                                        .testTag(ReaderTestTags.TOC_VOLUME_SUBTITLE),
+                                )
+                            }
+                        }
+                        val closeLabel = stringResource(R.string.action_close)
+                        TooltipIconButton(
+                            tooltipText = closeLabel,
+                            onClick = { isTocSheetOpen = false },
+                            modifier = Modifier.testTag(ReaderTestTags.TOC_CLOSE_BUTTON),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = closeLabel,
+                            )
+                        }
                     }
                     LazyColumn(
                         state = tocListState,
@@ -5473,7 +5746,6 @@ private fun ReaderTypographyReflowOverlay(
     textJustifyEnabled: Boolean,
     volumeKeyPagingEnabled: Boolean,
     keepScreenOnEnabled: Boolean,
-    edgeBrightnessDragEnabled: Boolean,
     captionLayoutConfig: ReaderCaptionLayoutConfig,
     canImportCustomAssets: Boolean,
     onSliderDragValueChanged: (ReaderTypographySliderField, Int) -> Unit,
@@ -5489,7 +5761,6 @@ private fun ReaderTypographyReflowOverlay(
     onOpenAppearanceStudio: () -> Unit,
     onVolumeKeyPagingChanged: (Boolean) -> Unit,
     onKeepScreenOnChanged: (Boolean) -> Unit,
-    onEdgeBrightnessDragChanged: (Boolean) -> Unit,
     onOpenCaptionCalibration: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -5890,13 +6161,6 @@ private fun ReaderTypographyReflowOverlay(
                     switchTag = ReaderTestTags.SWITCH_KEEP_SCREEN_ON,
                     onCheckedChange = onKeepScreenOnChanged,
                 )
-                ReaderToggleSettingRow(
-                    title = "左侧边缘上下滑动调节亮度",
-                    subtitle = "避让 0–24dp 系统预测性返回手势区 (24–72dp)",
-                    checked = edgeBrightnessDragEnabled,
-                    switchTag = ReaderTestTags.SWITCH_EDGE_BRIGHTNESS,
-                    onCheckedChange = onEdgeBrightnessDragChanged,
-                )
             }
         }
     }
@@ -6104,8 +6368,10 @@ internal fun rememberIsInMultiWindowMode(activity: Activity?): State<Boolean> {
 /**
  * Everything the reader changes about its window's system bars while it is on screen.
  *
- * - **Fullscreen** ([apply] with `isInMultiWindowMode = false`): the reader owns the bars. The
- *   navigation bar is always hidden, the status bar follows the HUD / lightbox, and both take the
+ * - **Fullscreen** ([apply] with `isInMultiWindowMode = false`): the reader owns the bars while
+ *   keeping edge-to-edge layout (`decorFitsSystemWindows = false`) stable so showing/hiding system
+ *   bars with the HUD overlays the canvas without resizing the window or reflowing text (#285).
+ *   Both the status bar and navigation bar follow the HUD / lightbox visibility and take the
  *   reader-driven light/dark icon appearance.
  * - **Multi-window** ([apply] with `isInMultiWindowMode = true`): the system owns the bars, because
  *   hiding them clips the pane against its sibling app and makes the insets jitter on every focus
@@ -6129,7 +6395,12 @@ internal class ReaderSystemBars(private val window: Window?, private val view: V
     /** `true` while the reader owns the bars: since the last takeover and until the next release. */
     private var isTakenOver = false
 
-    fun apply(isInMultiWindowMode: Boolean, shouldUseLightBars: Boolean, shouldShowStatusBar: Boolean) {
+    fun apply(
+        isInMultiWindowMode: Boolean,
+        shouldUseLightBars: Boolean,
+        shouldShowStatusBar: Boolean,
+        shouldShowNavigationBar: Boolean = false,
+    ) {
         val insetsController = controller ?: return
         val hostWindow = window ?: return
         if (isInMultiWindowMode) {
@@ -6147,6 +6418,12 @@ internal class ReaderSystemBars(private val window: Window?, private val view: V
             }
             isTakenOver = true
         }
+        // Keep edge-to-edge layout flags pinned on API < 30 (e.g. Android 9) so toggling 3-button
+        // navigation bar visibility with the HUD overlays the reader without resizing the window
+        // or reflowing paginated novel text (#285).
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            WindowCompat.setDecorFitsSystemWindows(hostWindow, false)
+        }
         insetsController.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         insetsController.isAppearanceLightStatusBars = shouldUseLightBars
@@ -6154,9 +6431,14 @@ internal class ReaderSystemBars(private val window: Window?, private val view: V
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             hostWindow.isNavigationBarContrastEnforced = false
         }
-        // Always hide the bottom system navigation bar in reading mode so night mode is never
-        // ruined by a bright/contrasting gesture bar; swipe up reveals transiently.
-        insetsController.hide(WindowInsetsCompat.Type.navigationBars())
+        // Hide bottom navigation bar during distraction-free reading, and reveal it alongside the
+        // HUD / Artbook chrome so Android 9 / 3-button navigation users have instant Back/Home/Recents
+        // access without triggering content reflow (#285).
+        if (shouldShowNavigationBar) {
+            insetsController.show(WindowInsetsCompat.Type.navigationBars())
+        } else {
+            insetsController.hide(WindowInsetsCompat.Type.navigationBars())
+        }
         if (shouldShowStatusBar) {
             insetsController.show(WindowInsetsCompat.Type.statusBars())
         } else {

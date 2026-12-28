@@ -401,11 +401,6 @@ class MainActivity : AppCompatActivity(), HardwareVolumeKeyHost {
                                         preferencesRepository.setReaderKeepScreenOn(enabled)
                                     }
                                 },
-                                onReaderEdgeBrightnessDragChanged = { enabled ->
-                                    coroutineScope.launch {
-                                        preferencesRepository.setReaderEdgeBrightnessDragEnabled(enabled)
-                                    }
-                                },
                                 onVolumeKeyPagingChanged = { enabled ->
                                     coroutineScope.launch {
                                         preferencesRepository.setVolumeKeyPagingEnabled(enabled)

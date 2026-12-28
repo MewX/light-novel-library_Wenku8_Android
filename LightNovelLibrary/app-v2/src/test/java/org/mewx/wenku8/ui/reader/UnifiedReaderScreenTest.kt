@@ -214,13 +214,7 @@ class UnifiedReaderScreenTest {
             resolveNineZoneTapAction(150f, 300f, 300f, 600f, isRtlBook = true),
         )
 
-        // 3. Predictive-Back-safe brightness strip strictly inset to 24..72dp (never stealing 0..24dp bezel)
-        assertFalse(isWithinPredictiveBackSafeBrightnessStrip(touchXPx = 20f, densityScale = 1f))
-        assertTrue(isWithinPredictiveBackSafeBrightnessStrip(touchXPx = 24f, densityScale = 1f))
-        assertTrue(isWithinPredictiveBackSafeBrightnessStrip(touchXPx = 60f, densityScale = 1f))
-        assertFalse(isWithinPredictiveBackSafeBrightnessStrip(touchXPx = 80f, densityScale = 1f))
-
-        // 4. Non-repeating hardware volume keys: single page step on repeatCount == 0, consumes UP & repeats
+        // 3. Non-repeating hardware volume keys: single page step on repeatCount == 0, consumes UP & repeats
         assertEquals(
             ReaderTapZoneAction.NEXT_PAGE,
             evaluateHardwareVolumeKeyPaging(
@@ -737,105 +731,6 @@ class UnifiedReaderScreenTest {
         val restoredProgress = runBlocking { database.readingProgressDao().getProgressForNovel(1587) }
         assertNotNull(restoredProgress)
         assertEquals(0, restoredProgress!!.paragraphIndex)
-    }
-
-    @Test
-    fun continuousScrollMode_leftEdgeVerticalDragAdjustsBrightnessWithoutScrollingContent() {
-        seedTwoChapterNovel()
-        var hostActivityRef: Activity? = null
-
-        composeTestRule.setContent {
-            val ctx = LocalContext.current
-            hostActivityRef = generateSequence(ctx) { (it as? ContextWrapper)?.baseContext }
-                .filterIsInstance<Activity>()
-                .firstOrNull()
-            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.CLASSIC_BLUE) {
-                UnifiedReaderScreen(
-                    launchRequest = ReaderLaunchRequest(
-                        aid = 1587,
-                        vid = 501,
-                        cid = 6001,
-                        novelTitle = "无职转生",
-                        volumeTitle = "第一卷",
-                        chapterTitle = "第一章 序章",
-                    ),
-                    database = database,
-                    catalogGateway = fakeGateway,
-                    novelTocSyncRepository = tocSyncRepository,
-                    preferences = Wenku8UserPreferences(
-                        readerPageTurnMode = ReaderPageTurnMode.CONTINUOUS_SCROLL,
-                        readerEdgeBrightnessDragEnabled = true,
-                    ),
-                    onReaderTypographyChanged = { _, _, _, _ -> },
-                    onNavigateBack = {},
-                    lineBreaker = DeterministicCellLineBreaker,
-                    ioDispatcher = Dispatchers.Main.immediate,
-                    computeDispatcher = Dispatchers.Main.immediate,
-                )
-            }
-        }
-
-        composeTestRule.waitUntil(5_000) {
-            composeTestRule
-                .onAllNodesWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST)
-                .fetchSemanticsNodes()
-                .isNotEmpty()
-        }
-        composeTestRule.waitForIdle()
-
-        // 1. Drag upward inside the 24..72dp safe left-edge brightness strip (45dp) in CONTINUOUS_SCROLL mode:
-        // must adjust screen brightness and display BRIGHTNESS_PILL WITHOUT scrolling LazyColumn or opening HUD!
-        val stripXPx = with(composeTestRule.density) { 45.dp.toPx() }
-        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput {
-            down(Offset(stripXPx, height * 0.75f))
-        }
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput {
-            moveTo(Offset(stripXPx, height * 0.55f))
-        }
-        composeTestRule.waitForIdle()
-        composeTestRule.mainClock.autoAdvance = false
-        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput {
-            moveTo(Offset(stripXPx, height * 0.30f))
-            up()
-        }
-        composeTestRule.mainClock.advanceTimeBy(350L)
-
-        composeTestRule.onNodeWithTag(ReaderTestTags.BRIGHTNESS_PILL).assertIsDisplayed()
-        val updatedBrightness = hostActivityRef?.window?.attributes?.screenBrightness ?: -1f
-        assertTrue(
-            "Expected upward drag in 24..72dp strip during CONTINUOUS_SCROLL to raise brightness above 0.55f, got $updatedBrightness",
-            updatedBrightness > 0.65f,
-        )
-        assertEquals(
-            "Left-edge brightness drag must not scroll CONTINUOUS_SCROLL chapter text",
-            0,
-            runBlocking { database.readingProgressDao().getProgressForNovel(1587)?.paragraphIndex },
-        )
-        assertEquals(
-            "Left-edge brightness drag must not accidentally toggle HUD open on pointer up",
-            0,
-            composeTestRule.onAllNodesWithTag(ReaderTestTags.HUD_SCRUBBER_SLIDER).fetchSemanticsNodes().size,
-        )
-
-        composeTestRule.mainClock.autoAdvance = true
-        composeTestRule.waitForIdle()
-
-        // 2. Dragging vertically in the center (outside 24..72dp) still scrolls CONTINUOUS_SCROLL content normally!
-        composeTestRule.onNodeWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST).performTouchInput {
-            val midX = width * 0.55f
-            down(Offset(midX, height * 0.80f))
-            moveTo(Offset(midX, height * 0.50f))
-            moveTo(Offset(midX, height * 0.18f))
-            up()
-        }
-        composeTestRule.waitForIdle()
-
-        val scrolledParagraph = runBlocking { database.readingProgressDao().getProgressForNovel(1587)?.paragraphIndex ?: 0 }
-        assertTrue(
-            "Center vertical drag must continue scrolling CONTINUOUS_SCROLL normally (got paragraphIndex=$scrolledParagraph)",
-            scrolledParagraph > 0,
-        )
     }
 
     @Test
@@ -1598,10 +1493,8 @@ class UnifiedReaderScreenTest {
                     lineDistanceDp = 10,
                     paragraphDistanceDp = 12,
                     pageEdgeDistanceDp = 16,
-                    leftEdgeBrightnessDragEnabled = true,
                     contentSafeInsets = WindowInsets(top = simulatedTopCutout),
                     onTapZoneAction = {},
-                    onBrightnessDragDelta = {},
                     onIllustrationClicked = { _, _ -> },
                     onContinuousScrollAnchorChanged = { _, _ -> },
                     onRequestNextChapterInContinuousMode = {},
@@ -1794,10 +1687,8 @@ class UnifiedReaderScreenTest {
                         lineDistanceDp = 10,
                         paragraphDistanceDp = 12,
                         pageEdgeDistanceDp = 16,
-                        leftEdgeBrightnessDragEnabled = false,
                         contentSafeInsets = WindowInsets(0, 0, 0, 0),
                         onTapZoneAction = {},
-                        onBrightnessDragDelta = {},
                         onIllustrationClicked = { _, _ -> },
                         onContinuousScrollAnchorChanged = { _, _ -> },
                         onRequestNextChapterInContinuousMode = {},
@@ -2458,12 +2349,10 @@ class UnifiedReaderScreenTest {
                         lineDistanceDp = 10,
                         paragraphDistanceDp = 12,
                         pageEdgeDistanceDp = 20,
-                        leftEdgeBrightnessDragEnabled = false,
                         contentSafeInsets = WindowInsets(0, 0, 0, 0),
                         isDualColumnSpread = true,
                         dualColumnSpineCenterXPx = 512f,
                         onTapZoneAction = {},
-                        onBrightnessDragDelta = {},
                         onIllustrationClicked = { _, _ -> },
                         onContinuousScrollAnchorChanged = { _, _ -> },
                         onRequestNextChapterInContinuousMode = {},
@@ -2675,12 +2564,10 @@ class UnifiedReaderScreenTest {
                             lineDistanceDp = 10,
                             paragraphDistanceDp = 12,
                             pageEdgeDistanceDp = 20,
-                            leftEdgeBrightnessDragEnabled = false,
                             contentSafeInsets = WindowInsets(0, 0, 0, 0),
                             isDualColumnSpread = true,
                             dualColumnSpineCenterXPx = 512f,
                             onTapZoneAction = {},
-                            onBrightnessDragDelta = {},
                             onIllustrationClicked = { _, _ -> },
                             onContinuousScrollAnchorChanged = { _, _ -> },
                             onRequestNextChapterInContinuousMode = {},
@@ -4533,13 +4420,11 @@ class UnifiedReaderScreenTest {
                     lineDistanceDp = 8,
                     paragraphDistanceDp = 10,
                     pageEdgeDistanceDp = 12,
-                    leftEdgeBrightnessDragEnabled = false,
                     contentSafeInsets = WindowInsets(left = leftLandscapeCutout),
                     captionGeometry = captionGeometry,
                     isDualColumnSpread = true,
                     novelTitle = "双栏大R角测试",
                     onTapZoneAction = {},
-                    onBrightnessDragDelta = {},
                     onIllustrationClicked = { _, _ -> },
                     onContinuousScrollAnchorChanged = { _, _ -> },
                     onRequestNextChapterInContinuousMode = {},
@@ -4678,13 +4563,11 @@ class UnifiedReaderScreenTest {
                     lineDistanceDp = 8,
                     paragraphDistanceDp = 10,
                     pageEdgeDistanceDp = 12,
-                    leftEdgeBrightnessDragEnabled = false,
                     contentSafeInsets = WindowInsets(top = topPunchHoleCutout),
                     captionGeometry = captionGeometry,
                     isDualColumnSpread = dualColumn,
                     novelTitle = "挖孔上移验证",
                     onTapZoneAction = {},
-                    onBrightnessDragDelta = {},
                     onIllustrationClicked = { _, _ -> },
                     onContinuousScrollAnchorChanged = { _, _ -> },
                     onRequestNextChapterInContinuousMode = {},
@@ -5786,7 +5669,6 @@ class UnifiedReaderScreenTest {
     private fun ReaderScreenHost(
         launchRequest: ReaderLaunchRequest,
         pageTurnMode: ReaderPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
-        edgeBrightnessDragEnabled: Boolean = false,
         themeMode: Wenku8ThemeMode = Wenku8ThemeMode.ARCHIVAL_DAY,
     ) {
         Wenku8ExpressiveTheme(themeMode = themeMode) {
@@ -5797,7 +5679,6 @@ class UnifiedReaderScreenTest {
                 novelTocSyncRepository = tocSyncRepository,
                 preferences = Wenku8UserPreferences(
                     readerPageTurnMode = pageTurnMode,
-                    readerEdgeBrightnessDragEnabled = edgeBrightnessDragEnabled,
                 ),
                 onReaderTypographyChanged = { _, _, _, _ -> },
                 onNavigateBack = {},
@@ -6215,7 +6096,6 @@ class UnifiedReaderScreenTest {
                     chapterTitle = "第一章 远端加载",
                 ),
                 pageTurnMode = ReaderPageTurnMode.EINK_INSTANT,
-                edgeBrightnessDragEnabled = true,
             )
         }
         composeTestRule.waitUntil(5_000) { fakeGateway.fetchCountByCid[cid] == 1 }
@@ -6286,7 +6166,7 @@ class UnifiedReaderScreenTest {
             moveTo(Offset(stripX, height * 0.35f), delayMillis = 300)
             up()
         }
-        composeTestRule.onNodeWithTag(ReaderTestTags.BRIGHTNESS_PILL).assertIsDisplayed()
+        composeTestRule.waitForIdle()
         assertEquals(firstAnchor, readingProgressOf(aid))
     }
 
@@ -7224,10 +7104,8 @@ class UnifiedReaderScreenTest {
                         lineDistanceDp = 10,
                         paragraphDistanceDp = 12,
                         pageEdgeDistanceDp = 16,
-                        leftEdgeBrightnessDragEnabled = false,
                         contentSafeInsets = WindowInsets(0, 0, 0, 0),
                         onTapZoneAction = {},
-                        onBrightnessDragDelta = {},
                         onIllustrationClicked = { _, _ -> },
                         onContinuousScrollAnchorChanged = { _, _ -> },
                         onRequestNextChapterInContinuousMode = {},

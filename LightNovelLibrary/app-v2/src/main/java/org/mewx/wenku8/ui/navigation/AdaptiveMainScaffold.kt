@@ -467,7 +467,6 @@ fun AdaptiveMainScaffold(
     onReaderAppearanceChanged: (ReaderAppearanceConfig) -> Unit = {},
     onToggleReaderDayNight: (() -> Unit)? = null,
     onReaderKeepScreenOnChanged: (Boolean) -> Unit = {},
-    onReaderEdgeBrightnessDragChanged: (Boolean) -> Unit = {},
     onVolumeKeyPagingChanged: (Boolean) -> Unit = {},
     ttsPreferencesActions: TtsPreferencesActions = TtsPreferencesActions(),
     ttsPlaybackCoordinator: org.mewx.wenku8.tts.TtsPlaybackCoordinator? = null,
@@ -2595,14 +2594,6 @@ fun AdaptiveMainScaffold(
                                             source = "in_reader_sheet",
                                         )
                                         onReaderKeepScreenOnChanged(enabled)
-                                    },
-                                    onReaderEdgeBrightnessDragChanged = { enabled ->
-                                        org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
-                                            setting = "edge_brightness_drag",
-                                            value = enabled.toString(),
-                                            source = "in_reader_sheet",
-                                        )
-                                        onReaderEdgeBrightnessDragChanged(enabled)
                                     },
                                     onVolumeKeyPagingChanged = { enabled ->
                                         org.mewx.wenku8.util.AnalyticsTracker.logReaderSettingChange(
