@@ -24,6 +24,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1199,6 +1200,7 @@ fun ReaderViewportHost(
     hiddenIllustrationKey: Pair<Int, Int>? = null,
     illustrationAnchorRegistry: ReaderIllustrationAnchorRegistry? = null,
     onContinuousScrollAnchorChanged: (ReadingAnchor, Float) -> Unit,
+    onUserManualContinuousScroll: () -> Unit = {},
     onRequestNextChapterInContinuousMode: () -> Unit,
     onRequestPrevChapterInContinuousMode: () -> Unit,
     onRetryFailedSlot: (cid: Int) -> Unit,
@@ -1496,6 +1498,7 @@ fun ReaderViewportHost(
                     hiddenIllustrationKey = hiddenIllustrationKey,
                     illustrationAnchorRegistry = illustrationAnchorRegistry,
                     onAnchorChanged = onContinuousScrollAnchorChanged,
+                    onUserManualScroll = onUserManualContinuousScroll,
                     onRequestNextChapter = onRequestNextChapterInContinuousMode,
                     onRequestPrevChapter = onRequestPrevChapterInContinuousMode,
                     onRetryFailedSlot = onRetryFailedSlot,
@@ -3186,6 +3189,7 @@ private fun ContinuousScrollReaderDelegate(
     hiddenIllustrationKey: Pair<Int, Int>? = null,
     illustrationAnchorRegistry: ReaderIllustrationAnchorRegistry? = null,
     onAnchorChanged: (ReadingAnchor, Float) -> Unit,
+    onUserManualScroll: () -> Unit = {},
     onRequestNextChapter: () -> Unit,
     onRequestPrevChapter: () -> Unit,
     onRetryFailedSlot: (cid: Int) -> Unit,
@@ -3241,6 +3245,15 @@ private fun ContinuousScrollReaderDelegate(
             palette.customTypeface === Typeface.SERIF -> FontFamily.Serif
             palette.customTypeface != null -> FontFamily(palette.customTypeface)
             else -> FontFamily.SansSerif
+        }
+    }
+
+    val latestOnUserManualScroll by rememberUpdatedState(onUserManualScroll)
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                latestOnUserManualScroll()
+            }
         }
     }
 

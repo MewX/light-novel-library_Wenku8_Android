@@ -24,6 +24,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -2360,6 +2361,15 @@ fun UnifiedReaderScreen(
             }
         }
 
+        var hasUserDraggedPager by remember { mutableStateOf(false) }
+        LaunchedEffect(pagerState) {
+            pagerState.interactionSource.interactions.collect { interaction ->
+                if (interaction is DragInteraction.Start) {
+                    hasUserDraggedPager = true
+                }
+            }
+        }
+
         LaunchedEffect(pagerState) {
             snapshotFlow {
                 IdlePagerObservation(
@@ -2408,13 +2418,19 @@ fun UnifiedReaderScreen(
                             obs.currentPage == obs.settledPage &&
                             obs.settledPage != curSnap.activeVirtualPageIndex
                         ) {
-                            if (ttsUiState.isSessionOpen) {
+                            val settledFromUserDrag = hasUserDraggedPager
+                            hasUserDraggedPager = false
+                            if (settledFromUserDrag && ttsUiState.isSessionOpen) {
                                 isUserDetachedFromTtsFollow = true
                             }
-                            windowBuffer.onVirtualPageSettled(
-                                virtualPageIndex = obs.settledPage,
-                                expectedCoordinateRevision = obs.coordinateRevision,
-                            )
+                            if (obs.settledPage != windowBuffer.snapshotFlow.value.activeVirtualPageIndex) {
+                                windowBuffer.onVirtualPageSettled(
+                                    virtualPageIndex = obs.settledPage,
+                                    expectedCoordinateRevision = obs.coordinateRevision,
+                                )
+                            }
+                        } else if (!obs.isScrolling) {
+                            hasUserDraggedPager = false
                         }
                     }
                 }
@@ -2919,66 +2935,103 @@ fun UnifiedReaderScreen(
             }
         }
 
-        // Automatically catch up across chapters (after background/screen-off auto-advance or
-        // Bluetooth Next/Prev Chapter) and flip pages / scroll to follow the spoken paragraph,
-        // while strictly respecting manual user page turns/scrolls (`isUserDetachedFromTtsFollow`)
-        // until the user taps `"回到朗读位置"` (`returnToTtsAnchorTrigger`).
-        var handledReturnTrigger by remember { mutableIntStateOf(0) }
+        // Split TTS auto-follow into two decoupled effects (#285):
+        // 1) Cross-chapter catch-up keyed strictly on chapter identity (never `activeBlockIndex` /
+        //    `activeUtteranceIndex`) so advancing past a short chapter title never cancels an
+        //    in-flight `windowBuffer.openChapter(...)`.
+        // 2) Intra-chapter sentence-level page/scroll follow keyed on `activeUtteranceIndex`,
+        //    `activeBlockIndex`, `activeStartChar`, and `coordinateRevision` so multi-sentence
+        //    paragraphs wrapping across pages always flip smoothly without falsely tripping
+        //    `isUserDetachedFromTtsFollow`.
+        val latestTtsUiState by rememberUpdatedState(ttsUiState)
+        var handledChapterReturnTrigger by remember { mutableIntStateOf(0) }
         LaunchedEffect(
             ttsUiState.isSessionOpen,
             ttsUiState.activeAid,
             ttsUiState.activeCid,
+            preferences.ttsFollowReadingPage,
+            isUserDetachedFromTtsFollow,
+            returnToTtsAnchorTrigger,
+            (snapshot.currentSlot as? ChapterWindowSlot.Loaded)?.chapter?.cid,
+        ) {
+            val isExplicitReturn = returnToTtsAnchorTrigger > handledChapterReturnTrigger
+            if (isExplicitReturn) {
+                handledChapterReturnTrigger = returnToTtsAnchorTrigger
+            }
+            val shouldFollow = isExplicitReturn ||
+                (preferences.ttsFollowReadingPage && !isUserDetachedFromTtsFollow)
+            val liveTts = latestTtsUiState
+            if (!shouldFollow ||
+                !liveTts.isSessionOpen ||
+                liveTts.activeCid <= 0 ||
+                (liveTts.activeAid != 0 && liveTts.activeAid != launchRequest.aid)
+            ) {
+                return@LaunchedEffect
+            }
+            val loadedCur = snapshot.currentSlot as? ChapterWindowSlot.Loaded
+            if (loadedCur == null || loadedCur.chapter.cid != liveTts.activeCid) {
+                val spokenBlock = liveTts.activeBlockIndex.coerceAtLeast(0)
+                val spokenAnchor = ReadingAnchor(
+                    paragraphIndex = spokenBlock,
+                    charOffset = liveTts.activeStartChar.coerceAtLeast(0),
+                )
+                val meta = snapshot.orderedToc.firstOrNull { it.cid == liveTts.activeCid }
+                lastProgrammaticTtsFollowElapsedMs = latestMonotonicClock()
+                continuousScrollAnchor = spokenAnchor
+                continuousScrollProgress = 0f
+                dispatchContinuousScrollJump(
+                    cid = liveTts.activeCid,
+                    paragraphIndex = spokenBlock,
+                    animated = false,
+                )
+                windowBuffer.openChapter(
+                    cid = liveTts.activeCid,
+                    initialAnchor = spokenAnchor,
+                    layoutConfig = awaitMeasuredLayoutConfig { latestLayoutConfig },
+                    fallbackVid = meta?.vid ?: liveTts.activeVid.takeIf { it > 0 } ?: launchRequest.vid,
+                    fallbackVolumeTitle = meta?.volumeTitle ?: liveTts.volumeTitle.ifBlank { launchRequest.volumeTitle },
+                    fallbackChapterTitle = meta?.chapterTitle ?: liveTts.chapterTitle.ifBlank { launchRequest.chapterTitle },
+                )
+            }
+        }
+
+        var handledPageReturnTrigger by remember { mutableIntStateOf(0) }
+        LaunchedEffect(
+            ttsUiState.isSessionOpen,
+            ttsUiState.activeAid,
+            ttsUiState.activeCid,
+            ttsUiState.activeUtteranceIndex,
             ttsUiState.activeBlockIndex,
+            ttsUiState.activeStartChar,
             preferences.ttsFollowReadingPage,
             isUserDetachedFromTtsFollow,
             returnToTtsAnchorTrigger,
             preferences.readerPageTurnMode,
             (snapshot.currentSlot as? ChapterWindowSlot.Loaded)?.chapter?.cid,
+            snapshot.coordinateRevision,
         ) {
-            val isExplicitReturn = returnToTtsAnchorTrigger > handledReturnTrigger
+            val loadedCur = snapshot.currentSlot as? ChapterWindowSlot.Loaded
+            val isSameLoadedChapter = loadedCur != null && loadedCur.chapter.cid == ttsUiState.activeCid
+            val isExplicitReturn = isSameLoadedChapter && returnToTtsAnchorTrigger > handledPageReturnTrigger
             if (isExplicitReturn) {
-                handledReturnTrigger = returnToTtsAnchorTrigger
+                handledPageReturnTrigger = returnToTtsAnchorTrigger
             }
             val shouldFollow = isExplicitReturn ||
                 (preferences.ttsFollowReadingPage && !isUserDetachedFromTtsFollow)
             if (!shouldFollow ||
+                !isSameLoadedChapter ||
                 !ttsUiState.isSessionOpen ||
                 ttsUiState.activeCid <= 0 ||
-                (ttsUiState.activeAid != 0 && ttsUiState.activeAid != launchRequest.aid)
+                (ttsUiState.activeAid != 0 && ttsUiState.activeAid != launchRequest.aid) ||
+                ttsUiState.totalUtterances <= 0 ||
+                ttsUiState.activeBlockIndex < 0
             ) {
                 return@LaunchedEffect
             }
-            val loadedCur = snapshot.currentSlot as? ChapterWindowSlot.Loaded
-            val spokenBlock = ttsUiState.activeBlockIndex.coerceAtLeast(0)
             val spokenAnchor = ReadingAnchor(
-                paragraphIndex = spokenBlock,
+                paragraphIndex = ttsUiState.activeBlockIndex.coerceAtLeast(0),
                 charOffset = ttsUiState.activeStartChar.coerceAtLeast(0),
             )
-
-            if (loadedCur == null || loadedCur.chapter.cid != ttsUiState.activeCid) {
-                val meta = snapshot.orderedToc.firstOrNull { it.cid == ttsUiState.activeCid }
-                lastProgrammaticTtsFollowElapsedMs = latestMonotonicClock()
-                continuousScrollAnchor = spokenAnchor
-                continuousScrollProgress = 0f
-                dispatchContinuousScrollJump(
-                    cid = ttsUiState.activeCid,
-                    paragraphIndex = spokenBlock,
-                    animated = false,
-                )
-                windowBuffer.openChapter(
-                    cid = ttsUiState.activeCid,
-                    initialAnchor = spokenAnchor,
-                    layoutConfig = awaitMeasuredLayoutConfig { latestLayoutConfig },
-                    fallbackVid = meta?.vid ?: ttsUiState.activeVid.takeIf { it > 0 } ?: launchRequest.vid,
-                    fallbackVolumeTitle = meta?.volumeTitle ?: ttsUiState.volumeTitle.ifBlank { launchRequest.volumeTitle },
-                    fallbackChapterTitle = meta?.chapterTitle ?: ttsUiState.chapterTitle.ifBlank { launchRequest.chapterTitle },
-                )
-                return@LaunchedEffect
-            }
-
-            if (ttsUiState.totalUtterances <= 0 || ttsUiState.activeBlockIndex < 0) {
-                return@LaunchedEffect
-            }
             if (preferences.readerPageTurnMode == ReaderPageTurnMode.CONTINUOUS_SCROLL) {
                 lastProgrammaticTtsFollowElapsedMs = latestMonotonicClock()
                 dispatchContinuousScrollJump(
@@ -2991,30 +3044,43 @@ fun UnifiedReaderScreen(
                 val originRevision = snapshot.coordinateRevision
                 val targetLocalPage = loadedCur.layout.resolvePageIndexForAnchor(spokenAnchor)
                 val targetVirtual = snapshot.prevPageCount + targetLocalPage
-                if (targetVirtual in 0 until snapshot.totalVirtualPages &&
+                val needsPagerUpdate = targetVirtual in 0 until snapshot.totalVirtualPages &&
                     (targetLocalPage != snapshot.activePageIndexInCurrentChapter ||
-                        pagerState.currentPage != targetVirtual)
-                ) {
+                        pagerState.currentPage != targetVirtual ||
+                        kotlin.math.abs(pagerState.currentPageOffsetFraction) > 0.0005f)
+                if (needsPagerUpdate) {
                     lastProgrammaticTtsFollowElapsedMs = latestMonotonicClock()
                     inFlightStepRef[0] = null
                     stepAnimationJob?.cancel()
                     val instantFlip = isEinkMode ||
                         preferences.readerPageTurnMode == ReaderPageTurnMode.EINK_INSTANT
+                    hasUserDraggedPager = false
                     programmaticSnapCount += 1
                     try {
                         if (instantFlip) {
                             pagerState.scrollToPage(targetVirtual)
                         } else {
-                            runCatching { pagerState.animateScrollToPage(targetVirtual) }
-                                .onFailure { pagerState.scrollToPage(targetVirtual) }
+                            try {
+                                pagerState.animateScrollToPage(targetVirtual)
+                            } catch (ce: CancellationException) {
+                                if (!currentCoroutineContext().isActive) throw ce
+                                if (!hasUserDraggedPager && !isUserDetachedFromTtsFollow) {
+                                    pagerState.scrollToPage(targetVirtual)
+                                }
+                            }
+                        }
+                        if (!hasUserDraggedPager &&
+                            !isUserDetachedFromTtsFollow &&
+                            currentCoroutineContext().isActive
+                        ) {
+                            windowBuffer.onVirtualPageSettled(
+                                virtualPageIndex = targetVirtual,
+                                expectedCoordinateRevision = originRevision,
+                            )
                         }
                     } finally {
                         programmaticSnapCount -= 1
                     }
-                    windowBuffer.onVirtualPageSettled(
-                        virtualPageIndex = targetVirtual,
-                        expectedCoordinateRevision = originRevision,
-                    )
                 }
             }
         }
@@ -3023,6 +3089,7 @@ fun UnifiedReaderScreen(
             ttsUiState.isSessionOpen,
             ttsUiState.activeCid,
             ttsUiState.activeBlockIndex,
+            ttsUiState.activeStartChar,
             snapshot.activeChapter?.cid,
             snapshot.activeReaderPage,
             preferences.readerPageTurnMode,
@@ -3036,9 +3103,11 @@ fun UnifiedReaderScreen(
                 kotlin.math.abs(continuousScrollAnchor.paragraphIndex - ttsUiState.activeBlockIndex) >= 2
             } else {
                 val activePage = snapshot.activeReaderPage
-                activePage != null && activePage.elements.none { el ->
-                    el !is ReaderPageElement.ImageSlot && el.blockIndex == ttsUiState.activeBlockIndex
-                }
+                activePage != null && !isTtsAnchorVisibleOnReaderPage(
+                    page = activePage,
+                    blockIndex = ttsUiState.activeBlockIndex,
+                    startChar = ttsUiState.activeStartChar,
+                )
             }
         }
 
@@ -3188,18 +3257,16 @@ fun UnifiedReaderScreen(
                 continuousScrollAnchor = scrollAnchor
                 continuousScrollProgress = progressFraction
                 val activeChapter = snapshot.activeChapter
-                if (ttsUiState.isSessionOpen &&
-                    nowElapsed - lastProgrammaticTtsFollowElapsedMs > 900L &&
-                    (activeChapter?.cid != ttsUiState.activeCid ||
-                        kotlin.math.abs(scrollAnchor.paragraphIndex - ttsUiState.activeBlockIndex) >= 2)
-                ) {
-                    isUserDetachedFromTtsFollow = true
-                }
                 if (activeChapter != null) {
                     coroutineScope.launch {
                         windowBuffer.syncActiveAnchorInCurrentChapter(scrollAnchor)
                         persistReadingProgress(activeChapter, scrollAnchor)
                     }
+                }
+            },
+            onUserManualContinuousScroll = {
+                if (ttsUiState.isSessionOpen) {
+                    isUserDetachedFromTtsFollow = true
                 }
             },
             onRequestNextChapterInContinuousMode = {
@@ -6116,6 +6183,25 @@ internal class ReaderSystemBars(private val window: Window?, private val view: V
         foundLightStatusBars?.let { insetsController.isAppearanceLightStatusBars = it }
         foundLightNavigationBars?.let { insetsController.isAppearanceLightNavigationBars = it }
         insetsController.show(WindowInsetsCompat.Type.systemBars())
+    }
+}
+
+internal fun isTtsAnchorVisibleOnReaderPage(
+    page: ReaderPage,
+    blockIndex: Int,
+    startChar: Int,
+): Boolean {
+    if (blockIndex < 0) return true
+    if (startChar >= 0) {
+        val target = ReadingAnchor(paragraphIndex = blockIndex, charOffset = startChar)
+        if (target >= page.startAnchor && target <= page.endAnchor) {
+            return true
+        }
+    }
+    return page.elements.any { el ->
+        el !is ReaderPageElement.ImageSlot &&
+            el.blockIndex == blockIndex &&
+            (startChar < 0 || startChar in el.rawStartChar..el.rawEndChar)
     }
 }
 

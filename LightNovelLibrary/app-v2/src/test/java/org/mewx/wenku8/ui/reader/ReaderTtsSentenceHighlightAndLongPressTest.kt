@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
@@ -433,6 +434,298 @@ class ReaderTtsSentenceHighlightAndLongPressTest {
                 ),
             ),
         )
+    }
+
+    @Test
+    fun longParagraphWrappingAcrossPages_ttsAutoFollowAdvancesPageWithoutFalseDetach() {
+        val megaParagraph = buildString {
+            append("　　")
+            repeat(36) { idx ->
+                append("这是同一长段落中的第${idx + 1}个独立句子，用于验证朗读跨越分页边界时自动跟随翻页功能稳定有效。")
+            }
+        }
+        val body = "第一章 长段落跨页自动跟随\n\n$megaParagraph\n\n　　这是后续段落的总结句。"
+        seedChapter(aid = 9105, cid = 91501, title = "第一章 长段落跨页自动跟随", rawContent = body)
+
+        val fakeEngine = Stage4FakeSpeechAdapter()
+        val coordinator = TtsPlaybackCoordinator(
+            engineAdapter = fakeEngine,
+            chapterLoader = RoomTtsChapterRepository(
+                database = database,
+                catalogGateway = gateway,
+                ioDispatcher = Dispatchers.Main.immediate,
+                computeDispatcher = Dispatchers.Main.immediate,
+            ),
+            mainDispatcher = Dispatchers.Main.immediate,
+            elapsedRealtimeClockMs = { 40_000L },
+        )
+
+        try {
+            composeTestRule.setContent {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    UnifiedReaderScreen(
+                        launchRequest = ReaderLaunchRequest(
+                            aid = 9105,
+                            novelTitle = "长段跨页跟随验证",
+                            vid = 9150,
+                            volumeTitle = "第一卷",
+                            cid = 91501,
+                            chapterTitle = "第一章 长段落跨页自动跟随",
+                            startWithTts = true,
+                        ),
+                        database = database,
+                        catalogGateway = gateway,
+                        novelTocSyncRepository = tocSyncRepository,
+                        preferences = Wenku8UserPreferences(
+                            readerPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
+                            readerFontSizeSp = 24,
+                            ttsFollowReadingPage = true,
+                        ),
+                        onReaderTypographyChanged = { _, _, _, _ -> },
+                        onNavigateBack = {},
+                        lineBreaker = DeterministicCellLineBreaker,
+                        ttsPlaybackCoordinator = coordinator,
+                        ioDispatcher = Dispatchers.Main.immediate,
+                        computeDispatcher = Dispatchers.Main.immediate,
+                    )
+                }
+            }
+
+            composeTestRule.waitUntil(5_000L) {
+                coordinator.uiState.value.isSpeaking && fakeEngine.lastUtteranceId != null
+            }
+
+            var reachedPageTwoWhileInSameParagraph = false
+            repeat(35) {
+                composeTestRule.runOnIdle { fakeEngine.finishCurrentUtterance() }
+                composeTestRule.waitForIdle()
+                val st = coordinator.uiState.value
+                assertEquals(
+                    "Programmatic TTS auto-follow must never falsely detach user at utterance ${st.activeUtteranceIndex}",
+                    0,
+                    composeTestRule.onAllNodesWithTag(ReaderTestTags.TTS_RETURN_TO_POSITION_PILL)
+                        .fetchSemanticsNodes().size,
+                )
+                if (st.activeBlockIndex == 1 &&
+                    composeTestRule.onAllNodesWithTag("${ReaderTestTags.PAGE_CANVAS_PREFIX}CURRENT_1")
+                        .fetchSemanticsNodes().isNotEmpty()
+                ) {
+                    reachedPageTwoWhileInSameParagraph = true
+                    return@repeat
+                }
+            }
+            assertTrue(
+                "Expected TTS auto-follow to flip onto Page 2 (CURRENT_1) while still inside long paragraph block 1",
+                reachedPageTwoWhileInSameParagraph,
+            )
+        } finally {
+            coordinator.shutdown()
+        }
+    }
+
+    @Test
+    fun crossChapterTtsAutoAdvance_fastBlockAdvanceDoesNotCancelChapterOpen() {
+        val ch1Body = "第一章 序章\n\n　　简短的第一章末尾句子。"
+        val ch2Body = "第二章 新世界\n\n　　新章节第一段正文。\n\n　　新章节第二段正文继续。"
+        runBlocking {
+            database.novelDao().upsertNovel(
+                NovelEntity(
+                    aid = 9106,
+                    title = "跨章跟随测试",
+                    author = "测试作者",
+                    inBookshelf = true,
+                    metaSyncedAtMs = 1_000L,
+                ),
+            )
+            tocSyncRepository.syncNovelIndexAtomically(
+                aid = 9106,
+                language = Wenku8API.AppLanguage.SC,
+                requestStartedAtMs = 2_000L,
+                parsedVolumes = listOf(
+                    ParsedVolumeToc(
+                        vid = 9160,
+                        volumeTitle = "第一卷",
+                        chapters = listOf(
+                            ParsedChapterToc(cid = 91601, chapterTitle = "第一章 序章"),
+                            ParsedChapterToc(cid = 91602, chapterTitle = "第二章 新世界"),
+                        ),
+                    ),
+                ),
+            )
+            database.chapterContentDao().upsertChapterContents(
+                listOf(
+                    ChapterContentEntity(
+                        cid = 91601,
+                        aid = 9106,
+                        contentLang = Wenku8API.AppLanguage.SC.name,
+                        contentText = ch1Body,
+                        byteLength = ch1Body.toByteArray().size,
+                        sha256Checksum = "sha_91601",
+                        downloadedAtMs = 3_000L,
+                    ),
+                    ChapterContentEntity(
+                        cid = 91602,
+                        aid = 9106,
+                        contentLang = Wenku8API.AppLanguage.SC.name,
+                        contentText = ch2Body,
+                        byteLength = ch2Body.toByteArray().size,
+                        sha256Checksum = "sha_91602",
+                        downloadedAtMs = 3_000L,
+                    ),
+                ),
+            )
+        }
+
+        val fakeEngine = Stage4FakeSpeechAdapter()
+        val coordinator = TtsPlaybackCoordinator(
+            engineAdapter = fakeEngine,
+            chapterLoader = RoomTtsChapterRepository(
+                database = database,
+                catalogGateway = gateway,
+                ioDispatcher = Dispatchers.Main.immediate,
+                computeDispatcher = Dispatchers.Main.immediate,
+            ),
+            mainDispatcher = Dispatchers.Main.immediate,
+            elapsedRealtimeClockMs = { 45_000L },
+        )
+
+        try {
+            composeTestRule.setContent {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    UnifiedReaderScreen(
+                        launchRequest = ReaderLaunchRequest(
+                            aid = 9106,
+                            novelTitle = "跨章跟随测试",
+                            vid = 9160,
+                            volumeTitle = "第一卷",
+                            cid = 91601,
+                            chapterTitle = "第一章 序章",
+                            startWithTts = true,
+                        ),
+                        database = database,
+                        catalogGateway = gateway,
+                        novelTocSyncRepository = tocSyncRepository,
+                        preferences = Wenku8UserPreferences(
+                            readerPageTurnMode = ReaderPageTurnMode.COVER_SLIDE,
+                            ttsFollowReadingPage = true,
+                        ),
+                        onReaderTypographyChanged = { _, _, _, _ -> },
+                        onNavigateBack = {},
+                        lineBreaker = DeterministicCellLineBreaker,
+                        ttsPlaybackCoordinator = coordinator,
+                        ioDispatcher = Dispatchers.Main.immediate,
+                        computeDispatcher = Dispatchers.Main.immediate,
+                    )
+                }
+            }
+
+            composeTestRule.waitUntil(5_000L) {
+                coordinator.uiState.value.isSpeaking && coordinator.uiState.value.activeCid == 91601
+            }
+
+            composeTestRule.runOnIdle {
+                fakeEngine.finishCurrentUtterance() // ch1 title -> ch1 body
+                fakeEngine.finishCurrentUtterance() // ch1 body -> ch2 title (cid 91602, block 0)
+            }
+            composeTestRule.waitUntil(5_000L) { coordinator.uiState.value.activeCid == 91602 }
+            composeTestRule.runOnIdle {
+                fakeEngine.finishCurrentUtterance() // ch2 title -> ch2 block 1 immediately!
+            }
+            composeTestRule.waitUntil(5_000L) {
+                coordinator.uiState.value.activeCid == 91602 && coordinator.uiState.value.activeBlockIndex == 1
+            }
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNodeWithTag("${ReaderTestTags.TTS_HIGHLIGHTED_SPAN_PREFIX}1_0_9").assertExists()
+            assertEquals(
+                0,
+                composeTestRule.onAllNodesWithTag(ReaderTestTags.TTS_RETURN_TO_POSITION_PILL)
+                    .fetchSemanticsNodes().size,
+            )
+        } finally {
+            coordinator.shutdown()
+        }
+    }
+
+    @Test
+    fun continuousScrollTtsFollow_reachesBottomWithoutFalseDetach_andManualDragDetaches() {
+        val body = buildString {
+            append("第一章 卷轴跟随测试\n\n")
+            repeat(22) { idx ->
+                append("　　卷轴第${idx + 1}段正文内容，用于验证自动滚动至章节底部时不会误判脱离跟随。\n\n")
+            }
+        }
+        seedChapter(aid = 9107, cid = 91701, title = "第一章 卷轴跟随测试", rawContent = body)
+
+        val fakeEngine = Stage4FakeSpeechAdapter()
+        val coordinator = TtsPlaybackCoordinator(
+            engineAdapter = fakeEngine,
+            chapterLoader = RoomTtsChapterRepository(
+                database = database,
+                catalogGateway = gateway,
+                ioDispatcher = Dispatchers.Main.immediate,
+                computeDispatcher = Dispatchers.Main.immediate,
+            ),
+            mainDispatcher = Dispatchers.Main.immediate,
+            elapsedRealtimeClockMs = { 60_000L },
+        )
+
+        try {
+            composeTestRule.setContent {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    UnifiedReaderScreen(
+                        launchRequest = ReaderLaunchRequest(
+                            aid = 9107,
+                            novelTitle = "卷轴跟随测试",
+                            vid = 9170,
+                            volumeTitle = "第一卷",
+                            cid = 91701,
+                            chapterTitle = "第一章 卷轴跟随测试",
+                            startWithTts = true,
+                        ),
+                        database = database,
+                        catalogGateway = gateway,
+                        novelTocSyncRepository = tocSyncRepository,
+                        preferences = Wenku8UserPreferences(
+                            readerPageTurnMode = ReaderPageTurnMode.CONTINUOUS_SCROLL,
+                            ttsFollowReadingPage = true,
+                        ),
+                        onReaderTypographyChanged = { _, _, _, _ -> },
+                        onNavigateBack = {},
+                        lineBreaker = DeterministicCellLineBreaker,
+                        ttsPlaybackCoordinator = coordinator,
+                        ioDispatcher = Dispatchers.Main.immediate,
+                        computeDispatcher = Dispatchers.Main.immediate,
+                    )
+                }
+            }
+
+            composeTestRule.waitUntil(5_000L) {
+                coordinator.uiState.value.isSpeaking && fakeEngine.lastUtteranceId != null
+            }
+
+            repeat(18) {
+                composeTestRule.runOnIdle { fakeEngine.finishCurrentUtterance() }
+                composeTestRule.waitForIdle()
+            }
+            assertEquals(
+                "Continuous-scroll TTS auto-follow must not falsely detach near chapter bottom",
+                0,
+                composeTestRule.onAllNodesWithTag(ReaderTestTags.TTS_RETURN_TO_POSITION_PILL)
+                    .fetchSemanticsNodes().size,
+            )
+
+            composeTestRule.onNodeWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST).performTouchInput {
+                swipeDown()
+            }
+            composeTestRule.waitUntil(5_000L) {
+                composeTestRule.onAllNodesWithTag(ReaderTestTags.TTS_RETURN_TO_POSITION_PILL)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.onNodeWithTag(ReaderTestTags.TTS_RETURN_TO_POSITION_PILL).assertIsDisplayed()
+        } finally {
+            coordinator.shutdown()
+        }
     }
 
     private class Stage4FakeSpeechAdapter : SpeechEngineAdapter {
