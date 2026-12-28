@@ -3,28 +3,40 @@ package org.mewx.wenku8.data.repository
 import android.content.Context
 import androidx.room.withTransaction
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.mewx.wenku8.api.Wenku8API
+import org.mewx.wenku8.data.download.NovelDownloadRepository
 import org.mewx.wenku8.data.local.db.Wenku8Database
 import org.mewx.wenku8.data.local.db.entity.ChapterContentEntity
 import org.mewx.wenku8.data.local.db.entity.CloudBookcaseLedgerEntity
 import org.mewx.wenku8.data.local.db.entity.NovelEntity
 import org.mewx.wenku8.data.local.db.entity.ReadingProgressEntity
+import org.mewx.wenku8.data.media.OfflineFirstWenkuImageFetcher
 import org.mewx.wenku8.data.media.WenkuImageValidator
 import org.mewx.wenku8.data.remote.api.WenkuApiResult
 import org.mewx.wenku8.data.remote.api.WenkuCatalogGateway
@@ -96,6 +108,21 @@ data class BookshelfItemModel(
         }
 }
 
+data class SmartBatchUpdateProgress(
+    val completedNovels: Int,
+    val totalNovels: Int,
+    val currentNovelTitle: String,
+    val newlyDownloadedChapters: Int,
+)
+
+enum class SmartBatchUpdateAbortReason {
+    NONE,
+    CANCELLED,
+    RATE_LIMITED,
+    CONSECUTIVE_NETWORK_ERRORS,
+    AUTH_OR_UPGRADE_REQUIRED,
+}
+
 data class BookshelfSnapshot(
     val allShelfItems: List<BookshelfItemModel> = emptyList(),
     val continueReadingItems: List<BookshelfItemModel> = emptyList(),
@@ -104,6 +131,7 @@ data class BookshelfSnapshot(
     val availableTags: List<String> = emptyList(),
     val isCloudSyncRunning: Boolean = false,
     val isSmartUpdateRunning: Boolean = false,
+    val smartUpdateProgress: SmartBatchUpdateProgress? = null,
     val syncingNovelAids: Set<Int> = emptySet(),
 ) {
     val isShelfTaskRunning: Boolean
@@ -135,6 +163,9 @@ data class SmartBatchUpdateSummary(
     val newlyDownloadedChapterCount: Int,
     val failedNovelCount: Int,
     val skippedBecauseBusy: Boolean = false,
+    val skippedActiveDownloadCount: Int = 0,
+    val cancelled: Boolean = false,
+    val abortReason: SmartBatchUpdateAbortReason = SmartBatchUpdateAbortReason.NONE,
 )
 
 /**
@@ -169,15 +200,73 @@ class BookshelfRepository(
     private val appContext: Context? = null,
     private val wallClockMs: () -> Long = { System.currentTimeMillis() },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val applicationScope: CoroutineScope? = null,
+    private val novelDownloadRepository: NovelDownloadRepository? = null,
+    private val smartUpdateChapterDelayMs: Long = DEFAULT_SMART_UPDATE_CHAPTER_DELAY_MS,
+    private val smartUpdateNovelDelayMs: Long = DEFAULT_SMART_UPDATE_NOVEL_DELAY_MS,
 ) {
     companion object {
         const val MAX_CONTINUE_READING_CAROUSEL_ITEMS: Int = 8
         const val MAX_DYNAMIC_TAG_CHIPS: Int = 14
         const val MAX_CONCURRENT_NOVEL_HYDRATIONS: Int = 3
+        const val DEFAULT_SMART_UPDATE_CHAPTER_DELAY_MS: Long = 300L
+        const val DEFAULT_SMART_UPDATE_NOVEL_DELAY_MS: Long = 150L
+        const val MAX_CONSECUTIVE_SMART_UPDATE_NETWORK_ERRORS: Int = 3
         const val SERVER_CODE_NOT_LOGGED_IN: Int = 4
         const val SERVER_CODE_ALREADY_IN_BOOKSHELF: Int = 5
         const val SERVER_CODE_BOOKSHELF_FULL: Int = 6
         const val SERVER_CODE_NOT_IN_BOOKSHELF: Int = 7
+
+        /**
+         * Selects missing chapter IDs eligible for bookshelf `智能更新` using per-volume scope
+         * (matching `v1` Smart Update semantics) so casually reading Chapter 1 online never
+         * triggers an accidental full-book download across untouched volumes:
+         *
+         * 1. Novels with zero locally cached chapters return empty (metadata + TOC refresh only).
+         * 2. Any volume that already has at least one locally cached chapter downloads its
+         *    remaining/new chapters.
+         * 3. If every chapter known in [previousTocChapterIds] was already cached before this TOC
+         *    refresh, any newly published chapters (including brand-new volumes) are also queued.
+         * 4. If an earlier Cloud Sync already synced a new trailing volume and raised
+         *    [hadUnreadUpdateBeforeSync] while every preceding volume is 100% cached, that single
+         *    trailing latest volume is also queued so full-book offline readers stay caught up.
+         */
+        internal fun selectSmartUpdateChapterCids(
+            parsedVolumes: List<ParsedVolumeToc>,
+            cachedCids: Set<Int>,
+            previousTocChapterIds: Set<Int>,
+            hadUnreadUpdateBeforeSync: Boolean,
+        ): List<Int> {
+            if (cachedCids.isEmpty() || parsedVolumes.isEmpty()) return emptyList()
+
+            val wasFullyCachedBeforeRefresh =
+                previousTocChapterIds.isNotEmpty() && previousTocChapterIds.all { it in cachedCids }
+
+            val trailingNewVolumeUnlocked = hadUnreadUpdateBeforeSync &&
+                parsedVolumes.size >= 2 &&
+                parsedVolumes.dropLast(1).all { volume ->
+                    val validCids = volume.chapters.asSequence().map { it.cid }.filter { it > 0 }.toList()
+                    validCids.isNotEmpty() && validCids.all { it in cachedCids }
+                }
+
+            val selected = LinkedHashSet<Int>()
+            parsedVolumes.forEachIndexed { volumeIndex, volume ->
+                val validCids = volume.chapters.asSequence().map { it.cid }.filter { it > 0 }.toList()
+                if (validCids.isEmpty()) return@forEachIndexed
+
+                val volumeHasAnyCached = validCids.any { it in cachedCids }
+                val isTrailingUnlockedVolume = trailingNewVolumeUnlocked && volumeIndex == parsedVolumes.lastIndex
+                for (cid in validCids) {
+                    if (cid in cachedCids) continue
+                    val isNewlyAddedToFullyCachedBook =
+                        wasFullyCachedBeforeRefresh && cid !in previousTocChapterIds
+                    if (volumeHasAnyCached || isNewlyAddedToFullyCachedBook || isTrailingUnlockedVolume) {
+                        selected.add(cid)
+                    }
+                }
+            }
+            return selected.toList()
+        }
 
         /**
          * Pure `< 1ms` in-memory filter & sort pipeline over the reactive [BookshelfSnapshot].
@@ -288,6 +377,10 @@ class BookshelfRepository(
 
     private val syncMutex = Mutex()
     private val coldStartFirstEntryConsumed = AtomicBoolean(false)
+    private val smartUpdateCancelRequested = AtomicBoolean(false)
+
+    @Volatile
+    private var activeSmartUpdateJob: Job? = null
 
     private val _isCloudSyncRunning = MutableStateFlow(false)
     val isCloudSyncRunning: StateFlow<Boolean> = _isCloudSyncRunning.asStateFlow()
@@ -295,8 +388,49 @@ class BookshelfRepository(
     private val _isSmartUpdateRunning = MutableStateFlow(false)
     val isSmartUpdateRunning: StateFlow<Boolean> = _isSmartUpdateRunning.asStateFlow()
 
+    private val _smartUpdateProgress = MutableStateFlow<SmartBatchUpdateProgress?>(null)
+    val smartUpdateProgress: StateFlow<SmartBatchUpdateProgress?> = _smartUpdateProgress.asStateFlow()
+
+    private val _smartUpdateCompletedEvents = MutableSharedFlow<SmartBatchUpdateSummary>(extraBufferCapacity = 1)
+    val smartUpdateCompletedEvents: SharedFlow<SmartBatchUpdateSummary> = _smartUpdateCompletedEvents.asSharedFlow()
+
     val isShelfTaskRunning: Boolean
         get() = _isCloudSyncRunning.value || _isSmartUpdateRunning.value
+
+    val hasBackgroundScope: Boolean
+        get() = applicationScope != null
+
+    /**
+     * Launches [smartUpdateShelfNovels] inside [applicationScope] so switching tabs or opening a
+     * novel detail screen never aborts an active shelf smart-update pass. Returns `false` when no
+     * background scope is configured or another shelf task is already running.
+     */
+    fun startSmartUpdateInBackground(
+        aids: List<Int>,
+        appLanguage: Wenku8API.AppLanguage,
+    ): Boolean {
+        val scope = applicationScope ?: return false
+        val targetAids = aids.distinct().filter { it > 0 }
+        if (targetAids.isEmpty() || !catalogGateway.isApiConfigured || isShelfTaskRunning) {
+            return false
+        }
+        scope.launch {
+            val summary = smartUpdateShelfNovels(
+                aids = targetAids,
+                appLanguage = appLanguage,
+            )
+            if (!summary.skippedBecauseBusy) {
+                _smartUpdateCompletedEvents.tryEmit(summary)
+            }
+        }
+        return true
+    }
+
+    /** Requests immediate cooperative cancellation of an active bookshelf `智能更新` pass. */
+    fun cancelSmartUpdate() {
+        smartUpdateCancelRequested.set(true)
+        activeSmartUpdateJob?.cancel()
+    }
 
     private val _syncingNovelAids = MutableStateFlow<Set<Int>>(emptySet())
     val syncingNovelAids: StateFlow<Set<Int>> = _syncingNovelAids.asStateFlow()
@@ -347,8 +481,9 @@ class BookshelfRepository(
             dbSnapshotFlow,
             _isCloudSyncRunning,
             _isSmartUpdateRunning,
+            _smartUpdateProgress,
             _syncingNovelAids,
-        ) { bundle, cloudSyncRunning, smartUpdateRunning, activeSyncAids ->
+        ) { bundle, cloudSyncRunning, smartUpdateRunning, smartProgress, activeSyncAids ->
             val items = bundle.shelfNovels.map { novel ->
                 val progress = bundle.progressByAid[novel.aid]
                 val orderedCids = bundle.orderedCidsByAid[novel.aid].orEmpty()
@@ -411,6 +546,7 @@ class BookshelfRepository(
                 availableTags = topTags,
                 isCloudSyncRunning = cloudSyncRunning,
                 isSmartUpdateRunning = smartUpdateRunning,
+                smartUpdateProgress = smartProgress,
                 syncingNovelAids = activeSyncAids,
             )
         }.onEach { snapshot ->
@@ -795,8 +931,19 @@ class BookshelfRepository(
     }
 
     /**
-     * Smart-updates metadata, atomic TOC, and any missing chapters for novels that already have
-     * offline chapter caches (powering the shelf header & multi-select `智能更新` action).
+     * Smart-updates metadata, atomic TOC, and missing chapters strictly within already-cached
+     * volumes (plus newly published tail volumes for previously full-cached novels), powering the
+     * shelf header & multi-select `智能更新` action.
+     *
+     * Protects both the relay and upstream Wenku8 servers via:
+     * 1. Per-volume chapter scoping ([selectSmartUpdateChapterCids]) so casually peeking at one
+     *    chapter online never cascades into an accidental full-book download.
+     * 2. Polite inter-novel ([smartUpdateNovelDelayMs]) and inter-chapter
+     *    ([smartUpdateChapterDelayMs]) pacing.
+     * 3. Immediate circuit-breaker abort on `rate_limited`, auth/upgrade rejection, or
+     *    [MAX_CONSECUTIVE_SMART_UPDATE_NETWORK_ERRORS] consecutive network failures.
+     * 4. Cooperative user cancellation via [cancelSmartUpdate] and per-`aid` lock coordination
+     *    with [NovelDownloadRepository].
      *
      * Mutually excluded against [syncWithCloudBookcase] and other smart-update invocations via
      * [syncMutex] so overlapping shelf tasks cannot race or queue up duplicate network passes.
@@ -817,127 +964,298 @@ class BookshelfRepository(
                 skippedBecauseBusy = true,
             )
         }
+        smartUpdateCancelRequested.set(false)
         _isSmartUpdateRunning.value = true
+        _smartUpdateProgress.value = SmartBatchUpdateProgress(
+            completedNovels = 0,
+            totalNovels = targetAids.size,
+            currentNovelTitle = "",
+            newlyDownloadedChapters = 0,
+        )
         return try {
-            withContext(ioDispatcher) {
-                var updatedNovels = 0
-                var downloadedChapters = 0
-                var failedNovels = 0
+            var updatedNovels = 0
+            var downloadedChapters = 0
+            var failedNovels = 0
+            var skippedActiveDownloads = 0
+            var abortReason = SmartBatchUpdateAbortReason.NONE
 
-                for (aid in targetAids) {
-                    markNovelSyncing(aid, active = true)
-                    try {
-                        val startedAt = wallClockMs()
+            supervisorScope {
+                val workerJob = launch(ioDispatcher) {
+                    var consecutiveNetworkErrors = 0
+                    var fetchedChapterCountThisRun = 0
+                    var processedNetworkNovelCount = 0
+
+                    novelLoop@ for ((novelIndex, aid) in targetAids.withIndex()) {
+                        currentCoroutineContext().ensureActive()
+                        if (smartUpdateCancelRequested.get()) {
+                            abortReason = SmartBatchUpdateAbortReason.CANCELLED
+                            break@novelLoop
+                        }
+
                         val existing = database.novelDao().getNovelByAid(aid)
                         if (existing == null || !existing.inBookshelf) {
-                            continue
-                        }
-                        val metaRes = catalogGateway.fetchNovelFullMeta(aid, appLanguage)
-                        val tocRes = catalogGateway.fetchNovelVolumeToc(aid, appLanguage)
-
-                        if (metaRes !is WenkuApiResult.Success && tocRes !is WenkuApiResult.Success) {
-                            failedNovels++
-                            continue
-                        }
-
-                        if (tocRes is WenkuApiResult.Success) {
-                            val freshBeforeToc = database.novelDao().getNovelByAid(aid)
-                            if (freshBeforeToc == null || !freshBeforeToc.inBookshelf) {
-                                continue
-                            }
-                            novelTocSyncRepository.syncNovelIndexAtomically(
-                                aid = aid,
-                                language = appLanguage,
-                                requestStartedAtMs = startedAt,
-                                parsedVolumes = tocRes.data,
-                                fallbackNovelTitle = freshBeforeToc.title.ifBlank { "AID $aid" },
+                            _smartUpdateProgress.value = SmartBatchUpdateProgress(
+                                completedNovels = novelIndex + 1,
+                                totalNovels = targetAids.size,
+                                currentNovelTitle = existing?.title.orEmpty(),
+                                newlyDownloadedChapters = downloadedChapters,
                             )
+                            continue
                         }
 
-                        if (metaRes is WenkuApiResult.Success) {
-                            val freshForMeta = database.novelDao().getNovelByAid(aid)
-                            if (freshForMeta != null && freshForMeta.inBookshelf) {
-                                val m = metaRes.data
-                                val incoming = freshForMeta.copy(
-                                    contentLang = appLanguage.name,
-                                    metaSyncedAtMs = startedAt,
-                                    title = m.title.ifBlank { freshForMeta.title },
-                                    author = m.author.ifBlank { freshForMeta.author },
-                                    bookStatus = m.bookStatus.ifBlank { freshForMeta.bookStatus },
-                                    pressId = m.pressId.ifBlank { freshForMeta.pressId },
-                                    bookLength = if (m.bookLength > 0) m.bookLength else freshForMeta.bookLength,
-                                    lastUpdate = m.lastUpdate.ifBlank { freshForMeta.lastUpdate },
-                                    latestSectionCid = if (m.latestSectionCid > 0) m.latestSectionCid else freshForMeta.latestSectionCid,
-                                    latestSectionName = m.latestSectionName.ifBlank { freshForMeta.latestSectionName },
-                                    dayHits = m.dayHitsCount,
-                                    totalHits = m.totalHitsCount,
-                                    pushCount = m.pushCount,
-                                    favCount = m.favCount,
-                                )
-                                database.novelDao().mergeServerMetadataPreservingShelfState(incoming)
+                        val displayTitle = existing.title.ifBlank { "AID #$aid" }
+                        _smartUpdateProgress.value = SmartBatchUpdateProgress(
+                            completedNovels = novelIndex,
+                            totalNovels = targetAids.size,
+                            currentNovelTitle = displayTitle,
+                            newlyDownloadedChapters = downloadedChapters,
+                        )
+
+                        // Do not duplicate work or block behind an active single-book download.
+                        if (novelDownloadRepository?.isNovelDownloadActive(aid) == true) {
+                            skippedActiveDownloads++
+                            _smartUpdateProgress.value = SmartBatchUpdateProgress(
+                                completedNovels = novelIndex + 1,
+                                totalNovels = targetAids.size,
+                                currentNovelTitle = displayTitle,
+                                newlyDownloadedChapters = downloadedChapters,
+                            )
+                            continue
+                        }
+
+                        if (processedNetworkNovelCount > 0 && smartUpdateNovelDelayMs > 0L) {
+                            delay(smartUpdateNovelDelayMs)
+                            currentCoroutineContext().ensureActive()
+                            if (smartUpdateCancelRequested.get()) {
+                                abortReason = SmartBatchUpdateAbortReason.CANCELLED
+                                break@novelLoop
                             }
                         }
+                        processedNetworkNovelCount++
 
-                        if (tocRes is WenkuApiResult.Success) {
-                            // If this novel already has offline cached chapters, smart-download any new
-                            // uncached chapters so offline readers stay current!
-                            val cachedCids = database.chapterContentDao().getCachedChapterIdsForNovel(aid).toHashSet()
-                            if (cachedCids.isNotEmpty()) {
-                                val allCids = tocRes.data.asSequence()
-                                    .flatMap { it.chapters.asSequence() }
-                                    .map { it.cid }
-                                    .filter { it > 0 && it !in cachedCids }
-                                    .toList()
-                                for (cid in allCids) {
-                                    val stillOnShelf = database.novelDao().getNovelByAid(aid)?.inBookshelf == true
-                                    if (!stillOnShelf) break
-                                    val contentRes = catalogGateway.fetchChapterContent(aid, cid, appLanguage)
-                                    if (contentRes is WenkuApiResult.Success && !contentRes.data.isEffectivelyBlankWenkuText()) {
-                                        val text = contentRes.data
-                                        val imageUrls = WenkuXmlParsers.extractChapterImageUrls(text)
-                                        val jsonUrls = JSONArray(imageUrls).toString()
-                                        val utf8Bytes = text.toByteArray(StandardCharsets.UTF_8)
-                                        database.chapterContentDao().upsertChapterContent(
-                                            ChapterContentEntity(
-                                                cid = cid,
-                                                aid = aid,
-                                                contentLang = appLanguage.name,
-                                                contentText = text,
-                                                byteLength = utf8Bytes.size,
-                                                imageUrlsJson = jsonUrls,
-                                                imageCount = imageUrls.size,
-                                                sha256Checksum = DigestUtils.sha256Hex(text),
-                                                downloadedAtMs = wallClockMs(),
-                                            ),
-                                        )
-                                        // Best-effort offline save of illustrations for newly updated chapters.
-                                        val primaryRoot = assetRootsProvider().firstOrNull()
-                                        if (primaryRoot != null) {
-                                            for (imageUrl in imageUrls) {
-                                                saveValidatedIllustrationBestEffort(primaryRoot, imageUrl)
-                                            }
+                        markNovelSyncing(aid, active = true)
+                        try {
+                            withOptionalNovelDownloadLock(aid) {
+                                currentCoroutineContext().ensureActive()
+                                val startedAt = wallClockMs()
+                                val lockedNovel = database.novelDao().getNovelByAid(aid)
+                                if (lockedNovel == null || !lockedNovel.inBookshelf) {
+                                    return@withOptionalNovelDownloadLock
+                                }
+
+                                val previousTocChapterIds = database.tocDao().getChapterIdsForNovel(aid).toHashSet()
+                                val hadUnreadUpdateBeforeSync = lockedNovel.hasUnreadUpdate
+
+                                val metaRes = catalogGateway.fetchNovelFullMeta(aid, appLanguage)
+                                currentCoroutineContext().ensureActive()
+                                val metaAbort = classifySmartUpdateFatalAbort(metaRes)
+                                if (metaAbort != null) {
+                                    abortReason = metaAbort
+                                    return@withOptionalNovelDownloadLock
+                                }
+
+                                val tocRes = catalogGateway.fetchNovelVolumeToc(aid, appLanguage)
+                                currentCoroutineContext().ensureActive()
+                                val tocAbort = classifySmartUpdateFatalAbort(tocRes)
+                                if (tocAbort != null) {
+                                    abortReason = tocAbort
+                                    return@withOptionalNovelDownloadLock
+                                }
+
+                                if (metaRes !is WenkuApiResult.Success && tocRes !is WenkuApiResult.Success) {
+                                    failedNovels++
+                                    if (metaRes is WenkuApiResult.NetworkError || tocRes is WenkuApiResult.NetworkError) {
+                                        consecutiveNetworkErrors++
+                                        if (consecutiveNetworkErrors >= MAX_CONSECUTIVE_SMART_UPDATE_NETWORK_ERRORS) {
+                                            abortReason = SmartBatchUpdateAbortReason.CONSECUTIVE_NETWORK_ERRORS
                                         }
-                                        downloadedChapters++
+                                    }
+                                    return@withOptionalNovelDownloadLock
+                                }
+                                consecutiveNetworkErrors = 0
+
+                                if (tocRes is WenkuApiResult.Success) {
+                                    val freshBeforeToc = database.novelDao().getNovelByAid(aid)
+                                    if (freshBeforeToc == null || !freshBeforeToc.inBookshelf) {
+                                        return@withOptionalNovelDownloadLock
+                                    }
+                                    novelTocSyncRepository.syncNovelIndexAtomically(
+                                        aid = aid,
+                                        language = appLanguage,
+                                        requestStartedAtMs = startedAt,
+                                        parsedVolumes = tocRes.data,
+                                        fallbackNovelTitle = freshBeforeToc.title.ifBlank { "AID $aid" },
+                                    )
+                                }
+
+                                if (metaRes is WenkuApiResult.Success) {
+                                    val freshForMeta = database.novelDao().getNovelByAid(aid)
+                                    if (freshForMeta != null && freshForMeta.inBookshelf) {
+                                        val m = metaRes.data
+                                        val incoming = freshForMeta.copy(
+                                            contentLang = appLanguage.name,
+                                            metaSyncedAtMs = startedAt,
+                                            title = m.title.ifBlank { freshForMeta.title },
+                                            author = m.author.ifBlank { freshForMeta.author },
+                                            bookStatus = m.bookStatus.ifBlank { freshForMeta.bookStatus },
+                                            pressId = m.pressId.ifBlank { freshForMeta.pressId },
+                                            bookLength = if (m.bookLength > 0) m.bookLength else freshForMeta.bookLength,
+                                            lastUpdate = m.lastUpdate.ifBlank { freshForMeta.lastUpdate },
+                                            latestSectionCid = if (m.latestSectionCid > 0) m.latestSectionCid else freshForMeta.latestSectionCid,
+                                            latestSectionName = m.latestSectionName.ifBlank { freshForMeta.latestSectionName },
+                                            dayHits = m.dayHitsCount,
+                                            totalHits = m.totalHitsCount,
+                                            pushCount = m.pushCount,
+                                            favCount = m.favCount,
+                                        )
+                                        database.novelDao().mergeServerMetadataPreservingShelfState(incoming)
                                     }
                                 }
+
+                                if (tocRes is WenkuApiResult.Success) {
+                                    val cachedCids = database.chapterContentDao()
+                                        .getCachedChapterIdsForNovel(aid)
+                                        .toHashSet()
+                                    val targetChapterCids = selectSmartUpdateChapterCids(
+                                        parsedVolumes = tocRes.data,
+                                        cachedCids = cachedCids,
+                                        previousTocChapterIds = previousTocChapterIds,
+                                        hadUnreadUpdateBeforeSync = hadUnreadUpdateBeforeSync,
+                                    )
+                                    for (cid in targetChapterCids) {
+                                        currentCoroutineContext().ensureActive()
+                                        if (smartUpdateCancelRequested.get()) {
+                                            abortReason = SmartBatchUpdateAbortReason.CANCELLED
+                                            return@withOptionalNovelDownloadLock
+                                        }
+                                        val stillOnShelf = database.novelDao().getNovelByAid(aid)?.inBookshelf == true
+                                        if (!stillOnShelf) break
+
+                                        if (fetchedChapterCountThisRun > 0 && smartUpdateChapterDelayMs > 0L) {
+                                            delay(smartUpdateChapterDelayMs)
+                                            currentCoroutineContext().ensureActive()
+                                            if (smartUpdateCancelRequested.get()) {
+                                                abortReason = SmartBatchUpdateAbortReason.CANCELLED
+                                                return@withOptionalNovelDownloadLock
+                                            }
+                                        }
+                                        fetchedChapterCountThisRun++
+
+                                        val contentRes = catalogGateway.fetchChapterContent(aid, cid, appLanguage)
+                                        currentCoroutineContext().ensureActive()
+                                        val chapterAbort = classifySmartUpdateFatalAbort(contentRes)
+                                        if (chapterAbort != null) {
+                                            abortReason = chapterAbort
+                                            return@withOptionalNovelDownloadLock
+                                        }
+                                        if (contentRes is WenkuApiResult.NetworkError) {
+                                            consecutiveNetworkErrors++
+                                            if (consecutiveNetworkErrors >= MAX_CONSECUTIVE_SMART_UPDATE_NETWORK_ERRORS) {
+                                                abortReason = SmartBatchUpdateAbortReason.CONSECUTIVE_NETWORK_ERRORS
+                                                return@withOptionalNovelDownloadLock
+                                            }
+                                            continue
+                                        }
+                                        if (contentRes is WenkuApiResult.Success && !contentRes.data.isEffectivelyBlankWenkuText()) {
+                                            consecutiveNetworkErrors = 0
+                                            val text = contentRes.data
+                                            val imageUrls = WenkuXmlParsers.extractChapterImageUrls(text)
+                                            val jsonUrls = JSONArray(imageUrls).toString()
+                                            val utf8Bytes = text.toByteArray(StandardCharsets.UTF_8)
+                                            database.chapterContentDao().upsertChapterContent(
+                                                ChapterContentEntity(
+                                                    cid = cid,
+                                                    aid = aid,
+                                                    contentLang = appLanguage.name,
+                                                    contentText = text,
+                                                    byteLength = utf8Bytes.size,
+                                                    imageUrlsJson = jsonUrls,
+                                                    imageCount = imageUrls.size,
+                                                    sha256Checksum = DigestUtils.sha256Hex(text),
+                                                    downloadedAtMs = wallClockMs(),
+                                                ),
+                                            )
+                                            // Best-effort offline save of illustrations for newly updated chapters.
+                                            val primaryRoot = assetRootsProvider().firstOrNull()
+                                            if (primaryRoot != null) {
+                                                for (imageUrl in imageUrls) {
+                                                    currentCoroutineContext().ensureActive()
+                                                    saveValidatedIllustrationBestEffort(primaryRoot, imageUrl)
+                                                }
+                                            }
+                                            downloadedChapters++
+                                            _smartUpdateProgress.value = SmartBatchUpdateProgress(
+                                                completedNovels = novelIndex,
+                                                totalNovels = targetAids.size,
+                                                currentNovelTitle = displayTitle,
+                                                newlyDownloadedChapters = downloadedChapters,
+                                            )
+                                        }
+                                    }
+                                }
+                                updatedNovels++
                             }
+                        } finally {
+                            markNovelSyncing(aid, active = false)
                         }
-                        updatedNovels++
-                    } finally {
-                        markNovelSyncing(aid, active = false)
+
+                        if (abortReason != SmartBatchUpdateAbortReason.NONE) {
+                            break@novelLoop
+                        }
+
+                        _smartUpdateProgress.value = SmartBatchUpdateProgress(
+                            completedNovels = novelIndex + 1,
+                            totalNovels = targetAids.size,
+                            currentNovelTitle = displayTitle,
+                            newlyDownloadedChapters = downloadedChapters,
+                        )
                     }
                 }
-
-                SmartBatchUpdateSummary(
-                    updatedNovelCount = updatedNovels,
-                    newlyDownloadedChapterCount = downloadedChapters,
-                    failedNovelCount = failedNovels,
-                )
+                activeSmartUpdateJob = workerJob
+                workerJob.join()
             }
+
+            val wasCancelled = smartUpdateCancelRequested.get() || abortReason == SmartBatchUpdateAbortReason.CANCELLED
+            val resolvedAbortReason = if (wasCancelled) SmartBatchUpdateAbortReason.CANCELLED else abortReason
+
+            SmartBatchUpdateSummary(
+                updatedNovelCount = updatedNovels,
+                newlyDownloadedChapterCount = downloadedChapters,
+                failedNovelCount = failedNovels,
+                skippedActiveDownloadCount = skippedActiveDownloads,
+                cancelled = wasCancelled,
+                abortReason = resolvedAbortReason,
+            )
         } finally {
+            activeSmartUpdateJob = null
+            smartUpdateCancelRequested.set(false)
+            _smartUpdateProgress.value = null
             _isSmartUpdateRunning.value = false
             syncMutex.unlock()
         }
+    }
+
+    private suspend fun <T> withOptionalNovelDownloadLock(aid: Int, block: suspend () -> T): T {
+        val downloadRepo = novelDownloadRepository
+        return if (downloadRepo != null) {
+            downloadRepo.withNovelDownloadLock(aid, block)
+        } else {
+            block()
+        }
+    }
+
+    private fun classifySmartUpdateFatalAbort(result: WenkuApiResult<*>): SmartBatchUpdateAbortReason? = when (result) {
+        is WenkuApiResult.NetworkError -> {
+            if (result.debugDetail.equals("rate_limited", ignoreCase = true)) {
+                SmartBatchUpdateAbortReason.RATE_LIMITED
+            } else {
+                null
+            }
+        }
+        is WenkuApiResult.UpgradeRequired,
+        WenkuApiResult.AuthRejected,
+        -> SmartBatchUpdateAbortReason.AUTH_OR_UPGRADE_REQUIRED
+        else -> null
     }
 
     /**
@@ -1182,6 +1500,33 @@ class BookshelfRepository(
         if (fileName.isBlank()) return
         val targetFile = File(primaryRoot, "saves/imgs/$fileName")
         if (targetFile.isFile && WenkuImageValidator.hasValidImageStructure(targetFile)) return
+        if (novelDownloadRepository?.promoteIllustrationFromLocalCachesIfAvailable(imageUrl, targetFile) == true) {
+            return
+        }
+        val existingLocal = OfflineFirstWenkuImageFetcher.findExistingOfflineImageFile(
+            imageUrl = imageUrl,
+            storageRoots = assetRootsProvider(),
+            cacheRoot = cacheRootProvider(),
+        )
+        if (existingLocal != null &&
+            existingLocal.absolutePath != targetFile.absolutePath &&
+            existingLocal.isFile &&
+            WenkuImageValidator.hasValidImageStructure(existingLocal)
+        ) {
+            val copied = runCatching {
+                val parent = targetFile.parentFile ?: return@runCatching false
+                if (!parent.exists()) parent.mkdirs()
+                val tmp = File(parent, "${targetFile.name}.${System.nanoTime()}.tmp")
+                tmp.writeBytes(existingLocal.readBytes())
+                if (targetFile.exists()) targetFile.delete()
+                if (!tmp.renameTo(targetFile)) {
+                    targetFile.writeBytes(existingLocal.readBytes())
+                    tmp.delete()
+                }
+                targetFile.isFile && targetFile.length() > 0L
+            }.getOrDefault(false)
+            if (copied) return
+        }
         val payload = catalogGateway.downloadBinaryPayload(imageUrl) ?: return
         val bytes = WenkuImageValidator.validateOrRepairCompleteUpstreamImageBytes(
             bytes = payload.bytes,

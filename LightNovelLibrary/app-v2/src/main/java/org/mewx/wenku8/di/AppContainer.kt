@@ -516,26 +516,6 @@ class AppContainer(context: Context) {
         )
     }
 
-    val bookshelfRepository: org.mewx.wenku8.data.repository.BookshelfRepository by lazy {
-        org.mewx.wenku8.data.repository.BookshelfRepository(
-            database = database,
-            catalogGateway = wenkuApiClient,
-            novelTocSyncRepository = novelTocSyncRepository,
-            userSessionRepository = userSessionRepository,
-            assetRootsProvider = ::resolveLocalAssetRoots,
-            cacheRootProvider = { appContext.cacheDir },
-            appContext = appContext,
-        )
-    }
-
-    val novelDetailRepository: org.mewx.wenku8.data.repository.NovelDetailRepository by lazy {
-        org.mewx.wenku8.data.repository.NovelDetailRepository(
-            database = database,
-            catalogGateway = wenkuApiClient,
-            novelTocSyncRepository = novelTocSyncRepository,
-        )
-    }
-
     val novelDownloadRepository: org.mewx.wenku8.data.download.NovelDownloadRepository by lazy {
         org.mewx.wenku8.data.download.NovelDownloadRepository(
             database = database,
@@ -545,6 +525,28 @@ class AppContainer(context: Context) {
             applicationScope = applicationScope,
             appContext = appContext,
             imageLoadHealthMonitor = imageLoadHealthMonitor,
+        )
+    }
+
+    val bookshelfRepository: org.mewx.wenku8.data.repository.BookshelfRepository by lazy {
+        org.mewx.wenku8.data.repository.BookshelfRepository(
+            database = database,
+            catalogGateway = wenkuApiClient,
+            novelTocSyncRepository = novelTocSyncRepository,
+            userSessionRepository = userSessionRepository,
+            assetRootsProvider = ::resolveLocalAssetRoots,
+            cacheRootProvider = { appContext.cacheDir },
+            appContext = appContext,
+            applicationScope = applicationScope,
+            novelDownloadRepository = novelDownloadRepository,
+        )
+    }
+
+    val novelDetailRepository: org.mewx.wenku8.data.repository.NovelDetailRepository by lazy {
+        org.mewx.wenku8.data.repository.NovelDetailRepository(
+            database = database,
+            catalogGateway = wenkuApiClient,
+            novelTocSyncRepository = novelTocSyncRepository,
         )
     }
 

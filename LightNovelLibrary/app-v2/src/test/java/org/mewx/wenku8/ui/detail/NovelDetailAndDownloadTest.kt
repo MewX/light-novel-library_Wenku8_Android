@@ -676,17 +676,19 @@ class NovelDetailAndDownloadTest {
         assertTrue(database.novelDao().getNovelByAid(5)!!.hasUnreadUpdate)
         assertTrue(database.tocDao().getChaptersForNovel(5).any { it.cid == 202 })
 
-        // Seed 1 cached chapter so `smartUpdateShelfNovels` downloads the remaining missing chapters (including 202)
+        // Seed a cached chapter inside Volume 20 (`cid = 201`) so per-volume `smartUpdateShelfNovels`
+        // downloads the newly published chapter (`cid = 202`) in that cached volume without pulling
+        // untouched volumes.
         database.chapterContentDao().upsertChapterContent(
             org.mewx.wenku8.data.local.db.entity.ChapterContentEntity(
-                cid = 101,
+                cid = 201,
                 aid = 5,
                 contentLang = "TC",
-                contentText = "第一话正文",
-                byteLength = 15,
+                contentText = "第二卷第一话正文",
+                byteLength = 24,
                 imageUrlsJson = "[]",
                 imageCount = 0,
-                sha256Checksum = "sha101",
+                sha256Checksum = "sha201",
                 downloadedAtMs = nowMs,
             ),
         )
@@ -696,7 +698,7 @@ class NovelDetailAndDownloadTest {
             appLanguage = Wenku8API.AppLanguage.TC,
         )
         assertEquals(1, smartSummary.updatedNovelCount)
-        assertTrue(202 in fakeGateway.requestedChapterCids)
+        assertEquals(listOf(202), fakeGateway.requestedChapterCids)
 
         // Opening NovelDetailScreen right after Bookcase Sync clears `hasUnreadUpdate` and shows cid 202
         val postSyncDetailOutcome = ttlDetailRepository.refreshNovelDetail(

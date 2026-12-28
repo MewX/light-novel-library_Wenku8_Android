@@ -130,6 +130,9 @@ import org.mewx.wenku8.data.repository.BookshelfSnapshot
 import org.mewx.wenku8.data.repository.BookshelfSortMode
 import org.mewx.wenku8.data.repository.BookshelfViewMode
 import org.mewx.wenku8.data.repository.CloudBookshelfSyncOutcome
+import org.mewx.wenku8.data.repository.SmartBatchUpdateAbortReason
+import org.mewx.wenku8.data.repository.SmartBatchUpdateProgress
+import org.mewx.wenku8.data.repository.SmartBatchUpdateSummary
 import org.mewx.wenku8.domain.model.DiscoveryNovelCardItem
 import org.mewx.wenku8.ui.components.ActionTooltipBox
 import org.mewx.wenku8.ui.components.TooltipIconButton
@@ -156,6 +159,8 @@ object BookshelfTestTags {
     const val ONLINE_SEARCH_TRIGGER = "bookshelf_online_search_trigger"
     const val CLOUD_SYNC_BUTTON = "bookshelf_cloud_sync_button"
     const val HEADER_ACTIVE_SYNC_PROGRESS = "bookshelf_header_active_sync_progress"
+    const val SMART_UPDATE_PROGRESS_CARD = "bookshelf_smart_update_progress_card"
+    const val CANCEL_SMART_UPDATE_BUTTON = "bookshelf_cancel_smart_update_button"
     const val SMART_UPDATE_TRAILING_BUTTON = "bookshelf_smart_update_trailing"
     const val SMART_UPDATE_MENU_ITEM = "bookshelf_smart_update_menu_item"
     const val FORCE_CLOUD_SYNC_MENU_ITEM = "bookshelf_force_cloud_sync_menu_item"
@@ -436,8 +441,55 @@ fun BookshelfScreen(
         }
     }
 
+    fun formatSmartUpdateSummaryMessage(summary: SmartBatchUpdateSummary): String = when (summary.abortReason) {
+        SmartBatchUpdateAbortReason.CANCELLED -> context.getString(
+            R.string.bookshelf_smart_update_cancelled_format,
+            summary.updatedNovelCount,
+            summary.newlyDownloadedChapterCount,
+        )
+
+        SmartBatchUpdateAbortReason.RATE_LIMITED -> context.getString(
+            R.string.bookshelf_smart_update_rate_limited_format,
+            summary.updatedNovelCount,
+            summary.newlyDownloadedChapterCount,
+        )
+
+        SmartBatchUpdateAbortReason.CONSECUTIVE_NETWORK_ERRORS -> context.getString(
+            R.string.bookshelf_smart_update_network_aborted_format,
+            summary.updatedNovelCount,
+            summary.newlyDownloadedChapterCount,
+        )
+
+        SmartBatchUpdateAbortReason.AUTH_OR_UPGRADE_REQUIRED -> context.getString(
+            R.string.bookshelf_smart_update_auth_aborted_format,
+            summary.updatedNovelCount,
+            summary.newlyDownloadedChapterCount,
+        )
+
+        SmartBatchUpdateAbortReason.NONE -> context.getString(
+            R.string.bookshelf_smart_update_done_format,
+            summary.updatedNovelCount,
+            summary.newlyDownloadedChapterCount,
+        )
+    }
+
+    LaunchedEffect(bookshelfRepository) {
+        bookshelfRepository.smartUpdateCompletedEvents.collect { summary ->
+            if (!summary.skippedBecauseBusy) {
+                snackbarHostState.showSnackbar(formatSmartUpdateSummaryMessage(summary))
+            }
+        }
+    }
+
     fun launchSmartUpdate(targetAids: List<Int>) {
         if (targetAids.isEmpty() || isShelfTaskRunning || bookshelfRepository.isShelfTaskRunning) return
+        if (bookshelfRepository.hasBackgroundScope) {
+            bookshelfRepository.startSmartUpdateInBackground(
+                aids = targetAids,
+                appLanguage = appLanguage,
+            )
+            return
+        }
         coroutineScope.launch {
             isBatchSmartUpdating = true
             val summary = try {
@@ -449,13 +501,7 @@ fun BookshelfScreen(
                 isBatchSmartUpdating = false
             }
             if (!summary.skippedBecauseBusy) {
-                snackbarHostState.showSnackbar(
-                    context.getString(
-                        R.string.bookshelf_smart_update_done_format,
-                        summary.updatedNovelCount,
-                        summary.newlyDownloadedChapterCount,
-                    ),
-                )
+                snackbarHostState.showSnackbar(formatSmartUpdateSummaryMessage(summary))
             }
         }
     }
@@ -544,6 +590,8 @@ fun BookshelfScreen(
                 BookshelfHeaderSection(
                     totalShelfCount = snapshot.allShelfItems.size,
                     isShelfTaskRunning = isShelfTaskRunning,
+                    isSmartUpdateRunning = snapshot.isSmartUpdateRunning || isBatchSmartUpdating,
+                    smartUpdateProgress = snapshot.smartUpdateProgress,
                     isEinkMode = isEinkMode,
                     viewMode = viewMode,
                     onViewModeSelected = onViewModeSelected,
@@ -557,6 +605,7 @@ fun BookshelfScreen(
                     onSmartUpdateAllClick = {
                         launchSmartUpdate(snapshot.allShelfItems.map { it.aid })
                     },
+                    onCancelSmartUpdateClick = { bookshelfRepository.cancelSmartUpdate() },
                     onForceRefreshCloudClick = {
                         showSmartUpdateMenu = false
                         showForceSyncConfirmDialog = true
@@ -842,6 +891,105 @@ fun BookshelfScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ActiveSmartUpdateProgressCard(
+    progress: SmartBatchUpdateProgress?,
+    isEinkMode: Boolean,
+    onCancel: () -> Unit,
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        ),
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(BookshelfTestTags.SMART_UPDATE_PROGRESS_CARD)
+            .einkHairlineBorder(MaterialTheme.shapes.medium),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val statusText = if (progress != null && progress.totalNovels > 0) {
+                    val currentIndex = (progress.completedNovels + 1).coerceAtMost(progress.totalNovels)
+                    val titleSuffix = progress.currentNovelTitle.ifBlank { "…" }
+                    if (progress.newlyDownloadedChapters > 0) {
+                        stringResource(
+                            R.string.bookshelf_smart_update_running_with_chapters_format,
+                            currentIndex,
+                            progress.totalNovels,
+                            titleSuffix,
+                            progress.newlyDownloadedChapters,
+                        )
+                    } else {
+                        stringResource(
+                            R.string.bookshelf_smart_update_running_format,
+                            currentIndex,
+                            progress.totalNovels,
+                            titleSuffix,
+                        )
+                    }
+                } else {
+                    stringResource(R.string.bookshelf_smart_update_preparing)
+                }
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = onCancel,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag(BookshelfTestTags.CANCEL_SMART_UPDATE_BUTTON),
+                ) {
+                    Text(
+                        text = stringResource(R.string.download_cancel_action),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+
+            val total = progress?.totalNovels ?: 0
+            val ratio = if (total > 0) {
+                (progress!!.completedNovels.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            val barModifier = Modifier
+                .fillMaxWidth()
+                .testTag(BookshelfTestTags.HEADER_ACTIVE_SYNC_PROGRESS)
+            if (isEinkMode) {
+                if (total > 0) {
+                    LinearProgressIndicator(
+                        progress = { ratio },
+                        modifier = barModifier,
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = barModifier)
+                }
+            } else if (total > 0) {
+                LinearWavyProgressIndicator(
+                    progress = { ratio },
+                    modifier = barModifier,
+                )
+            } else {
+                LinearWavyProgressIndicator(modifier = barModifier)
+            }
+        }
+    }
+}
+
 @Composable
 private fun OfflineFallbackShelfBanner(
     onDismiss: () -> Unit,
@@ -979,6 +1127,8 @@ private fun BookshelfSearchBarRow(
 private fun BookshelfHeaderSection(
     totalShelfCount: Int,
     isShelfTaskRunning: Boolean,
+    isSmartUpdateRunning: Boolean,
+    smartUpdateProgress: SmartBatchUpdateProgress?,
     isEinkMode: Boolean,
     viewMode: BookshelfViewMode,
     onViewModeSelected: (BookshelfViewMode) -> Unit,
@@ -990,6 +1140,7 @@ private fun BookshelfHeaderSection(
     onShowSortMenuChange: (Boolean) -> Unit,
     onCloudSyncClick: () -> Unit,
     onSmartUpdateAllClick: () -> Unit,
+    onCancelSmartUpdateClick: () -> Unit,
     onForceRefreshCloudClick: () -> Unit,
 ) {
     Column(
@@ -1100,7 +1251,13 @@ private fun BookshelfHeaderSection(
             }
         }
 
-        if (isShelfTaskRunning) {
+        if (isSmartUpdateRunning) {
+            ActiveSmartUpdateProgressCard(
+                progress = smartUpdateProgress,
+                isEinkMode = isEinkMode,
+                onCancel = onCancelSmartUpdateClick,
+            )
+        } else if (isShelfTaskRunning) {
             if (isEinkMode) {
                 LinearProgressIndicator(
                     modifier = Modifier

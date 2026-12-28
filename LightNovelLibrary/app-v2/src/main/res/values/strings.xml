@@ -487,7 +487,7 @@
     <string name="bookshelf_cloud_sync_action">云端同步</string>
     <string name="bookshelf_more_sync_options">更多更新选项</string>
     <string name="bookshelf_smart_update_action">智能更新</string>
-    <string name="bookshelf_smart_update_menu_desc">逐本检查目录并补齐已缓存新章节</string>
+    <string name="bookshelf_smart_update_menu_desc">逐本检查目录，仅补齐已缓存分卷与追更作品的新章节</string>
     <string name="bookshelf_force_sync_menu">强制刷新全部云端书目</string>
     <string name="bookshelf_force_sync_confirm_title">强制刷新全部云端书目</string>
     <string name="bookshelf_force_sync_confirm_body">将无视本地缓存重新拉取全部藏书的详情与目录（仅用于修复异常缓存，耗时较长），确定继续吗？</string>
@@ -528,7 +528,14 @@
     <string name="bookshelf_sync_full_warning_format">云端书架容量已满（拉取 %1$d 部 · 上传 %2$d 部），其余本地藏书已完整保留</string>
     <string name="bookshelf_sync_login_required">请先登录轻小说文库账号再同步云端书架</string>
     <string name="bookshelf_sync_failed">云端书架同步未完成，请检查网络连接</string>
+    <string name="bookshelf_smart_update_preparing">正在准备智能更新…</string>
+    <string name="bookshelf_smart_update_running_format">正在智能更新 (%1$d/%2$d) · %3$s</string>
+    <string name="bookshelf_smart_update_running_with_chapters_format">正在智能更新 (%1$d/%2$d) · %3$s（已新增 %4$d 章）</string>
     <string name="bookshelf_smart_update_done_format">智能更新完成：已刷新 %1$d 部作品（新增缓存 %2$d 章）</string>
+    <string name="bookshelf_smart_update_cancelled_format">已取消智能更新（已刷新 %1$d 部作品，新增缓存 %2$d 章）</string>
+    <string name="bookshelf_smart_update_rate_limited_format">请求较频繁，智能更新已暂停（已刷新 %1$d 部，新增缓存 %2$d 章），请稍后再试</string>
+    <string name="bookshelf_smart_update_network_aborted_format">网络连接不稳定，智能更新已中止（已刷新 %1$d 部，新增缓存 %2$d 章）</string>
+    <string name="bookshelf_smart_update_auth_aborted_format">服务校验异常，智能更新已中止（已刷新 %1$d 部，新增缓存 %2$d 章）</string>
     <string name="bookshelf_cache_cleared_snackbar">已清理所选作品的离线章节缓存</string>
     <string name="bookshelf_spine3d_prev_book">上一本</string>
     <string name="bookshelf_spine3d_next_book">下一本</string>

@@ -28,6 +28,7 @@ import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -42,6 +43,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.api.Wenku8Error
+import org.mewx.wenku8.data.download.NovelDownloadMode
+import org.mewx.wenku8.data.download.NovelDownloadRepository
+import org.mewx.wenku8.data.download.NovelDownloadRequest
 import org.mewx.wenku8.data.local.db.Wenku8Database
 import org.mewx.wenku8.data.local.db.entity.ChapterContentEntity
 import org.mewx.wenku8.data.local.db.entity.CloudBookcaseLedgerEntity
@@ -63,6 +67,7 @@ import org.mewx.wenku8.data.repository.BookshelfFilter
 import org.mewx.wenku8.data.repository.BookshelfItemModel
 import org.mewx.wenku8.data.repository.BookshelfRepository
 import org.mewx.wenku8.data.repository.BookshelfSortMode
+import org.mewx.wenku8.data.repository.SmartBatchUpdateAbortReason
 import org.mewx.wenku8.data.repository.BookshelfViewMode
 import org.mewx.wenku8.data.repository.CloudBookshelfSyncOutcome
 import org.mewx.wenku8.data.repository.LoginOutcome
@@ -1975,6 +1980,564 @@ class BookshelfScreenAndSyncTest {
         ).assertTextEquals("100%")
     }
 
+    @Test
+    fun smartUpdateShelfNovels_scopesDownloadsToAlreadyCachedVolumesAndSkipsUntouchedVolumes() = runTest {
+        database.novelDao().upsertNovels(
+            listOf(
+                NovelEntity(aid = 5101, title = "十五卷长篇", inBookshelf = true),
+                NovelEntity(aid = 5102, title = "从未试读作品", inBookshelf = true),
+            ),
+        )
+        // Seed existing 3-volume TOC and ONLY Chapter 1 of Volume 1 (simulating casual online reading).
+        tocSyncRepository.syncNovelIndexAtomically(
+            aid = 5101,
+            language = Wenku8API.AppLanguage.SC,
+            requestStartedAtMs = 1_000L,
+            parsedVolumes = listOf(
+                ParsedVolumeToc(
+                    vid = 51011,
+                    volumeTitle = "第一卷",
+                    chapters = listOf(
+                        ParsedChapterToc(cid = 510111, chapterTitle = "第一章"),
+                        ParsedChapterToc(cid = 510112, chapterTitle = "第二章"),
+                    ),
+                ),
+                ParsedVolumeToc(
+                    vid = 51012,
+                    volumeTitle = "第二卷",
+                    chapters = listOf(
+                        ParsedChapterToc(cid = 510121, chapterTitle = "第一章"),
+                        ParsedChapterToc(cid = 510122, chapterTitle = "第二章"),
+                    ),
+                ),
+                ParsedVolumeToc(
+                    vid = 51013,
+                    volumeTitle = "第三卷",
+                    chapters = listOf(
+                        ParsedChapterToc(cid = 510131, chapterTitle = "第一章"),
+                    ),
+                ),
+            ),
+            fallbackNovelTitle = "十五卷长篇",
+        )
+        database.chapterContentDao().upsertChapterContent(
+            ChapterContentEntity(
+                cid = 510111,
+                aid = 5101,
+                contentLang = "SC",
+                contentText = "在线试读第一章",
+                byteLength = 21,
+                imageUrlsJson = "[]",
+                imageCount = 0,
+                sha256Checksum = "sha510111",
+                downloadedAtMs = 1_000L,
+            ),
+        )
+
+        val gateway = FakeBookshelfCatalogGateway().apply {
+            tocByAid[5101] = listOf(
+                ParsedVolumeToc(
+                    vid = 51011,
+                    volumeTitle = "第一卷",
+                    chapters = listOf(
+                        ParsedChapterToc(cid = 510111, chapterTitle = "第一章"),
+                        ParsedChapterToc(cid = 510112, chapterTitle = "第二章"),
+                    ),
+                ),
+                ParsedVolumeToc(
+                    vid = 51012,
+                    volumeTitle = "第二卷",
+                    chapters = listOf(
+                        ParsedChapterToc(cid = 510121, chapterTitle = "第一章"),
+                        ParsedChapterToc(cid = 510122, chapterTitle = "第二章"),
+                    ),
+                ),
+                ParsedVolumeToc(
+                    vid = 51013,
+                    volumeTitle = "第三卷",
+                    chapters = listOf(
+                        ParsedChapterToc(cid = 510131, chapterTitle = "第一章"),
+                    ),
+                ),
+            )
+            tocByAid[5102] = listOf(
+                ParsedVolumeToc(
+                    vid = 51021,
+                    volumeTitle = "第一卷",
+                    chapters = listOf(
+                        ParsedChapterToc(cid = 510211, chapterTitle = "第一章"),
+                    ),
+                ),
+            )
+        }
+
+        val repository = BookshelfRepository(
+            database = database,
+            catalogGateway = gateway,
+            novelTocSyncRepository = tocSyncRepository,
+            smartUpdateChapterDelayMs = 0L,
+            smartUpdateNovelDelayMs = 0L,
+        )
+
+        val summary = repository.smartUpdateShelfNovels(
+            aids = listOf(5101, 5102),
+            appLanguage = Wenku8API.AppLanguage.SC,
+        )
+
+        assertEquals(2, summary.updatedNovelCount)
+        assertEquals(1, summary.newlyDownloadedChapterCount)
+        assertEquals(listOf(510112), gateway.fetchedChapterCids)
+        assertEquals(
+            setOf(510111, 510112),
+            database.chapterContentDao().getCachedChapterIdsForNovel(5101).toSet(),
+        )
+        assertTrue(database.chapterContentDao().getCachedChapterIdsForNovel(5102).isEmpty())
+    }
+
+    @Test
+    fun smartUpdateShelfNovels_catchesUpNewTrailingVolumeOnlyWhenPriorVolumesWereFullyCached() = runTest {
+        // Case A: Fully cached 1-vol book receives brand-new Vol 2 during smartUpdateShelfNovels.
+        database.novelDao().upsertNovel(
+            NovelEntity(aid = 5201, title = "全本追更作品", inBookshelf = true),
+        )
+        tocSyncRepository.syncNovelIndexAtomically(
+            aid = 5201,
+            language = Wenku8API.AppLanguage.SC,
+            requestStartedAtMs = 1_000L,
+            parsedVolumes = listOf(
+                ParsedVolumeToc(
+                    vid = 52011,
+                    volumeTitle = "第一卷",
+                    chapters = listOf(
+                        ParsedChapterToc(cid = 520111, chapterTitle = "第一话"),
+                        ParsedChapterToc(cid = 520112, chapterTitle = "第二话"),
+                    ),
+                ),
+            ),
+            fallbackNovelTitle = "全本追更作品",
+        )
+        database.chapterContentDao().upsertChapterContents(
+            listOf(520111, 520112).map { cid ->
+                ChapterContentEntity(
+                    cid = cid,
+                    aid = 5201,
+                    contentLang = "SC",
+                    contentText = "正文 $cid",
+                    byteLength = 12,
+                    imageUrlsJson = "[]",
+                    imageCount = 0,
+                    sha256Checksum = "sha$cid",
+                    downloadedAtMs = 1_000L,
+                )
+            },
+        )
+
+        val gateway = FakeBookshelfCatalogGateway().apply {
+            tocByAid[5201] = listOf(
+                ParsedVolumeToc(
+                    vid = 52011,
+                    volumeTitle = "第一卷",
+                    chapters = listOf(
+                        ParsedChapterToc(cid = 520111, chapterTitle = "第一话"),
+                        ParsedChapterToc(cid = 520112, chapterTitle = "第二话"),
+                    ),
+                ),
+                ParsedVolumeToc(
+                    vid = 52012,
+                    volumeTitle = "第二卷",
+                    chapters = listOf(
+                        ParsedChapterToc(cid = 520121, chapterTitle = "新卷第一话"),
+                    ),
+                ),
+            )
+        }
+        val repository = BookshelfRepository(
+            database = database,
+            catalogGateway = gateway,
+            novelTocSyncRepository = tocSyncRepository,
+            smartUpdateChapterDelayMs = 0L,
+            smartUpdateNovelDelayMs = 0L,
+        )
+
+        val directSummary = repository.smartUpdateShelfNovels(listOf(5201), Wenku8API.AppLanguage.SC)
+        assertEquals(1, directSummary.newlyDownloadedChapterCount)
+        assertEquals(listOf(520121), gateway.fetchedChapterCids)
+
+        // Case B: Cloud Sync already synced a new Vol 3 into TOC and raised `hasUnreadUpdate = true`.
+        val threeVolumes = gateway.tocByAid[5201]!! + ParsedVolumeToc(
+            vid = 52013,
+            volumeTitle = "第三卷",
+            chapters = listOf(ParsedChapterToc(cid = 520131, chapterTitle = "第三卷第一话")),
+        )
+        tocSyncRepository.syncNovelIndexAtomically(
+            aid = 5201,
+            language = Wenku8API.AppLanguage.SC,
+            requestStartedAtMs = 2_000L,
+            parsedVolumes = threeVolumes,
+            fallbackNovelTitle = "全本追更作品",
+        )
+        database.novelDao().setHasUnreadUpdate(5201, true)
+        gateway.tocByAid[5201] = threeVolumes
+        gateway.fetchedChapterCids.clear()
+
+        val afterCloudSyncSummary = repository.smartUpdateShelfNovels(listOf(5201), Wenku8API.AppLanguage.SC)
+        assertEquals(1, afterCloudSyncSummary.newlyDownloadedChapterCount)
+        assertEquals(listOf(520131), gateway.fetchedChapterCids)
+
+        // Case C: User deliberately cached ONLY Vol 1 of a 2-vol book (`hasUnreadUpdate = false`).
+        database.novelDao().upsertNovel(
+            NovelEntity(aid = 5202, title = "按卷选择作品", inBookshelf = true, hasUnreadUpdate = false),
+        )
+        val twoVolumes = listOf(
+            ParsedVolumeToc(
+                vid = 52021,
+                volumeTitle = "第一卷",
+                chapters = listOf(ParsedChapterToc(cid = 520211, chapterTitle = "第一话")),
+            ),
+            ParsedVolumeToc(
+                vid = 52022,
+                volumeTitle = "第二卷",
+                chapters = listOf(ParsedChapterToc(cid = 520221, chapterTitle = "第二卷第一话")),
+            ),
+        )
+        tocSyncRepository.syncNovelIndexAtomically(
+            aid = 5202,
+            language = Wenku8API.AppLanguage.SC,
+            requestStartedAtMs = 1_000L,
+            parsedVolumes = twoVolumes,
+            fallbackNovelTitle = "按卷选择作品",
+        )
+        database.chapterContentDao().upsertChapterContent(
+            ChapterContentEntity(
+                cid = 520211,
+                aid = 5202,
+                contentLang = "SC",
+                contentText = "第一卷已缓存",
+                byteLength = 18,
+                imageUrlsJson = "[]",
+                imageCount = 0,
+                sha256Checksum = "sha520211",
+                downloadedAtMs = 1_000L,
+            ),
+        )
+        gateway.tocByAid[5202] = twoVolumes
+        gateway.fetchedChapterCids.clear()
+
+        val selectiveSummary = repository.smartUpdateShelfNovels(listOf(5202), Wenku8API.AppLanguage.SC)
+        assertEquals(0, selectiveSummary.newlyDownloadedChapterCount)
+        assertTrue(gateway.fetchedChapterCids.isEmpty())
+    }
+
+    @Test
+    fun smartUpdateShelfNovels_abortsImmediatelyOnRateLimitAndOnConsecutiveNetworkErrors() = runTest {
+        database.novelDao().upsertNovels(
+            listOf(
+                NovelEntity(aid = 5301, title = "限流测试一", inBookshelf = true),
+                NovelEntity(aid = 5302, title = "限流测试二", inBookshelf = true),
+            ),
+        )
+        database.chapterContentDao().upsertChapterContent(
+            ChapterContentEntity(
+                cid = 53011,
+                aid = 5301,
+                contentLang = "SC",
+                contentText = "已缓存",
+                byteLength = 9,
+                imageUrlsJson = "[]",
+                imageCount = 0,
+                sha256Checksum = "sha53011",
+                downloadedAtMs = 1_000L,
+            ),
+        )
+        val gateway = FakeBookshelfCatalogGateway().apply {
+            tocByAid[5301] = listOf(
+                ParsedVolumeToc(
+                    vid = 53010,
+                    volumeTitle = "第一卷",
+                    chapters = listOf(
+                        ParsedChapterToc(cid = 53011, chapterTitle = "第一话"),
+                        ParsedChapterToc(cid = 53012, chapterTitle = "第二话"),
+                        ParsedChapterToc(cid = 53013, chapterTitle = "第三话"),
+                    ),
+                ),
+            )
+            chapterResultOverrideByCid[53012] = WenkuApiResult.NetworkError("rate_limited")
+        }
+        val repository = BookshelfRepository(
+            database = database,
+            catalogGateway = gateway,
+            novelTocSyncRepository = tocSyncRepository,
+            smartUpdateChapterDelayMs = 0L,
+            smartUpdateNovelDelayMs = 0L,
+        )
+
+        val rateLimitedSummary = repository.smartUpdateShelfNovels(
+            aids = listOf(5301, 5302),
+            appLanguage = Wenku8API.AppLanguage.SC,
+        )
+        assertEquals(SmartBatchUpdateAbortReason.RATE_LIMITED, rateLimitedSummary.abortReason)
+        assertEquals(listOf(53012), gateway.fetchedChapterCids)
+        assertEquals(1, gateway.fetchedFullMetaCount)
+
+        // Consecutive network errors across 3 novels must trip the circuit breaker before the 4th.
+        database.novelDao().upsertNovels(
+            (5401..5404).map { aid ->
+                NovelEntity(aid = aid, title = "断网作品 $aid", inBookshelf = true)
+            },
+        )
+        val offlineGateway = FakeBookshelfCatalogGateway().apply {
+            for (aid in 5401..5404) {
+                metaResultOverrideByAid[aid] = WenkuApiResult.NetworkError("timeout")
+                failTocForAids += aid
+            }
+        }
+        val offlineRepo = BookshelfRepository(
+            database = database,
+            catalogGateway = offlineGateway,
+            novelTocSyncRepository = tocSyncRepository,
+            smartUpdateChapterDelayMs = 0L,
+            smartUpdateNovelDelayMs = 0L,
+        )
+
+        val offlineSummary = offlineRepo.smartUpdateShelfNovels(
+            aids = listOf(5401, 5402, 5403, 5404),
+            appLanguage = Wenku8API.AppLanguage.SC,
+        )
+        assertEquals(SmartBatchUpdateAbortReason.CONSECUTIVE_NETWORK_ERRORS, offlineSummary.abortReason)
+        assertEquals(BookshelfRepository.MAX_CONSECUTIVE_SMART_UPDATE_NETWORK_ERRORS, offlineSummary.failedNovelCount)
+        assertEquals(BookshelfRepository.MAX_CONSECUTIVE_SMART_UPDATE_NETWORK_ERRORS, offlineGateway.fetchedFullMetaCount)
+    }
+
+    @Test
+    fun smartUpdateShelfNovels_promotesExistingArtbookImageCacheWithoutNetworkDownload() = runTest {
+        val tempRoot = Files.createTempDirectory("wenku8_shelf_img_promote").toFile()
+        val tempFilesDir = File(tempRoot, "files").apply { mkdirs() }
+        val tempCacheDir = File(tempRoot, "cache").apply { mkdirs() }
+        try {
+            database.novelDao().upsertNovel(
+                NovelEntity(aid = 5501, title = "插图复用测试", inBookshelf = true),
+            )
+            database.chapterContentDao().upsertChapterContent(
+                ChapterContentEntity(
+                    cid = 55011,
+                    aid = 5501,
+                    contentLang = "SC",
+                    contentText = "已缓存第一章",
+                    byteLength = 18,
+                    imageUrlsJson = "[]",
+                    imageCount = 0,
+                    sha256Checksum = "sha55011",
+                    downloadedAtMs = 1_000L,
+                ),
+            )
+            val illustUrl = "https://pic.777743.xyz/5/5501/55012/777.jpg"
+            val legacyName = WenkuXmlParsers.generateLegacyImageFileName(illustUrl)
+            val validJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+            File(tempCacheDir, "artbook_images/$legacyName").apply {
+                parentFile?.mkdirs()
+                writeBytes(validJpeg)
+            }
+
+            val gateway = FakeBookshelfCatalogGateway().apply {
+                tocByAid[5501] = listOf(
+                    ParsedVolumeToc(
+                        vid = 55010,
+                        volumeTitle = "第一卷",
+                        chapters = listOf(
+                            ParsedChapterToc(cid = 55011, chapterTitle = "第一话"),
+                            ParsedChapterToc(cid = 55012, chapterTitle = "插图"),
+                        ),
+                    ),
+                )
+                chapterTextByCid[55012] = "第一卷插图\n<!--image-->$illustUrl<!--image-->"
+                binaryBytesByUrl[illustUrl] = validJpeg
+            }
+
+            val repository = BookshelfRepository(
+                database = database,
+                catalogGateway = gateway,
+                novelTocSyncRepository = tocSyncRepository,
+                assetRootsProvider = { listOf(tempFilesDir) },
+                cacheRootProvider = { tempCacheDir },
+                smartUpdateChapterDelayMs = 0L,
+                smartUpdateNovelDelayMs = 0L,
+            )
+
+            val summary = repository.smartUpdateShelfNovels(listOf(5501), Wenku8API.AppLanguage.SC)
+            assertEquals(1, summary.newlyDownloadedChapterCount)
+            assertTrue(File(tempFilesDir, "saves/imgs/$legacyName").isFile)
+            assertTrue(
+                "Smart update must promote existing local image caches without hitting image CDN",
+                gateway.requestedBinaryUrls.isEmpty(),
+            )
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun smartUpdateShelfNovels_skipsNovelWithActiveDedicatedDownload(): Unit = runBlocking {
+        database.novelDao().upsertNovel(
+            NovelEntity(aid = 5601, title = "正在单本下载", inBookshelf = true),
+        )
+        tocSyncRepository.syncNovelIndexAtomically(
+            aid = 5601,
+            language = Wenku8API.AppLanguage.SC,
+            requestStartedAtMs = 1_000L,
+            parsedVolumes = listOf(
+                ParsedVolumeToc(
+                    vid = 56010,
+                    volumeTitle = "第一卷",
+                    chapters = listOf(
+                        ParsedChapterToc(cid = 56011, chapterTitle = "第一话"),
+                        ParsedChapterToc(cid = 56012, chapterTitle = "第二话"),
+                    ),
+                ),
+            ),
+            fallbackNovelTitle = "正在单本下载",
+        )
+        val chapterEntered = CompletableDeferred<Unit>()
+        val chapterGate = CompletableDeferred<Unit>()
+        val gateway = FakeBookshelfCatalogGateway().apply {
+            tocByAid[5601] = listOf(
+                ParsedVolumeToc(
+                    vid = 56010,
+                    volumeTitle = "第一卷",
+                    chapters = listOf(
+                        ParsedChapterToc(cid = 56011, chapterTitle = "第一话"),
+                        ParsedChapterToc(cid = 56012, chapterTitle = "第二话"),
+                    ),
+                ),
+            )
+            chapterEnteredByCid[56011] = chapterEntered
+            suspendChapterGateByCid[56011] = chapterGate
+        }
+        val downloadRepo = NovelDownloadRepository(
+            database = database,
+            catalogGateway = gateway,
+            novelTocSyncRepository = tocSyncRepository,
+            assetRootsProvider = { emptyList() },
+            applicationScope = this,
+            ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+        )
+        val bookshelfRepo = BookshelfRepository(
+            database = database,
+            catalogGateway = gateway,
+            novelTocSyncRepository = tocSyncRepository,
+            novelDownloadRepository = downloadRepo,
+            ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+            smartUpdateChapterDelayMs = 0L,
+            smartUpdateNovelDelayMs = 0L,
+        )
+
+        val activeDownloadJob = launch {
+            downloadRepo.executeDownload(
+                NovelDownloadRequest(
+                    aid = 5601,
+                    appLanguage = Wenku8API.AppLanguage.SC,
+                    mode = NovelDownloadMode.UNCACHED_ONLY,
+                ),
+            )
+        }
+        try {
+            chapterEntered.await()
+            assertTrue(downloadRepo.isNovelDownloadActive(5601))
+            val summary = bookshelfRepo.smartUpdateShelfNovels(
+                aids = listOf(5601),
+                appLanguage = Wenku8API.AppLanguage.SC,
+            )
+            assertEquals(1, summary.skippedActiveDownloadCount)
+            assertEquals(0, summary.updatedNovelCount)
+            assertEquals(0, gateway.fetchedFullMetaCount)
+        } finally {
+            chapterGate.complete(Unit)
+            activeDownloadJob.join()
+        }
+    }
+
+    @Test
+    fun bookshelfScreen_activeSmartUpdateShowsProgressCardAndCancelButtonStopsRun(): Unit = runBlocking {
+        database.novelDao().upsertNovel(
+            NovelEntity(aid = 5701, title = "可取消更新作品", inBookshelf = true, shelfSortOrder = 1),
+        )
+        database.chapterContentDao().upsertChapterContent(
+            ChapterContentEntity(
+                cid = 57011,
+                aid = 5701,
+                contentLang = "SC",
+                contentText = "第一章已缓存",
+                byteLength = 18,
+                imageUrlsJson = "[]",
+                imageCount = 0,
+                sha256Checksum = "sha57011",
+                downloadedAtMs = 1_000L,
+            ),
+        )
+        val chapterGate = CompletableDeferred<Unit>()
+        val gateway = FakeBookshelfCatalogGateway().apply {
+            tocByAid[5701] = listOf(
+                ParsedVolumeToc(
+                    vid = 57010,
+                    volumeTitle = "第一卷",
+                    chapters = listOf(
+                        ParsedChapterToc(cid = 57011, chapterTitle = "第一话"),
+                        ParsedChapterToc(cid = 57012, chapterTitle = "第二话"),
+                        ParsedChapterToc(cid = 57013, chapterTitle = "第三话"),
+                    ),
+                ),
+            )
+            suspendChapterGateByCid[57012] = chapterGate
+        }
+        val repository = BookshelfRepository(
+            database = database,
+            catalogGateway = gateway,
+            novelTocSyncRepository = tocSyncRepository,
+            ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+            smartUpdateChapterDelayMs = 0L,
+            smartUpdateNovelDelayMs = 0L,
+        )
+
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                BookshelfScreen(
+                    bookshelfRepository = repository,
+                    appLanguage = Wenku8API.AppLanguage.SC,
+                    viewMode = BookshelfViewMode.GRID,
+                    onViewModeSelected = {},
+                    sortMode = BookshelfSortMode.MANUAL_ORDER,
+                    onSortModeSelected = {},
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag(BookshelfTestTags.SMART_UPDATE_TRAILING_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.mainClock.autoAdvance = false
+        try {
+            composeTestRule.onNodeWithTag(BookshelfTestTags.SMART_UPDATE_MENU_ITEM).performClick()
+            composeTestRule.mainClock.advanceTimeBy(100)
+
+            assertTrue(repository.isSmartUpdateRunning.value)
+            composeTestRule.onNodeWithTag(BookshelfTestTags.SMART_UPDATE_PROGRESS_CARD).assertExists()
+            composeTestRule.onNodeWithTag(BookshelfTestTags.CANCEL_SMART_UPDATE_BUTTON).assertExists()
+            composeTestRule.onNodeWithTag(BookshelfTestTags.HEADER_ACTIVE_SYNC_PROGRESS).assertExists()
+
+            composeTestRule.onNodeWithTag(BookshelfTestTags.CANCEL_SMART_UPDATE_BUTTON).performClick()
+            composeTestRule.mainClock.advanceTimeBy(100)
+        } finally {
+            chapterGate.complete(Unit)
+            composeTestRule.mainClock.autoAdvance = true
+        }
+        composeTestRule.waitForIdle()
+
+        assertFalse(repository.isSmartUpdateRunning.value)
+        assertFalse(57013 in gateway.fetchedChapterCids)
+        composeTestRule.onNodeWithTag(BookshelfTestTags.SMART_UPDATE_PROGRESS_CARD).assertDoesNotExist()
+        composeTestRule.onNodeWithTag(BookshelfTestTags.SMART_UPDATE_TRAILING_BUTTON).assertIsEnabled()
+    }
+
     private class FakeAccountSwitchTransport : WenkuTransport {
         override val isEndpointConfigured: Boolean = true
         var activeServerUsername: String = "alice"
@@ -2047,20 +2610,28 @@ class BookshelfScreenAndSyncTest {
         var fetchCloudBookshelfCallCount: Int = 0
         var fetchedFullMetaCount: Int = 0
         var suspendFetchCloudGate: CompletableDeferred<Unit>? = null
+        val chapterEnteredByCid = mutableMapOf<Int, CompletableDeferred<Unit>>()
+        val suspendChapterGateByCid = mutableMapOf<Int, CompletableDeferred<Unit>>()
         val addResponsesByAid = mutableMapOf<Int, WenkuApiResult<Unit>>()
         val removeResponsesByAid = mutableMapOf<Int, WenkuApiResult<Unit>>()
         val pushedAidsToCloud = mutableListOf<Int>()
         val removedAidsFromCloud = mutableListOf<Int>()
         val shortInfoTagsByAid = mutableMapOf<Int, String>()
         val failTocForAids = mutableSetOf<Int>()
+        val metaResultOverrideByAid = mutableMapOf<Int, WenkuApiResult<ParsedNovelFullMeta>>()
+        val chapterResultOverrideByCid = mutableMapOf<Int, WenkuApiResult<String>>()
         val tocByAid = mutableMapOf<Int, List<ParsedVolumeToc>>()
         val chapterTextByCid = mutableMapOf<Int, String>()
         val fetchedChapterCids = mutableListOf<Int>()
         val binaryBytesByUrl = mutableMapOf<String, ByteArray?>()
+        val requestedBinaryUrls = mutableListOf<String>()
 
         override fun resolveCoverUrl(aid: Int): String = ""
 
-        override suspend fun downloadBinaryBytes(url: String): ByteArray? = binaryBytesByUrl[url]
+        override suspend fun downloadBinaryBytes(url: String): ByteArray? {
+            requestedBinaryUrls += url
+            return binaryBytesByUrl[url]
+        }
 
         override suspend fun fetchNovelListPage(
             sortedBy: Wenku8API.NovelSortedBy,
@@ -2093,6 +2664,7 @@ class BookshelfScreenAndSyncTest {
             appLanguage: Wenku8API.AppLanguage,
         ): WenkuApiResult<ParsedNovelFullMeta> {
             fetchedFullMetaCount++
+            metaResultOverrideByAid[aid]?.let { return it }
             val cloudEntry = cloudBookshelfEntries.firstOrNull { it.aid == aid }
             return WenkuApiResult.Success(
                 ParsedNovelFullMeta(
@@ -2136,6 +2708,9 @@ class BookshelfScreenAndSyncTest {
             appLanguage: Wenku8API.AppLanguage,
         ): WenkuApiResult<String> {
             fetchedChapterCids += cid
+            chapterEnteredByCid[cid]?.complete(Unit)
+            suspendChapterGateByCid[cid]?.await()
+            chapterResultOverrideByCid[cid]?.let { return it }
             val text = chapterTextByCid[cid] ?: "正文内容 $cid"
             return WenkuApiResult.Success(text)
         }

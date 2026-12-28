@@ -184,6 +184,43 @@ class NovelDownloadRepository(
         }
     }
 
+    /** Returns `true` when a dedicated single-book download for [aid] is currently running. */
+    fun isNovelDownloadActive(aid: Int): Boolean =
+        activeDownloadsFlow.value[aid]?.state == NovelDownloadRunState.RUNNING
+
+    /**
+     * Serializes cross-repository offline writes (such as bookshelf smart updates) against any
+     * concurrent [executeDownload] targeting the same [aid].
+     */
+    internal suspend fun <T> withNovelDownloadLock(aid: Int, block: suspend () -> T): T {
+        val mutex = perNovelMutexes.computeIfAbsent(aid) { Mutex() }
+        return mutex.withLock { block() }
+    }
+
+    /**
+     * Promotes a validated illustration from existing local roots, `artbook_images/`, or Coil 3
+     * `DiskCache` into [targetFile] without hitting Wenku8 image servers.
+     */
+    internal fun promoteIllustrationFromLocalCachesIfAvailable(
+        imageUrl: String,
+        targetFile: File,
+    ): Boolean {
+        val canonicalIllusKey = WenkuImageRequests.canonicalIllustrationCacheKey(imageUrl)
+        val promoted = tryCopyFromExistingLocalCaches(
+            imageUrl = imageUrl,
+            canonicalDiskKey = canonicalIllusKey,
+            targetFile = targetFile,
+        )
+        if (promoted && canonicalIllusKey != null) {
+            imageLoadHealthMonitor?.onLoadSucceeded(
+                category = ImageAssetCategory.ILLUSTRATION,
+                canonicalKey = canonicalIllusKey,
+                fromNetwork = false,
+            )
+        }
+        return promoted
+    }
+
     /**
      * Executes a 4-mode download synchronously inside the caller's coroutine (invoked both by
      * [NovelDownloadWorker.doWork] and directly by deterministic unit tests).

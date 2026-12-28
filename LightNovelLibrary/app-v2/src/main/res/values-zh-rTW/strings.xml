@@ -487,7 +487,7 @@
     <string name="bookshelf_cloud_sync_action">雲端同步</string>
     <string name="bookshelf_more_sync_options">更多更新選項</string>
     <string name="bookshelf_smart_update_action">智慧更新</string>
-    <string name="bookshelf_smart_update_menu_desc">逐本檢查目錄並補齊已快取新章節</string>
+    <string name="bookshelf_smart_update_menu_desc">逐本檢查目錄，僅補齊已快取分卷與追更作品的新章節</string>
     <string name="bookshelf_force_sync_menu">強制重新整理全部雲端書目</string>
     <string name="bookshelf_force_sync_confirm_title">強制重新整理全部雲端書目</string>
     <string name="bookshelf_force_sync_confirm_body">將無視本地快取重新拉取全部藏書的詳情與目錄（僅用於修復異常快取，耗時較長），確定繼續嗎？</string>
@@ -528,7 +528,14 @@
     <string name="bookshelf_sync_full_warning_format">雲端書架容量已滿（拉取 %1$d 部 · 上傳 %2$d 部），其餘本地藏書已完整保留</string>
     <string name="bookshelf_sync_login_required">請先登入輕小說文庫帳號再同步雲端書架</string>
     <string name="bookshelf_sync_failed">雲端書架同步未完成，請檢查網路連線</string>
+    <string name="bookshelf_smart_update_preparing">正在準備智慧更新…</string>
+    <string name="bookshelf_smart_update_running_format">正在智慧更新 (%1$d/%2$d) · %3$s</string>
+    <string name="bookshelf_smart_update_running_with_chapters_format">正在智慧更新 (%1$d/%2$d) · %3$s（已新增 %4$d 章）</string>
     <string name="bookshelf_smart_update_done_format">智慧更新完成：已重新整理 %1$d 部作品（新增快取 %2$d 章）</string>
+    <string name="bookshelf_smart_update_cancelled_format">已取消智慧更新（已重新整理 %1$d 部作品，新增快取 %2$d 章）</string>
+    <string name="bookshelf_smart_update_rate_limited_format">請求較頻繁，智慧更新已暫停（已重新整理 %1$d 部，新增快取 %2$d 章），請稍後再試</string>
+    <string name="bookshelf_smart_update_network_aborted_format">網路連線不穩定，智慧更新已中止（已重新整理 %1$d 部，新增快取 %2$d 章）</string>
+    <string name="bookshelf_smart_update_auth_aborted_format">服務校驗異常，智慧更新已中止（已重新整理 %1$d 部，新增快取 %2$d 章）</string>
     <string name="bookshelf_cache_cleared_snackbar">已清理所選作品的離線章節快取</string>
     <string name="bookshelf_spine3d_prev_book">上一本</string>
     <string name="bookshelf_spine3d_next_book">下一本</string>
