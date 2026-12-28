@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BatteryAlert
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
@@ -78,6 +79,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -87,12 +89,15 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.mewx.wenku8.R
 import org.mewx.wenku8.Wenku8V2Application
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.tts.AndroidKeystoreTtsSecretVault
 import org.mewx.wenku8.tts.KnownTtsEngineCatalog
 import org.mewx.wenku8.tts.LightNovelUtteranceSegmenter
 import org.mewx.wenku8.tts.SharedPreferencesTtsRemoteUsageTracker
+import org.mewx.wenku8.tts.TtsAudioCacheStats
+import org.mewx.wenku8.tts.TtsAudioDiskLruCache
 import org.mewx.wenku8.tts.TtsBackendType
 import org.mewx.wenku8.tts.TtsDiagnosticReason
 import org.mewx.wenku8.tts.TtsEngineCategory
@@ -221,6 +226,8 @@ object TtsSettingsTestTags {
     const val APP_BATTERY_SETTINGS_ROW = "tts_settings_app_battery_settings_row"
     const val OPEN_SYSTEM_SETTINGS_ROW = "tts_settings_open_system_settings_row"
     const val DOWNLOAD_VOICE_DATA_ROW = "tts_settings_download_voice_data_row"
+    const val CLEAR_AUDIO_CACHE_ROW = "tts_settings_clear_audio_cache_row"
+    const val CLEAR_AUDIO_CACHE_BUTTON = "tts_settings_clear_audio_cache_button"
     const val OEM_KEEPALIVE_CARD = "tts_settings_oem_keepalive_card"
     const val RESET_DEFAULTS_ROW = "tts_settings_reset_defaults_row"
 }
@@ -256,6 +263,7 @@ internal fun TtsSettingsBody(
     secretStore: TtsSecretStore? = null,
     remoteSynthesizer: TtsRemoteAudioSynthesizer? = null,
     usageTracker: TtsRemoteUsageTracker? = null,
+    audioCache: TtsAudioDiskLruCache? = null,
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
@@ -275,6 +283,22 @@ internal fun TtsSettingsBody(
         usageTracker
             ?: (appContext as? Wenku8V2Application)?.appContainer?.ttsRemoteUsageTracker
             ?: SharedPreferencesTtsRemoteUsageTracker(appContext)
+    }
+    val resolvedAudioCache = remember(audioCache) {
+        audioCache
+            ?: (appContext as? Wenku8V2Application)?.appContainer?.ttsAudioDiskLruCache
+            ?: TtsAudioDiskLruCache(java.io.File(appContext.cacheDir, TtsAudioDiskLruCache.CACHE_SUBDIR))
+    }
+    var audioCacheRevision by remember { mutableIntStateOf(0) }
+    var isClearingAudioCache by remember { mutableStateOf(false) }
+    var audioCacheStats by remember {
+        mutableStateOf(
+            TtsAudioCacheStats(
+                fileCount = 0,
+                totalBytes = 0L,
+                maxBytes = TtsAudioDiskLruCache.DEFAULT_MAX_BYTES,
+            ),
+        )
     }
     val adapter = remember(speechEngineAdapterFactory) {
         speechEngineAdapterFactory?.invoke(appContext)
@@ -338,6 +362,12 @@ internal fun TtsSettingsBody(
             refreshEpoch++
         } else {
             hasPassedFirstResume = true
+        }
+    }
+
+    LaunchedEffect(resolvedAudioCache, refreshEpoch, audioCacheRevision) {
+        audioCacheStats = withContext(Dispatchers.IO) {
+            resolvedAudioCache.inspectStats()
         }
     }
 
@@ -1146,7 +1176,7 @@ internal fun TtsSettingsBody(
                     ?: TtsPermissionHelper.areNotificationsEnabled(appContext)
             }
             ProfileSegmentedListSection(title = "系统工具与防断播") {
-                val toolCount = if (notificationsEnabled) 5 else 6
+                val toolCount = if (notificationsEnabled) 6 else 7
                 var rowIdx = 0
 
                 if (!notificationsEnabled) {
@@ -1249,6 +1279,60 @@ internal fun TtsSettingsBody(
                         isMoreEnginesSheetOpen = true
                     },
                     modifier = Modifier.testTag(TtsSettingsTestTags.MORE_ENGINES_ROW),
+                )
+
+                val hasAudioCache = audioCacheStats.fileCount > 0 || audioCacheStats.totalBytes > 0L
+                val clearCacheAction: () -> Unit = {
+                    if (!isClearingAudioCache && hasAudioCache) {
+                        isClearingAudioCache = true
+                        coroutineScope.launch {
+                            try {
+                                val res = withContext(Dispatchers.IO) {
+                                    resolvedAudioCache.clearWithStats()
+                                }
+                                audioCacheRevision++
+                                showTransientFeedback(
+                                    context.getString(
+                                        R.string.tts_clear_audio_cache_done_format,
+                                        formatByteSize(res.reclaimedBytes),
+                                    ),
+                                )
+                            } finally {
+                                isClearingAudioCache = false
+                            }
+                        }
+                    }
+                }
+                ProfileSegmentedSettingRow(
+                    index = rowIdx++,
+                    count = toolCount,
+                    icon = Icons.Outlined.CleaningServices,
+                    title = stringResource(R.string.tts_clear_audio_cache_title),
+                    subtitle = if (hasAudioCache) {
+                        stringResource(
+                            R.string.tts_clear_audio_cache_summary_format,
+                            formatByteSize(audioCacheStats.totalBytes),
+                            formatByteSize(audioCacheStats.maxBytes),
+                            audioCacheStats.fileCount,
+                        )
+                    } else {
+                        stringResource(R.string.tts_clear_audio_cache_empty)
+                    },
+                    onClick = if (hasAudioCache) clearCacheAction else null,
+                    trailingContent = {
+                        OutlinedButton(
+                            onClick = clearCacheAction,
+                            enabled = hasAudioCache && !isClearingAudioCache,
+                            modifier = Modifier.testTag(TtsSettingsTestTags.CLEAR_AUDIO_CACHE_BUTTON),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.tts_clear_audio_cache_action),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    },
+                    modifier = Modifier.testTag(TtsSettingsTestTags.CLEAR_AUDIO_CACHE_ROW),
                 )
 
                 ProfileSegmentedSettingRow(

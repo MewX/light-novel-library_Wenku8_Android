@@ -773,4 +773,29 @@ class TtsRemoteAudioAndCacheTest {
             remoteAdapter.shutdown()
         }
     }
+
+    @Test
+    fun diskLruCache_inspectStatsAndClearWithStats_accuratelyTracksAndReclaimsAudioCache() {
+        val cacheDir = tempFolder.newFolder("tts_clear_stats")
+        val cache = TtsAudioDiskLruCache(cacheDir = cacheDir, maxBytes = 1024L * 1024L)
+        assertEquals(0, cache.inspectStats().fileCount)
+        assertEquals(0L, cache.inspectStats().totalBytes)
+
+        cache.put("key_a", "mp3", ByteArray(2048) { 1 })
+        cache.put("key_b", "wav", ByteArray(4096) { 2 })
+        // Stale `.tmp` file should be ignored in inspectStats but still removed by clearWithStats().
+        File(cacheDir, "orphan.mp3.tmp").writeBytes(ByteArray(512))
+
+        val stats = cache.inspectStats()
+        assertEquals(2, stats.fileCount)
+        assertEquals(6144L, stats.totalBytes)
+        assertEquals(1024L * 1024L, stats.maxBytes)
+
+        val cleared = cache.clearWithStats()
+        assertEquals(2, cleared.deletedFileCount)
+        assertEquals(6144L, cleared.reclaimedBytes)
+        assertEquals(0, cache.inspectStats().fileCount)
+        assertEquals(0L, cache.inspectStats().totalBytes)
+        assertTrue(cacheDir.listFiles().orEmpty().isEmpty())
+    }
 }

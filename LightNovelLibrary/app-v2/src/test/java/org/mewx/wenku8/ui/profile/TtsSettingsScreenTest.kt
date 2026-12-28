@@ -26,6 +26,7 @@ import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.tts.InMemoryTtsRemoteUsageTracker
 import org.mewx.wenku8.tts.InMemoryTtsSecretStore
 import org.mewx.wenku8.tts.KnownTtsEngineCatalog
+import org.mewx.wenku8.tts.TtsAudioDiskLruCache
 import org.mewx.wenku8.tts.TtsBackendType
 import org.mewx.wenku8.tts.TtsDiagnosticReason
 import org.mewx.wenku8.tts.TtsEngineDescriptor
@@ -828,6 +829,52 @@ class TtsSettingsScreenTest {
         composeTestRule.onNodeWithTag(TtsSettingsTestTags.REMOTE_WIFI_ONLY_SWITCH).performClick()
         composeTestRule.waitForIdle()
         assertTrue(TtsRemoteProfileCodec.decode(prefs.ttsRemoteProfileJson).wifiOnlyEnabled)
+    }
+
+    @Test
+    fun ttsSettings_clearAudioCacheButton_displaysCachedUsageAndReclaimsDiskSpace() {
+        val tempCacheDir = kotlin.io.path.createTempDirectory("tts_settings_cache_test").toFile()
+        try {
+            val audioCache = TtsAudioDiskLruCache(cacheDir = tempCacheDir)
+            audioCache.put("utt_alpha", "mp3", ByteArray(4096) { 7 })
+            audioCache.put("utt_beta", "mp3", ByteArray(6144) { 9 })
+
+            val fakeAdapter = SettingsFakeSpeechAdapter(
+                initResult = TtsInitResult(
+                    success = true,
+                    activeEnginePackage = KnownTtsEngineCatalog.GOOGLE_TTS_PACKAGE,
+                    activeEngineLabel = "Google TTS",
+                ),
+            )
+
+            composeTestRule.setContent {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    TtsSettingsBody(
+                        preferences = Wenku8UserPreferences(),
+                        horizontalPadding = 16.dp,
+                        isPlayStoreChannel = false,
+                        ttsPreferencesActions = TtsPreferencesActions(),
+                        speechEngineAdapterFactory = { fakeAdapter },
+                        installedEnginesProvider = { emptyList() },
+                        audioCache = audioCache,
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(TtsSettingsTestTags.CLEAR_AUDIO_CACHE_ROW))
+            composeTestRule.onNodeWithText("2 个音频片段", substring = true).assertIsDisplayed()
+
+            composeTestRule.onNodeWithTag(TtsSettingsTestTags.CLEAR_AUDIO_CACHE_BUTTON).performClick()
+            composeTestRule.waitUntil(5_000L) { audioCache.inspectStats().fileCount == 0 }
+            composeTestRule.waitForIdle()
+
+            assertEquals(0L, audioCache.totalSizeBytes())
+            composeTestRule.onNodeWithText("当前无语音合成缓存", substring = true).assertIsDisplayed()
+        } finally {
+            tempCacheDir.deleteRecursively()
+        }
     }
 }
 

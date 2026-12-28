@@ -138,6 +138,7 @@ object ProfileStudioTestTags {
     const val CUSTOM_CLEAN_SELECT_ALL = "profile_custom_clean_select_all"
     const val CUSTOM_CLEAN_CLEAR_SELECTION = "profile_custom_clean_clear_selection"
     const val CUSTOM_CLEAN_CAT_TEMP = "profile_custom_clean_cat_temp"
+    const val CUSTOM_CLEAN_CAT_TTS_AUDIO = "profile_custom_clean_cat_tts_audio"
     const val CUSTOM_CLEAN_CAT_BROWSE = "profile_custom_clean_cat_browse"
     const val CUSTOM_CLEAN_CAT_ORPHAN = "profile_custom_clean_cat_orphan"
     const val CUSTOM_CLEAN_BOOK_PREFIX = "profile_custom_clean_book_"

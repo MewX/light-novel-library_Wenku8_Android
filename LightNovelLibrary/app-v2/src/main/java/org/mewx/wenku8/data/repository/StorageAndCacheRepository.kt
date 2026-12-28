@@ -15,6 +15,7 @@ import org.mewx.wenku8.data.local.db.Wenku8Database
 import org.mewx.wenku8.data.media.WenkuImageRequests
 import org.mewx.wenku8.data.media.WenkuImageValidator
 import org.mewx.wenku8.data.remote.parser.WenkuXmlParsers
+import org.mewx.wenku8.tts.TtsAudioDiskLruCache
 import java.io.File
 import java.io.IOException
 
@@ -93,12 +94,14 @@ data class CustomCacheInventory(
     val orphanImageBytes: Long,
     val orphanImageFileCount: Int,
     val books: List<CustomCacheBookItem>,
+    val ttsAudioCacheBytes: Long = 0L,
+    val ttsAudioCacheFileCount: Int = 0,
 ) {
     val booksTotalBytes: Long
         get() = books.sumOf { it.totalBytes }
 
     val totalBytes: Long
-        get() = tempCacheBytes + nonBookshelfBrowseBytes + orphanImageBytes + booksTotalBytes
+        get() = tempCacheBytes + ttsAudioCacheBytes + nonBookshelfBrowseBytes + orphanImageBytes + booksTotalBytes
 
     val totalCachedChapters: Int
         get() = books.sumOf { it.cachedChapterCount }
@@ -106,12 +109,14 @@ data class CustomCacheInventory(
 
 data class CustomCacheCleanRequest(
     val cleanTempCache: Boolean = false,
+    val cleanTtsAudioCache: Boolean = false,
     val cleanNonBookshelfBrowse: Boolean = false,
     val cleanOrphanImages: Boolean = false,
     val selectedChapterCids: Set<Int> = emptySet(),
 ) {
     val hasAnySelection: Boolean
-        get() = cleanTempCache || cleanNonBookshelfBrowse || cleanOrphanImages || selectedChapterCids.isNotEmpty()
+        get() = cleanTempCache || cleanTtsAudioCache || cleanNonBookshelfBrowse ||
+            cleanOrphanImages || selectedChapterCids.isNotEmpty()
 }
 
 data class CustomCacheCleanResult(
@@ -136,6 +141,7 @@ class StorageAndCacheRepository(
     private val coverUrlProvider: (Int) -> String = { aid ->
         runCatching { Wenku8API.getCoverURL(aid).orEmpty() }.getOrDefault("")
     },
+    private val ttsAudioDiskLruCacheProvider: (() -> TtsAudioDiskLruCache?)? = null,
 ) {
     companion object {
         private const val DIAGNOSTICS_RETENTION_MS: Long = 24L * 60L * 60L * 1000L
@@ -607,6 +613,7 @@ class StorageAndCacheRepository(
         val cacheRoot = cacheRootProvider()
         val diagnosticsDir = File(cacheRoot, "diagnostics")
         val updatesDir = File(cacheRoot, UPDATES_CACHE_DIR_NAME)
+        val ttsAudioDir = File(cacheRoot, TtsAudioDiskLruCache.CACHE_SUBDIR)
         var tempCacheBytes = 0L
         var tempCacheFileCount = 0
         if (cacheRoot.isDirectory) {
@@ -614,12 +621,26 @@ class StorageAndCacheRepository(
                 dir = cacheRoot,
                 diagnosticsDir = diagnosticsDir,
                 updatesDir = updatesDir,
+                excludedDir = ttsAudioDir,
                 nowMs = nowMs,
                 onFile = { bytes ->
                     tempCacheFileCount++
                     tempCacheBytes += bytes
                 },
             )
+        }
+        val ttsAudioStats = ttsAudioDiskLruCacheProvider?.invoke()?.inspectStats()
+        var ttsAudioCacheBytes = 0L
+        var ttsAudioCacheFileCount = 0
+        if (ttsAudioStats != null) {
+            ttsAudioCacheBytes = ttsAudioStats.totalBytes
+            ttsAudioCacheFileCount = ttsAudioStats.fileCount
+        } else if (ttsAudioDir.isDirectory) {
+            ttsAudioDir.listFiles { it.isFile && !it.name.endsWith(".tmp") }?.forEach { file ->
+                currentCoroutineContext().ensureActive()
+                ttsAudioCacheFileCount++
+                ttsAudioCacheBytes += file.length().coerceAtLeast(0L)
+            }
         }
 
         val shelfAids = database.novelDao().getBookshelfNovelIds().toHashSet()
@@ -765,6 +786,8 @@ class StorageAndCacheRepository(
             orphanImageBytes = orphanImageBytes,
             orphanImageFileCount = orphanImageFileCount,
             books = books,
+            ttsAudioCacheBytes = ttsAudioCacheBytes,
+            ttsAudioCacheFileCount = ttsAudioCacheFileCount,
         )
     }
 
@@ -810,7 +833,8 @@ class StorageAndCacheRepository(
             purgedCovers += chapRes.purgedCoverCount
         }
 
-        // 2. Clean temporary HTTP/image cache (`cacheDir` + Coil caches, keeping `< 24h` diagnostics)
+        // 2. Clean temporary HTTP/image cache (`cacheDir` + Coil caches, keeping `< 24h` diagnostics
+        //    and leaving `tts_audio_cache_v1` to the dedicated TTS audio cache category).
         if (request.cleanTempCache) {
             appContext?.let { ctx ->
                 runCatching {
@@ -822,17 +846,44 @@ class StorageAndCacheRepository(
             val cacheRoot = cacheRootProvider()
             val diagnosticsDir = File(cacheRoot, "diagnostics")
             val updatesDir = File(cacheRoot, UPDATES_CACHE_DIR_NAME)
+            val ttsAudioDir = File(cacheRoot, TtsAudioDiskLruCache.CACHE_SUBDIR)
             if (cacheRoot.isDirectory) {
                 cleanCacheDirectoryRecursively(
                     dir = cacheRoot,
                     diagnosticsDir = diagnosticsDir,
                     updatesDir = updatesDir,
+                    excludedDir = ttsAudioDir,
                     nowMs = System.currentTimeMillis(),
                     onDeleted = { bytes ->
                         deletedFiles++
                         reclaimedBytes += bytes
                     },
                 )
+            }
+        }
+
+        // 2.5 Clean remote / self-hosted TTS synthesized audio LRU cache (`cacheDir/tts_audio_cache_v1`, #285)
+        if (request.cleanTtsAudioCache) {
+            val sharedCache = ttsAudioDiskLruCacheProvider?.invoke()
+            if (sharedCache != null) {
+                val res = sharedCache.clearWithStats()
+                deletedFiles += res.deletedFileCount
+                reclaimedBytes += res.reclaimedBytes
+            } else {
+                val ttsAudioDir = File(cacheRootProvider(), TtsAudioDiskLruCache.CACHE_SUBDIR)
+                if (ttsAudioDir.isDirectory) {
+                    ttsAudioDir.listFiles().orEmpty().forEach { file ->
+                        currentCoroutineContext().ensureActive()
+                        if (file.isFile) {
+                            val len = file.length().coerceAtLeast(0L)
+                            val isTmp = file.name.endsWith(".tmp")
+                            if (file.delete() && !isTmp) {
+                                deletedFiles++
+                                reclaimedBytes += len
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -951,12 +1002,21 @@ class StorageAndCacheRepository(
         updatesDir: File,
         nowMs: Long,
         onDeleted: (Long) -> Unit,
+        excludedDir: File? = null,
     ) {
         val children = dir.listFiles() ?: return
         for (child in children) {
             currentCoroutineContext().ensureActive()
             if (child.isDirectory) {
-                cleanCacheDirectoryRecursively(child, diagnosticsDir, updatesDir, nowMs, onDeleted)
+                if (excludedDir != null && child == excludedDir) continue
+                cleanCacheDirectoryRecursively(
+                    dir = child,
+                    diagnosticsDir = diagnosticsDir,
+                    updatesDir = updatesDir,
+                    nowMs = nowMs,
+                    onDeleted = onDeleted,
+                    excludedDir = excludedDir,
+                )
                 if (child != diagnosticsDir && child != updatesDir && child.list()?.isEmpty() == true) {
                     child.delete()
                 }
@@ -981,12 +1041,21 @@ class StorageAndCacheRepository(
         updatesDir: File,
         nowMs: Long,
         onFile: (Long) -> Unit,
+        excludedDir: File? = null,
     ) {
         val children = dir.listFiles() ?: return
         for (child in children) {
             currentCoroutineContext().ensureActive()
             if (child.isDirectory) {
-                measureCacheDirectoryRecursively(child, diagnosticsDir, updatesDir, nowMs, onFile)
+                if (excludedDir != null && child == excludedDir) continue
+                measureCacheDirectoryRecursively(
+                    dir = child,
+                    diagnosticsDir = diagnosticsDir,
+                    updatesDir = updatesDir,
+                    nowMs = nowMs,
+                    onFile = onFile,
+                    excludedDir = excludedDir,
+                )
             } else if (child.isFile) {
                 val isFreshDiagnosticReport = child.parentFile == diagnosticsDir &&
                     (nowMs - child.lastModified()) < DIAGNOSTICS_RETENTION_MS

@@ -902,6 +902,19 @@ class OkHttpTtsRemoteSynthesizer(
     }
 }
 
+/** Snapshot of bounded disk LRU cache usage for remote/self-hosted TTS audio utterances (`#285`). */
+data class TtsAudioCacheStats(
+    val fileCount: Int,
+    val totalBytes: Long,
+    val maxBytes: Long,
+)
+
+/** Outcome of clearing [TtsAudioDiskLruCache] (`#285`). */
+data class TtsAudioCacheClearResult(
+    val deletedFileCount: Int,
+    val reclaimedBytes: Long,
+)
+
 /**
  * Bounded 64 MiB disk LRU cache for synthesized TTS audio utterances (`#201`).
  *
@@ -983,8 +996,40 @@ class TtsAudioDiskLruCache(
             ?: 0L
     }
 
-    fun clear() = synchronized(lock) {
-        cacheDir.listFiles()?.forEach { it.delete() }
+    fun inspectStats(): TtsAudioCacheStats = synchronized(lock) {
+        if (!cacheDir.exists()) {
+            return TtsAudioCacheStats(fileCount = 0, totalBytes = 0L, maxBytes = maxBytes)
+        }
+        val files = cacheDir.listFiles { it.isFile && !it.name.endsWith(".tmp") }.orEmpty()
+        TtsAudioCacheStats(
+            fileCount = files.size,
+            totalBytes = files.sumOf { it.length().coerceAtLeast(0L) },
+            maxBytes = maxBytes,
+        )
+    }
+
+    fun clearWithStats(): TtsAudioCacheClearResult = synchronized(lock) {
+        if (!cacheDir.exists()) return TtsAudioCacheClearResult(deletedFileCount = 0, reclaimedBytes = 0L)
+        var deletedCount = 0
+        var reclaimed = 0L
+        cacheDir.listFiles().orEmpty().forEach { file ->
+            if (file.isFile) {
+                val len = file.length().coerceAtLeast(0L)
+                val isTmp = file.name.endsWith(".tmp")
+                if (file.delete() && !isTmp) {
+                    deletedCount++
+                    reclaimed += len
+                }
+            }
+        }
+        TtsAudioCacheClearResult(
+            deletedFileCount = deletedCount,
+            reclaimedBytes = reclaimed,
+        )
+    }
+
+    fun clear() {
+        clearWithStats()
     }
 
     private fun trimToMaxSizeLocked(protectedFile: File) {

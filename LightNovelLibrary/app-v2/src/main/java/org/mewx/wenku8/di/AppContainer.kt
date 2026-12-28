@@ -494,6 +494,7 @@ class AppContainer(context: Context) {
             assetRootsProvider = ::resolveLocalAssetRoots,
             appContext = appContext,
             coverUrlProvider = wenkuApiClient::resolveCoverUrl,
+            ttsAudioDiskLruCacheProvider = { ttsAudioDiskLruCache },
         )
     }
 

@@ -1907,6 +1907,56 @@ class ProfileAndBackupTest {
         }
 
     @Test
+    fun customCacheInventoryAndClean_separatesTtsAudioCacheFromRegularTempCache() = runTest {
+        val db = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            Wenku8Database::class.java,
+        ).allowMainThreadQueries().build()
+        try {
+            val cacheDir = kotlin.io.path.createTempDirectory("custom_tts_cache_sep_cache").toFile()
+            val filesDir = kotlin.io.path.createTempDirectory("custom_tts_cache_sep_files").toFile()
+            try {
+                val normalTempFile = java.io.File(cacheDir, "coil_temp.bin").apply { writeBytes(ByteArray(1024)) }
+                val ttsDir = java.io.File(cacheDir, org.mewx.wenku8.tts.TtsAudioDiskLruCache.CACHE_SUBDIR)
+                val ttsDiskCache = org.mewx.wenku8.tts.TtsAudioDiskLruCache(ttsDir)
+                ttsDiskCache.put("voice_1", "mp3", ByteArray(2048))
+                ttsDiskCache.put("voice_2", "mp3", ByteArray(3072))
+
+                val repo = StorageAndCacheRepository(
+                    database = db,
+                    cacheRootProvider = { cacheDir },
+                    assetRootsProvider = { listOf(filesDir) },
+                    ttsAudioDiskLruCacheProvider = { ttsDiskCache },
+                )
+
+                val inv1 = repo.inspectCustomCacheInventory()
+                assertEquals(1, inv1.tempCacheFileCount)
+                assertEquals(1024L, inv1.tempCacheBytes)
+                assertEquals(2, inv1.ttsAudioCacheFileCount)
+                assertEquals(5120L, inv1.ttsAudioCacheBytes)
+                assertEquals(6144L, inv1.totalBytes)
+
+                // Cleaning ONLY TTS audio cache leaves regular temp cache intact.
+                val ttsOnlyRes = repo.runCustomCacheClean(CustomCacheCleanRequest(cleanTtsAudioCache = true))
+                assertEquals(2, ttsOnlyRes.deletedFileCount)
+                assertEquals(5120L, ttsOnlyRes.reclaimedBytes)
+                assertTrue("Regular temp cache must remain when only TTS audio cache was selected", normalTempFile.exists())
+
+                val inv2 = repo.inspectCustomCacheInventory()
+                assertEquals(0, inv2.ttsAudioCacheFileCount)
+                assertEquals(0L, inv2.ttsAudioCacheBytes)
+                assertEquals(1, inv2.tempCacheFileCount)
+                assertEquals(1024L, inv2.tempCacheBytes)
+            } finally {
+                cacheDir.deleteRecursively()
+                filesDir.deleteRecursively()
+            }
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun customCacheCleanSelectionHelpers_computeTriStateToggleAndSummaryAccurately() {
         assertEquals(ToggleableState.Off, computeTriStateForIds(emptySet(), setOf(1)))
         assertEquals(ToggleableState.Off, computeTriStateForIds(setOf(1, 2), emptySet()))

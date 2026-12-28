@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.AlertDialog
@@ -129,6 +130,10 @@ internal fun computeCustomCleanSelectionSummary(
         categoryCount++
         bytes += inventory.tempCacheBytes
     }
+    if (request.cleanTtsAudioCache) {
+        categoryCount++
+        bytes += inventory.ttsAudioCacheBytes
+    }
     if (request.cleanNonBookshelfBrowse) {
         categoryCount++
         bytes += inventory.nonBookshelfBrowseBytes
@@ -194,6 +199,7 @@ internal fun CustomCacheCleanBody(
     var statusMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
     var selectTempCache by rememberSaveable { mutableStateOf(false) }
+    var selectTtsAudioCache by rememberSaveable { mutableStateOf(false) }
     var selectNonBookshelfBrowse by rememberSaveable { mutableStateOf(false) }
     var selectOrphanImages by rememberSaveable { mutableStateOf(false) }
     var selectedChapterCids by rememberSaveable { mutableStateOf<List<Int>>(emptyList()) }
@@ -226,6 +232,7 @@ internal fun CustomCacheCleanBody(
         expandedBookIds = expandedBookIds.filter { it in liveBookIds }
         expandedVolumeIds = expandedVolumeIds.filter { it in liveVolumeIds }
         if (loaded.tempCacheBytes == 0L && loaded.tempCacheFileCount == 0) selectTempCache = false
+        if (loaded.ttsAudioCacheBytes == 0L && loaded.ttsAudioCacheFileCount == 0) selectTtsAudioCache = false
         if (loaded.nonBookshelfBrowseBytes == 0L && loaded.nonBookshelfCoverCount == 0 && loaded.nonBookshelfNovelCount == 0) {
             selectNonBookshelfBrowse = false
         }
@@ -245,6 +252,7 @@ internal fun CustomCacheCleanBody(
 
     val activeRequest = CustomCacheCleanRequest(
         cleanTempCache = selectTempCache,
+        cleanTtsAudioCache = selectTtsAudioCache,
         cleanNonBookshelfBrowse = selectNonBookshelfBrowse,
         cleanOrphanImages = selectOrphanImages,
         selectedChapterCids = selectedCidSet,
@@ -273,14 +281,17 @@ internal fun CustomCacheCleanBody(
             }
         } else if (currentInventory != null) {
             val regularCacheBytes = currentInventory.tempCacheBytes +
+                currentInventory.ttsAudioCacheBytes +
                 currentInventory.nonBookshelfBrowseBytes +
                 currentInventory.orphanImageBytes
             val canSelectTemp = currentInventory.tempCacheBytes > 0L || currentInventory.tempCacheFileCount > 0
+            val canSelectTtsAudio = currentInventory.ttsAudioCacheBytes > 0L || currentInventory.ttsAudioCacheFileCount > 0
             val canSelectBrowse = currentInventory.nonBookshelfBrowseBytes > 0L ||
                 currentInventory.nonBookshelfCoverCount > 0 ||
                 currentInventory.nonBookshelfNovelCount > 0
             val canSelectOrphan = currentInventory.orphanImageBytes > 0L || currentInventory.orphanImageFileCount > 0
-            val hasAnyCleanableItem = canSelectTemp || canSelectBrowse || canSelectOrphan || currentInventory.books.isNotEmpty()
+            val hasAnyCleanableItem = canSelectTemp || canSelectTtsAudio || canSelectBrowse ||
+                canSelectOrphan || currentInventory.books.isNotEmpty()
 
             LazyColumn(
                 modifier = Modifier
@@ -357,6 +368,7 @@ internal fun CustomCacheCleanBody(
                                 FilledTonalButton(
                                     onClick = {
                                         selectTempCache = canSelectTemp
+                                        selectTtsAudioCache = canSelectTtsAudio
                                         selectNonBookshelfBrowse = canSelectBrowse
                                         selectOrphanImages = canSelectOrphan
                                         selectedChapterCids = currentInventory.books.flatMap { it.allCids }
@@ -369,6 +381,7 @@ internal fun CustomCacheCleanBody(
                                 OutlinedButton(
                                     onClick = {
                                         selectTempCache = false
+                                        selectTtsAudioCache = false
                                         selectNonBookshelfBrowse = false
                                         selectOrphanImages = false
                                         selectedChapterCids = emptyList()
@@ -390,7 +403,7 @@ internal fun CustomCacheCleanBody(
                     ) {
                         CustomCacheCategoryRow(
                             index = 0,
-                            count = 3,
+                            count = 4,
                             icon = Icons.Outlined.CleaningServices,
                             title = stringResource(R.string.profile_cache_custom_cat_temp_title),
                             subtitle = stringResource(
@@ -405,7 +418,22 @@ internal fun CustomCacheCleanBody(
                         )
                         CustomCacheCategoryRow(
                             index = 1,
-                            count = 3,
+                            count = 4,
+                            icon = Icons.Outlined.GraphicEq,
+                            title = stringResource(R.string.profile_cache_custom_cat_tts_audio_title),
+                            subtitle = stringResource(
+                                R.string.profile_cache_custom_cat_tts_audio_desc_format,
+                                currentInventory.ttsAudioCacheFileCount,
+                            ),
+                            sizeLabel = formatByteSize(currentInventory.ttsAudioCacheBytes),
+                            checked = selectTtsAudioCache,
+                            enabled = canSelectTtsAudio && !isCleaning,
+                            onToggle = { selectTtsAudioCache = !selectTtsAudioCache },
+                            modifier = Modifier.testTag(ProfileStudioTestTags.CUSTOM_CLEAN_CAT_TTS_AUDIO),
+                        )
+                        CustomCacheCategoryRow(
+                            index = 2,
+                            count = 4,
                             icon = Icons.Outlined.PhotoLibrary,
                             title = stringResource(R.string.profile_cache_custom_cat_browse_title),
                             subtitle = stringResource(
@@ -420,8 +448,8 @@ internal fun CustomCacheCleanBody(
                             modifier = Modifier.testTag(ProfileStudioTestTags.CUSTOM_CLEAN_CAT_BROWSE),
                         )
                         CustomCacheCategoryRow(
-                            index = 2,
-                            count = 3,
+                            index = 3,
+                            count = 4,
                             icon = Icons.Outlined.BrokenImage,
                             title = stringResource(R.string.profile_cache_custom_cat_orphan_title),
                             subtitle = stringResource(
@@ -627,6 +655,7 @@ internal fun CustomCacheCleanBody(
                             try {
                                 val result = repo.runCustomCacheClean(snapshotRequest)
                                 selectTempCache = false
+                                selectTtsAudioCache = false
                                 selectNonBookshelfBrowse = false
                                 selectOrphanImages = false
                                 selectedChapterCids = emptyList()

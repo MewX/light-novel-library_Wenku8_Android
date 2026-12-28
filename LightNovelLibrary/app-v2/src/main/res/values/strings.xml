@@ -890,4 +890,13 @@
     <string name="reader_appearance_custom_color_sat_format">饱和度：%1$d%%</string>
     <string name="reader_appearance_custom_color_light_format">亮度：%1$d%%</string>
     <string name="reader_appearance_custom_color_apply">应用</string>
+
+    <!-- TTS audio cache (#285) -->
+    <string name="tts_clear_audio_cache_title">清除语音合成缓存</string>
+    <string name="tts_clear_audio_cache_action">清除</string>
+    <string name="tts_clear_audio_cache_summary_format">已缓存 %1$s / %2$s（%3$d 个音频片段），清除后朗读将按需重新合成</string>
+    <string name="tts_clear_audio_cache_empty">当前无语音合成缓存（上限 64 MB，仅远程 / 自建 AI 语音产生）</string>
+    <string name="tts_clear_audio_cache_done_format">已清除语音缓存，释放 %1$s</string>
+    <string name="profile_cache_custom_cat_tts_audio_title">语音朗读缓存</string>
+    <string name="profile_cache_custom_cat_tts_audio_desc_format">已缓存 %1$d 个远程 AI 语音片段（可随时重新合成）</string>
 </resources>
