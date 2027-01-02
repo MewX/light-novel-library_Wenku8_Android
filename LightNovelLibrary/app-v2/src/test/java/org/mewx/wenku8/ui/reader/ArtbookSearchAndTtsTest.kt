@@ -2829,6 +2829,132 @@ class ArtbookSearchAndTtsTest {
         bmp.recycle()
         return file
     }
+
+    @Test
+    fun decodedArtbookSource_adaptsToLowHeapAndRecoversOrReturnsNullOnOutOfMemoryError() {
+        // 1. Heap-aware initial preview plan: <= 192 MiB uses 1024px cap + RGB_565; > 192 MiB keeps 1920px + ARGB_8888.
+        val watch128Plan = DecodedArtbookSource.computeInitialPreviewDecodePlan(
+            intrinsicWidth = 1600,
+            intrinsicHeight = 2200,
+            maxHeapBytes = 128L * 1024L * 1024L,
+        )
+        assertEquals(4, watch128Plan.initialSampleSize)
+        assertEquals(Bitmap.Config.RGB_565, watch128Plan.initialConfig)
+
+        val watch192Plan = DecodedArtbookSource.computeInitialPreviewDecodePlan(
+            intrinsicWidth = 1400,
+            intrinsicHeight = 1860,
+            maxHeapBytes = 192L * 1024L * 1024L,
+        )
+        assertEquals(2, watch192Plan.initialSampleSize)
+        assertEquals(Bitmap.Config.RGB_565, watch192Plan.initialConfig)
+
+        val phonePlan = DecodedArtbookSource.computeInitialPreviewDecodePlan(
+            intrinsicWidth = 1400,
+            intrinsicHeight = 1860,
+            maxHeapBytes = 512L * 1024L * 1024L,
+        )
+        assertEquals(1, phonePlan.initialSampleSize)
+        assertEquals(Bitmap.Config.ARGB_8888, phonePlan.initialConfig)
+
+        val sampleFile = writeTestJpegFile("artbook_oom_fallback.jpg", width = 1400, height = 1860)
+
+        // 2. Single OOM on attempt 1 retries with doubled inSampleSize and RGB_565 and succeeds cleanly.
+        val attemptsOneOom = mutableListOf<Pair<Int, Bitmap.Config?>>()
+        var callIndex = 0
+        val recoveredAfterOne = DecodedArtbookSource.open(
+            file = sampleFile,
+            maxHeapBytes = 512L * 1024L * 1024L,
+            bitmapDecoder = { path, opts ->
+                if (opts.inJustDecodeBounds) {
+                    BitmapFactory.decodeFile(path, opts)
+                } else {
+                    attemptsOneOom.add(opts.inSampleSize to opts.inPreferredConfig)
+                    if (callIndex++ == 0) {
+                        throw OutOfMemoryError("Simulated OOM on attempt 1")
+                    }
+                    BitmapFactory.decodeFile(path, opts)
+                }
+            },
+        )
+        assertNotNull("DecodedArtbookSource must recover after 1 OOM via RGB_565 downsampling", recoveredAfterOne)
+        assertEquals(
+            listOf(1 to Bitmap.Config.ARGB_8888, 2 to Bitmap.Config.RGB_565),
+            attemptsOneOom,
+        )
+        recoveredAfterOne?.close()
+
+        // 3. Two OOMs step down twice (sampleSize 1 -> 2 -> 4, RGB_565) and recover on attempt 3.
+        val attemptsTwoOom = mutableListOf<Pair<Int, Bitmap.Config?>>()
+        callIndex = 0
+        val recoveredAfterTwo = DecodedArtbookSource.open(
+            file = sampleFile,
+            maxHeapBytes = 512L * 1024L * 1024L,
+            bitmapDecoder = { path, opts ->
+                if (opts.inJustDecodeBounds) {
+                    BitmapFactory.decodeFile(path, opts)
+                } else {
+                    attemptsTwoOom.add(opts.inSampleSize to opts.inPreferredConfig)
+                    if (callIndex++ < 2) {
+                        throw OutOfMemoryError("Simulated OOM on attempt $callIndex")
+                    }
+                    BitmapFactory.decodeFile(path, opts)
+                }
+            },
+        )
+        assertNotNull("DecodedArtbookSource must recover on attempt 3 after 2 OOMs", recoveredAfterTwo)
+        assertEquals(
+            listOf(
+                1 to Bitmap.Config.ARGB_8888,
+                2 to Bitmap.Config.RGB_565,
+                4 to Bitmap.Config.RGB_565,
+            ),
+            attemptsTwoOom,
+        )
+        recoveredAfterTwo?.close()
+
+        // 4. Exhausting all 3 OOM attempts returns null cleanly instead of crashing the app.
+        val exhaustedAttempts = mutableListOf<Pair<Int, Bitmap.Config?>>()
+        val exhausted = DecodedArtbookSource.open(
+            file = sampleFile,
+            maxHeapBytes = 128L * 1024L * 1024L,
+            bitmapDecoder = { path, opts ->
+                if (opts.inJustDecodeBounds) {
+                    BitmapFactory.decodeFile(path, opts)
+                } else {
+                    exhaustedAttempts.add(opts.inSampleSize to opts.inPreferredConfig)
+                    throw OutOfMemoryError("Simulated persistent OOM")
+                }
+            },
+        )
+        assertNull("Exhausted OOM retries must return null cleanly", exhausted)
+        assertEquals(DecodedArtbookSource.MAX_OOM_RETRY_ATTEMPTS, exhaustedAttempts.size)
+        assertEquals(
+            listOf(
+                2 to Bitmap.Config.RGB_565,
+                4 to Bitmap.Config.RGB_565,
+                8 to Bitmap.Config.RGB_565,
+            ),
+            exhaustedAttempts,
+        )
+
+        // 5. Non-OOM decode failure (null bitmap) stops immediately on attempt 1 without wasting retries.
+        var nullAttempts = 0
+        val nonOomNull = DecodedArtbookSource.open(
+            file = sampleFile,
+            maxHeapBytes = 512L * 1024L * 1024L,
+            bitmapDecoder = { path, opts ->
+                if (opts.inJustDecodeBounds) {
+                    BitmapFactory.decodeFile(path, opts)
+                } else {
+                    nullAttempts++
+                    null
+                }
+            },
+        )
+        assertNull(nonOomNull)
+        assertEquals(1, nullAttempts)
+    }
 }
 
 private class FakeSpeechEngineAdapter : SpeechEngineAdapter {

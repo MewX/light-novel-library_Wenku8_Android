@@ -503,24 +503,86 @@ internal class DecodedArtbookSource(
 
     companion object {
         private const val MAX_PREVIEW_EDGE_PX = 1920
+        internal const val LOW_MEMORY_MAX_PREVIEW_EDGE_PX = 1024
+        internal const val LOW_MEMORY_HEAP_THRESHOLD_BYTES = 192L * 1024L * 1024L
+        internal const val MAX_OOM_RETRY_ATTEMPTS = 3
+        private const val MAX_FALLBACK_SAMPLE_SIZE = 32
 
-        fun open(file: File): DecodedArtbookSource? {
+        internal data class PreviewDecodePlan(
+            val initialSampleSize: Int,
+            val initialConfig: Bitmap.Config,
+        )
+
+        internal fun computeInitialPreviewDecodePlan(
+            intrinsicWidth: Int,
+            intrinsicHeight: Int,
+            maxHeapBytes: Long = Runtime.getRuntime().maxMemory(),
+        ): PreviewDecodePlan {
+            val isLowHeap = maxHeapBytes in 1L..LOW_MEMORY_HEAP_THRESHOLD_BYTES
+            val targetMaxEdge = if (isLowHeap) LOW_MEMORY_MAX_PREVIEW_EDGE_PX else MAX_PREVIEW_EDGE_PX
+            val initialConfig = if (isLowHeap) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+            var sample = 1
+            while (max(intrinsicWidth / sample, intrinsicHeight / sample) > targetMaxEdge) {
+                sample *= 2
+            }
+            return PreviewDecodePlan(
+                initialSampleSize = sample,
+                initialConfig = initialConfig,
+            )
+        }
+
+        internal fun decodePreviewWithOomFallback(
+            initialSampleSize: Int,
+            initialConfig: Bitmap.Config,
+            maxAttempts: Int = MAX_OOM_RETRY_ATTEMPTS,
+            decodeAttempt: (sampleSize: Int, config: Bitmap.Config) -> Bitmap?,
+        ): Bitmap? {
+            var sampleSize = initialSampleSize.coerceAtLeast(1)
+            var config = initialConfig
+            val attempts = maxAttempts.coerceAtLeast(1)
+            for (attempt in 0 until attempts) {
+                try {
+                    return decodeAttempt(sampleSize, config)
+                } catch (_: OutOfMemoryError) {
+                    if (attempt + 1 >= attempts) {
+                        return null
+                    }
+                    // Step down pixel count by 4x and pixel depth to 2 bytes/pixel on retry.
+                    sampleSize = (sampleSize * 2).coerceAtMost(MAX_FALLBACK_SAMPLE_SIZE)
+                    config = Bitmap.Config.RGB_565
+                }
+            }
+            return null
+        }
+
+        fun open(
+            file: File,
+            maxHeapBytes: Long = Runtime.getRuntime().maxMemory(),
+            bitmapDecoder: (path: String, opts: BitmapFactory.Options) -> Bitmap? = BitmapFactory::decodeFile,
+        ): DecodedArtbookSource? {
             if (!file.isFile || file.length() <= 0L) return null
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+            runCatching { bitmapDecoder(file.absolutePath, boundsOpts) }.onFailure { return null }
             val fullW = boundsOpts.outWidth
             val fullH = boundsOpts.outHeight
             if (fullW <= 0 || fullH <= 0) return null
 
-            var previewSample = 1
-            while (max(fullW / previewSample, fullH / previewSample) > MAX_PREVIEW_EDGE_PX) {
-                previewSample *= 2
-            }
-            val previewOpts = BitmapFactory.Options().apply {
-                inSampleSize = previewSample
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            val preview = BitmapFactory.decodeFile(file.absolutePath, previewOpts) ?: return null
+            val plan = computeInitialPreviewDecodePlan(
+                intrinsicWidth = fullW,
+                intrinsicHeight = fullH,
+                maxHeapBytes = maxHeapBytes,
+            )
+            val preview = decodePreviewWithOomFallback(
+                initialSampleSize = plan.initialSampleSize,
+                initialConfig = plan.initialConfig,
+            ) { sampleSize, config ->
+                val previewOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = config
+                }
+                bitmapDecoder(file.absolutePath, previewOpts)
+            } ?: return null
+
             val regionDecoder = runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     BitmapRegionDecoder.newInstance(file.absolutePath)
@@ -3222,11 +3284,17 @@ internal suspend fun exportArtbookEntryToJpegFile(
                 .coerceAtLeast(1)
             val scaledWRight = (bmpR.width.toFloat() * (targetH.toFloat() / bmpR.height.toFloat())).roundToInt()
                 .coerceAtLeast(1)
-            val stitched = Bitmap.createBitmap(
-                scaledWLeft + scaledWRight,
-                targetH,
-                Bitmap.Config.ARGB_8888,
-            )
+            val stitched = try {
+                Bitmap.createBitmap(
+                    scaledWLeft + scaledWRight,
+                    targetH,
+                    Bitmap.Config.ARGB_8888,
+                )
+            } catch (_: OutOfMemoryError) {
+                bmpL.recycle()
+                bmpR.recycle()
+                return@withContext false
+            }
             val canvas = AndroidCanvas(stitched)
             val paint = Paint(Paint.FILTER_BITMAP_FLAG)
             canvas.drawBitmap(bmpL, null, Rect(0, 0, scaledWLeft, targetH), paint)
@@ -3246,7 +3314,12 @@ internal suspend fun exportArtbookEntryToJpegFile(
         bitmap
     } else {
         val matrix = Matrix().apply { postRotate((normalizedQuarter * 90).toFloat()) }
-        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        val rotated = try {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        } catch (_: OutOfMemoryError) {
+            bitmap.recycle()
+            return@withContext false
+        }
         if (rotated !== bitmap) {
             bitmap.recycle()
         }
@@ -3266,19 +3339,29 @@ internal suspend fun exportArtbookEntryToJpegFile(
 
 private fun decodeBoundedExportBitmap(file: File, maxEdgePx: Int): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    runCatching { BitmapFactory.decodeFile(file.absolutePath, bounds) }.onFailure { return null }
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
     var sample = 1
     while (max(bounds.outWidth / sample, bounds.outHeight / sample) > maxEdgePx) {
         sample *= 2
     }
-    return BitmapFactory.decodeFile(
-        file.absolutePath,
-        BitmapFactory.Options().apply {
-            inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        },
-    )
+    val initialConfig = if (Runtime.getRuntime().maxMemory() in 1L..DecodedArtbookSource.LOW_MEMORY_HEAP_THRESHOLD_BYTES) {
+        Bitmap.Config.RGB_565
+    } else {
+        Bitmap.Config.ARGB_8888
+    }
+    return DecodedArtbookSource.decodePreviewWithOomFallback(
+        initialSampleSize = sample,
+        initialConfig = initialConfig,
+    ) { sampleSize, config ->
+        BitmapFactory.decodeFile(
+            file.absolutePath,
+            BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = config
+            },
+        )
+    }
 }
 
 internal enum class ArtbookSafLaunchResult {
