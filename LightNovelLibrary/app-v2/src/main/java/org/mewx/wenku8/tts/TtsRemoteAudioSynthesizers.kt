@@ -38,6 +38,7 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -156,6 +157,8 @@ object LegadoHttpTtsImporter {
 
     private val forbiddenScriptMarkers = listOf("@js:", "<js>", "</js>", "java.")
 
+    internal val LEGADO_TEMPLATE_PLACEHOLDER_REGEX = Regex("\\{\\{[^}]+\\}\\}")
+
     data class ParseResult(
         val profile: TtsRemoteProfile? = null,
         val errorMessage: String? = null,
@@ -179,7 +182,7 @@ object LegadoHttpTtsImporter {
         if (containsForbiddenScript(combined)) {
             return "出于安全与合规考虑，不支持包含 @js: / <js> 脚本的 Legado 语音源；请改用纯 {{speakText}} 声明式 HTTP 模板"
         }
-        val schemeProbe = url.replace(Regex("\\{\\{[^}]+}}"), "placeholder")
+        val schemeProbe = url.replace(LEGADO_TEMPLATE_PLACEHOLDER_REGEX, "placeholder")
         val parsed = schemeProbe.toHttpUrlOrNull()
         if (parsed == null || (parsed.scheme != "http" && parsed.scheme != "https")) {
             return "模板 URL 必须以 http:// 或 https:// 开头且格式合法"
@@ -187,6 +190,25 @@ object LegadoHttpTtsImporter {
         val method = profile.legadoMethod.trim().uppercase(Locale.ROOT)
         if (method != "GET" && method != "POST") {
             return "模板请求方法仅支持 GET 或 POST"
+        }
+        val headersJson = profile.legadoHeadersJson.trim()
+        if (headersJson.isNotEmpty()) {
+            val parsedHeaders = runCatching { lenientJson.parseToJsonElement(headersJson) }.getOrNull()
+                as? JsonObject
+                ?: return "自定义请求头 JSON 格式无效，应为键值对对象"
+            for ((rawKey, rawValueEl) in parsedHeaders) {
+                val headerKey = rawKey.trim()
+                if (headerKey.isEmpty()) continue
+                if (!OkHttpTtsRemoteSynthesizer.isValidHttpHeaderName(headerKey)) {
+                    return "自定义请求头名称包含非法字符：仅支持可见 ASCII 字符，不能包含空格、中文或换行"
+                }
+                val primitive = rawValueEl as? JsonPrimitive
+                    ?: return "自定义请求头「$headerKey」的值必须为字符串或基本类型"
+                val headerVal = primitive.contentOrNull.orEmpty()
+                if (!OkHttpTtsRemoteSynthesizer.isValidHttpHeaderValue(headerVal)) {
+                    return "自定义请求头「$headerKey」包含非法字符：仅支持可见 ASCII 字符，不能包含中文、换行或控制字符"
+                }
+            }
         }
         return null
     }
@@ -584,7 +606,10 @@ class OkHttpTtsRemoteSynthesizer(
                 url.isEmpty() -> "请填写 OpenAI 兼容语音接口地址（如 Kokoro-FastAPI）"
                 parsed == null || (parsed.scheme != "http" && parsed.scheme != "https") ->
                     "接口地址必须以 http:// 或 https:// 开头"
-                else -> null
+                else -> validateSecretHeaderValue(
+                    providerType = TtsRemoteProviderType.OPENAI_COMPATIBLE,
+                    rawValue = secretStore.getSecret(TtsSecretStore.KEY_OPENAI_API_KEY),
+                )
             }
         }
         TtsRemoteProviderType.AZURE_SPEECH_F0 -> {
@@ -593,10 +618,19 @@ class OkHttpTtsRemoteSynthesizer(
                 region.isEmpty() -> "请填写 Azure Speech 区域代码（如 eastasia / japaneast）"
                 !secretStore.hasSecret(TtsSecretStore.KEY_AZURE_SUBSCRIPTION_KEY) ->
                     "请先在 TTS 设置中填写 Azure Speech F0 订阅密钥（仅本机 Keystore 加密存储）"
-                else -> null
+                else -> validateSecretHeaderValue(
+                    providerType = TtsRemoteProviderType.AZURE_SPEECH_F0,
+                    rawValue = secretStore.getSecret(TtsSecretStore.KEY_AZURE_SUBSCRIPTION_KEY),
+                )
             }
         }
-        TtsRemoteProviderType.LEGADO_HTTP_TEMPLATE -> LegadoHttpTtsImporter.validateSafeTemplate(profile)
+        TtsRemoteProviderType.LEGADO_HTTP_TEMPLATE -> {
+            LegadoHttpTtsImporter.validateSafeTemplate(profile)
+                ?: validateSecretHeaderValue(
+                    providerType = TtsRemoteProviderType.LEGADO_HTTP_TEMPLATE,
+                    rawValue = secretStore.getSecret(TtsSecretStore.KEY_LEGADO_AUTH_HEADER),
+                )
+        }
     }
 
     override fun checkRuntimeGuardrails(profile: TtsRemoteProfile, pendingChars: Int): String? {
@@ -634,9 +668,18 @@ class OkHttpTtsRemoteSynthesizer(
                 isFastCircuitBreak = true,
             )
         }
-        val httpRequest = buildHttpRequest(request, cleanText)
+        val httpRequest = runCatching { buildHttpRequest(request, cleanText) }
+            .getOrElse {
+                // Deliberately omit raw exception messages because OkHttp header checks can echo
+                // non-Authorization secret headers (e.g., `Ocp-Apim-Subscription-Key`).
+                return TtsSynthesisResult.Failure(
+                    reason = "远程语音请求头或参数格式无效，请检查接口地址、密钥（仅支持可见 ASCII 字符）与模板配置",
+                    isAuthOrConfigError = true,
+                    isFastCircuitBreak = true,
+                )
+            }
             ?: return TtsSynthesisResult.Failure(
-                reason = "远程语音请求构造失败，请检查地址与参数",
+                reason = "远程语音请求构造失败，请检查地址、密钥（仅支持可见 ASCII 字符）与模板参数",
                 isAuthOrConfigError = true,
                 isFastCircuitBreak = true,
             )
@@ -692,10 +735,11 @@ class OkHttpTtsRemoteSynthesizer(
             .url(url)
             .header("Accept", "audio/*")
             .header("User-Agent", USER_AGENT)
-            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
 
-        val apiKey = secretStore.getSecret(TtsSecretStore.KEY_OPENAI_API_KEY)
-        if (apiKey.isNotBlank()) {
+        val apiKey = secretStore.getSecret(TtsSecretStore.KEY_OPENAI_API_KEY).trim()
+        if (apiKey.isNotEmpty()) {
+            if (!isValidHttpHeaderValue(apiKey)) return null
             builder.header("Authorization", "Bearer $apiKey")
         }
         return builder.build()
@@ -708,8 +752,8 @@ class OkHttpTtsRemoteSynthesizer(
     ): Request? {
         val region = sanitizeAzureRegion(profile.azureRegion)
         if (region.isEmpty()) return null
-        val subscriptionKey = secretStore.getSecret(TtsSecretStore.KEY_AZURE_SUBSCRIPTION_KEY)
-        if (subscriptionKey.isBlank()) return null
+        val subscriptionKey = secretStore.getSecret(TtsSecretStore.KEY_AZURE_SUBSCRIPTION_KEY).trim()
+        if (subscriptionKey.isEmpty() || !isValidHttpHeaderValue(subscriptionKey)) return null
 
         val endpoint = "https://$region.tts.speech.microsoft.com/cognitiveservices/v1"
         val ssml = AzureSsmlBuilder.build(
@@ -725,7 +769,7 @@ class OkHttpTtsRemoteSynthesizer(
             .header("Ocp-Apim-Subscription-Key", subscriptionKey)
             .header("X-Microsoft-OutputFormat", "audio-24khz-48kbitrate-mono-mp3")
             .header("User-Agent", USER_AGENT)
-            .post(ssml.toRequestBody("application/ssml+xml; charset=utf-8".toMediaType()))
+            .post(ssml.toRequestBody(SSML_MEDIA_TYPE))
             .build()
     }
 
@@ -753,31 +797,35 @@ class OkHttpTtsRemoteSynthesizer(
         var explicitContentType: String? = null
         val headersJson = profile.legadoHeadersJson.trim()
         if (headersJson.isNotEmpty()) {
-            runCatching { lenientJson.parseToJsonElement(headersJson).jsonObject }.getOrNull()
-                ?.forEach { (k, v) ->
-                    val headerKey = k.trim()
-                    val rawVal = v.jsonPrimitive.contentOrNull.orEmpty()
-                    if (headerKey.isNotEmpty()) {
-                        val renderedVal = LegadoHttpTtsImporter.renderTemplate(
-                            template = rawVal,
-                            text = text,
-                            speechRate = request.speechRate,
-                            pitch = request.pitch,
-                            voice = request.voiceName.ifBlank { profile.legadoVoice },
-                            urlEncodeDefaultSpeakText = false,
-                        )
-                        if (headerKey.equals("Authorization", ignoreCase = true)) {
-                            hasAuthHeader = true
-                        }
-                        if (headerKey.equals("Content-Type", ignoreCase = true)) {
-                            explicitContentType = renderedVal
-                        }
-                        builder.header(headerKey, renderedVal)
-                    }
+            val headersObj = runCatching { lenientJson.parseToJsonElement(headersJson) as? JsonObject }
+                .getOrNull()
+                ?: return null
+            for ((k, v) in headersObj) {
+                val headerKey = k.trim()
+                if (headerKey.isEmpty()) continue
+                if (!isValidHttpHeaderName(headerKey)) return null
+                val rawVal = (v as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val renderedVal = LegadoHttpTtsImporter.renderTemplate(
+                    template = rawVal,
+                    text = text,
+                    speechRate = request.speechRate,
+                    pitch = request.pitch,
+                    voice = request.voiceName.ifBlank { profile.legadoVoice },
+                    urlEncodeDefaultSpeakText = false,
+                )
+                if (!isValidHttpHeaderValue(renderedVal)) return null
+                if (headerKey.equals("Authorization", ignoreCase = true)) {
+                    hasAuthHeader = true
                 }
+                if (headerKey.equals("Content-Type", ignoreCase = true)) {
+                    explicitContentType = renderedVal
+                }
+                builder.header(headerKey, renderedVal)
+            }
         }
-        val secretAuth = secretStore.getSecret(TtsSecretStore.KEY_LEGADO_AUTH_HEADER)
-        if (!hasAuthHeader && secretAuth.isNotBlank()) {
+        val secretAuth = secretStore.getSecret(TtsSecretStore.KEY_LEGADO_AUTH_HEADER).trim()
+        if (!hasAuthHeader && secretAuth.isNotEmpty()) {
+            if (!isValidHttpHeaderValue(secretAuth)) return null
             builder.header("Authorization", secretAuth)
         }
 
@@ -790,9 +838,16 @@ class OkHttpTtsRemoteSynthesizer(
                 voice = request.voiceName.ifBlank { profile.legadoVoice },
                 urlEncodeDefaultSpeakText = false,
             )
-            val bodyMediaType = (explicitContentType
-                ?: if (renderedBody.trimStart().startsWith("{")) "application/json; charset=utf-8" else "text/plain; charset=utf-8")
-                .toMediaType()
+            val fallbackMediaType = if (renderedBody.trimStart().startsWith("{")) {
+                JSON_MEDIA_TYPE
+            } else {
+                TEXT_PLAIN_MEDIA_TYPE
+            }
+            val bodyMediaType = explicitContentType
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.toMediaTypeOrNull()
+                ?: fallbackMediaType
             builder.post(renderedBody.toRequestBody(bodyMediaType))
         } else {
             builder.get()
@@ -876,6 +931,46 @@ class OkHttpTtsRemoteSynthesizer(
 
     companion object {
         private const val USER_AGENT = "Wenku8AndroidV2-TTS/1.0"
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val SSML_MEDIA_TYPE = "application/ssml+xml; charset=utf-8".toMediaType()
+        private val TEXT_PLAIN_MEDIA_TYPE = "text/plain; charset=utf-8".toMediaType()
+
+        /**
+         * Matches OkHttp's strict HTTP header name constraint (`0x21..0x7E`, no whitespace,
+         * control chars, colons, or non-ASCII chars).
+         */
+        internal fun isValidHttpHeaderName(name: String): Boolean =
+            name.isNotEmpty() && name.all { ch -> ch in '\u0021'..'\u007e' && ch != ':' }
+
+        /**
+         * Matches OkHttp's strict HTTP header value constraint (`\t` or `0x20..0x7E`, rejecting
+         * CR/LF, control chars, zero-width chars, and non-ASCII characters).
+         */
+        internal fun isValidHttpHeaderValue(value: String): Boolean =
+            value.all { ch -> ch == '\t' || ch in '\u0020'..'\u007e' }
+
+        /**
+         * Validates user-supplied remote TTS secrets before storing or attaching them to HTTP
+         * headers. Deliberately never echoes [rawValue] in the returned error message.
+         */
+        internal fun validateSecretHeaderValue(
+            providerType: TtsRemoteProviderType,
+            rawValue: String,
+        ): String? {
+            val trimmed = rawValue.trim()
+            if (trimmed.isEmpty()) return null
+            if (!isValidHttpHeaderValue(trimmed)) {
+                return when (providerType) {
+                    TtsRemoteProviderType.OPENAI_COMPATIBLE ->
+                        "OpenAI API 密钥格式无效：仅支持可见 ASCII 英文字符与符号，不能包含中文、换行或控制字符，请重新粘贴"
+                    TtsRemoteProviderType.AZURE_SPEECH_F0 ->
+                        "Azure 订阅密钥格式无效：仅支持可见 ASCII 英文字符与符号，不能包含中文、换行或控制字符，请重新粘贴"
+                    TtsRemoteProviderType.LEGADO_HTTP_TEMPLATE ->
+                        "Authorization 请求头格式无效：仅支持可见 ASCII 字符，不能包含中文、换行或控制字符，请重新粘贴"
+                }
+            }
+            return null
+        }
 
         internal fun sanitizeAzureRegion(raw: String): String =
             raw.trim().lowercase(Locale.ROOT).filter { it in 'a'..'z' || it in '0'..'9' || it == '-' }

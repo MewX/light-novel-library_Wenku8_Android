@@ -70,6 +70,7 @@ import kotlinx.coroutines.launch
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.tts.LegadoHttpTtsImporter
+import org.mewx.wenku8.tts.OkHttpTtsRemoteSynthesizer
 import org.mewx.wenku8.tts.TtsBackendType
 import org.mewx.wenku8.tts.TtsPronunciationRule
 import org.mewx.wenku8.tts.TtsPronunciationRuleCodec
@@ -647,10 +648,20 @@ private fun TtsRemoteSecretAndTestCard(
                         FilledTonalButton(
                             enabled = pendingSecretInput.trim().isNotEmpty(),
                             onClick = {
-                                secretStore.putSecret(secretKeyId, pendingSecretInput.trim())
-                                pendingSecretInput = ""
-                                onSecretMutated()
-                                onFeedback("密钥已安全加密保存至本机 Keystore")
+                                val trimmedSecret = pendingSecretInput.trim()
+                                val validationError = OkHttpTtsRemoteSynthesizer.validateSecretHeaderValue(
+                                    providerType = profile.providerType,
+                                    rawValue = trimmedSecret,
+                                )
+                                if (validationError != null) {
+                                    testResultMessage = validationError
+                                    onFeedback(validationError)
+                                } else {
+                                    secretStore.putSecret(secretKeyId, trimmedSecret)
+                                    pendingSecretInput = ""
+                                    onSecretMutated()
+                                    onFeedback("密钥已安全加密保存至本机 Keystore")
+                                }
                             },
                             modifier = Modifier.testTag(TtsSettingsTestTags.REMOTE_API_KEY_SAVE_BUTTON),
                         ) {

@@ -798,4 +798,224 @@ class TtsRemoteAudioAndCacheTest {
         assertEquals(0L, cache.inspectStats().totalBytes)
         assertTrue(cacheDir.listFiles().orEmpty().isEmpty())
     }
+
+    @Test
+    fun legadoTemplateRegex_escapesClosingBracesForAndroidIcu_andValidatesMultiPlaceholderUrls() {
+        fun hasUnescapedClosingBraceOutsideCharClassOrQuantifier(pattern: String): Boolean {
+            var i = 0
+            var inCharClass = false
+            while (i < pattern.length) {
+                val ch = pattern[i]
+                if (ch == '\\') {
+                    i += 2
+                    continue
+                }
+                if (inCharClass) {
+                    if (ch == ']') inCharClass = false
+                    i++
+                    continue
+                }
+                when (ch) {
+                    '[' -> {
+                        inCharClass = true
+                        i++
+                    }
+                    '{' -> {
+                        val closeIdx = pattern.indexOf('}', i + 1)
+                        val body = if (closeIdx > i) pattern.substring(i + 1, closeIdx) else ""
+                        val isQuantifier = body.matches(Regex("\\d+(?:,\\d*)?"))
+                        if (isQuantifier && closeIdx > i) {
+                            i = closeIdx + 1
+                        } else {
+                            return true
+                        }
+                    }
+                    '}' -> return true
+                    else -> i++
+                }
+            }
+            return false
+        }
+
+        // Self-check: our ICU validator catches the exact v2.3.2 unescaped `}}` crash pattern.
+        assertTrue(hasUnescapedClosingBraceOutsideCharClassOrQuantifier("\\{\\{[^}]+}}"))
+        assertFalse(
+            "Legado template placeholder regex must escape literal braces for Android ICU",
+            hasUnescapedClosingBraceOutsideCharClassOrQuantifier(
+                LegadoHttpTtsImporter.LEGADO_TEMPLATE_PLACEHOLDER_REGEX.pattern,
+            ),
+        )
+
+        val validProfile = TtsRemoteProfile(
+            providerType = TtsRemoteProviderType.LEGADO_HTTP_TEMPLATE,
+            displayName = "ICU 安全模板",
+            legadoUrlTemplate = "https://tts.example.com/speak?text={{speakText}}&speed={{speakSpeed}}&voice={{voice}}",
+            legadoMethod = "GET",
+        )
+        assertNull(LegadoHttpTtsImporter.validateSafeTemplate(validProfile))
+
+        val invalidSchemeProfile = validProfile.copy(
+            legadoUrlTemplate = "ftp://tts.example.com/speak?text={{speakText}}",
+        )
+        assertNotNull(LegadoHttpTtsImporter.validateSafeTemplate(invalidSchemeProfile))
+
+        // Re-entering TTS Settings invokes `ExoPlayerAudioSpeechAdapter.initializeConfigured` directly.
+        val remoteAdapter = ExoPlayerAudioSpeechAdapter(
+            synthesizer = OkHttpTtsRemoteSynthesizer(OkHttpClient(), InMemoryTtsSecretStore()),
+            diskCache = TtsAudioDiskLruCache(tempFolder.newFolder("legado_icu_init")),
+            audioPlayer = object : TtsFileAudioPlayer {
+                override fun playFile(
+                    file: File,
+                    utteranceId: String,
+                    playbackSpeed: Float,
+                    playbackPitch: Float,
+                    onStarted: (String) -> Unit,
+                    onCompleted: (String) -> Unit,
+                    onError: (String, String?) -> Unit,
+                ) = Unit
+                override fun stop() = Unit
+                override fun release() = Unit
+            },
+            ioDispatcher = Dispatchers.IO,
+        )
+        var initResult: TtsInitResult? = null
+        remoteAdapter.initializeConfigured(
+            appLanguage = Wenku8API.AppLanguage.SC,
+            config = TtsPlaybackConfig(
+                backendType = TtsBackendType.FREE_REMOTE_OR_SELF_HOSTED,
+                remoteProfile = validProfile,
+            ),
+            onInitialized = { initResult = it },
+            onUtteranceStarted = {},
+            onUtteranceDone = {},
+            onUtteranceError = {},
+        )
+        assertTrue(requireNotNull(initResult).success)
+        remoteAdapter.shutdown()
+    }
+
+    @Test
+    fun remoteHeaderValidation_rejectsNonAsciiAndControlCharsWithoutLeakingSecrets_andFallsBackBadMediaType() =
+        runBlocking {
+            // 1. OpenAI API Key with Chinese / newline chars fails cleanly without crashing or echoing secret.
+            val poisonedOpenAiKey = "sk-中文剪贴板-secret-9981"
+            val openAiSynth = OkHttpTtsRemoteSynthesizer(
+                callFactory = OkHttpClient(),
+                secretStore = InMemoryTtsSecretStore(
+                    mapOf(TtsSecretStore.KEY_OPENAI_API_KEY to poisonedOpenAiKey),
+                ),
+            )
+            val openAiProfile = TtsRemotePresets.kokoroCuteFemalePreset()
+            val openAiValidationError = openAiSynth.validateProfile(openAiProfile)
+            assertNotNull(openAiValidationError)
+            assertFalse("Error must never echo raw API key", openAiValidationError!!.contains(poisonedOpenAiKey))
+
+            val openAiResult = openAiSynth.synthesize(
+                TtsSynthesisRequest("测试", "zf_xiaoyi", 1.0f, 1.0f, TtsSpeechRole.NARRATION, Wenku8API.AppLanguage.SC, openAiProfile),
+            )
+            assertTrue(openAiResult is TtsSynthesisResult.Failure)
+            val openAiFailure = openAiResult as TtsSynthesisResult.Failure
+            assertTrue(openAiFailure.isAuthOrConfigError)
+            assertTrue(openAiFailure.isFastCircuitBreak)
+            assertFalse("Failure reason must never echo raw API key", openAiFailure.reason.contains(poisonedOpenAiKey))
+
+            // 2. Azure subscription key with Chinese / CR+LF / zero-width space fails cleanly without leaking secret.
+            val poisonedAzureKeys = listOf(
+                "azure-中文粘贴密钥-super-secret",
+                "azure-key-part1\r\nX-Injected: bad",
+                "azure-key\u200Bzero-width-secret",
+            )
+            for (poisonedKey in poisonedAzureKeys) {
+                val azureSynth = OkHttpTtsRemoteSynthesizer(
+                    callFactory = OkHttpClient(),
+                    secretStore = InMemoryTtsSecretStore(
+                        mapOf(TtsSecretStore.KEY_AZURE_SUBSCRIPTION_KEY to poisonedKey),
+                    ),
+                )
+                val azureProfile = TtsRemotePresets.azureF0CuteXiaoyiPreset()
+                val err = azureSynth.validateProfile(azureProfile)
+                assertNotNull("Invalid Azure key must fail validateProfile", err)
+                assertFalse("Validation error must never leak raw Azure key", err!!.contains(poisonedKey))
+
+                val res = azureSynth.synthesize(
+                    TtsSynthesisRequest("测试", "zh-CN-XiaoyiNeural", 1.0f, 1.0f, TtsSpeechRole.NARRATION, Wenku8API.AppLanguage.SC, azureProfile),
+                )
+                assertTrue(res is TtsSynthesisResult.Failure)
+                val failure = res as TtsSynthesisResult.Failure
+                assertTrue(failure.isAuthOrConfigError)
+                assertTrue(failure.isFastCircuitBreak)
+                assertFalse("Failure reason must never leak raw Azure key", failure.reason.contains(poisonedKey))
+            }
+
+            // 3. Legado invalid headersJson (non-ASCII name/value, non-primitive, bad JSON) & poisoned auth secret.
+            val baseLegado = TtsRemoteProfile(
+                providerType = TtsRemoteProviderType.LEGADO_HTTP_TEMPLATE,
+                legadoUrlTemplate = "https://tts.example.com/api?text={{speakText}}",
+                legadoMethod = "POST",
+                legadoBodyTemplate = """{"text":"{{speakTextJsonEscaped}}"}""",
+            )
+            assertNotNull(
+                LegadoHttpTtsImporter.validateSafeTemplate(baseLegado.copy(legadoHeadersJson = "not-json")),
+            )
+            assertNotNull(
+                LegadoHttpTtsImporter.validateSafeTemplate(baseLegado.copy(legadoHeadersJson = """{"非法头":"ok"}""")),
+            )
+            val poisonedHeaderSecret = "Bearer 中文秘密令牌-777"
+            val headerValErr = LegadoHttpTtsImporter.validateSafeTemplate(
+                baseLegado.copy(legadoHeadersJson = """{"Authorization":"$poisonedHeaderSecret"}"""),
+            )
+            assertNotNull(headerValErr)
+            assertFalse("Header validation error must never leak secret value", headerValErr!!.contains(poisonedHeaderSecret))
+            assertNotNull(
+                LegadoHttpTtsImporter.validateSafeTemplate(baseLegado.copy(legadoHeadersJson = """{"X-Bad":{"nested":1}}""")),
+            )
+
+            val poisonedLegadoAuth = "Bearer 非法中文鉴权-888"
+            val legadoAuthSynth = OkHttpTtsRemoteSynthesizer(
+                callFactory = OkHttpClient(),
+                secretStore = InMemoryTtsSecretStore(
+                    mapOf(TtsSecretStore.KEY_LEGADO_AUTH_HEADER to poisonedLegadoAuth),
+                ),
+            )
+            val legadoAuthErr = legadoAuthSynth.validateProfile(baseLegado)
+            assertNotNull(legadoAuthErr)
+            assertFalse(legadoAuthErr!!.contains(poisonedLegadoAuth))
+
+            // 4. Legado runtime-rendered non-ASCII header (`{{speakText}}` placed in header) fails cleanly without crash.
+            val runtimeNonAsciiHeaderProfile = baseLegado.copy(
+                legadoHeadersJson = """{"X-Speech-Text":"{{speakText}}"}""",
+            )
+            val cleanSynth = OkHttpTtsRemoteSynthesizer(OkHttpClient(), InMemoryTtsSecretStore())
+            val runtimeHeaderRes = cleanSynth.synthesize(
+                TtsSynthesisRequest("中文朗读内容", "v1", 1.0f, 1.0f, TtsSpeechRole.NARRATION, Wenku8API.AppLanguage.SC, runtimeNonAsciiHeaderProfile),
+            )
+            assertTrue(runtimeHeaderRes is TtsSynthesisResult.Failure)
+            assertTrue((runtimeHeaderRes as TtsSynthesisResult.Failure).isAuthOrConfigError)
+            assertTrue(runtimeHeaderRes.isFastCircuitBreak)
+
+            // 5. Malformed Content-Type in Legado headersJson falls back cleanly via `toMediaTypeOrNull()`.
+            val fakeAudio = byteArrayOf(0x49, 0x44, 0x33, 0x03, 0x00, 0x01, 0x02, 0x03)
+            MockWebServer().use { server ->
+                server.start(InetAddress.getByName("127.0.0.1"), 0)
+                server.enqueue(
+                    MockResponse.Builder()
+                        .code(200)
+                        .addHeader("Content-Type", "audio/mpeg")
+                        .body(Buffer().write(fakeAudio))
+                        .build(),
+                )
+                val badContentTypeProfile = baseLegado.copy(
+                    legadoUrlTemplate = "http://127.0.0.1:${server.port}/tts",
+                    legadoHeadersJson = """{"Content-Type":"not-a-valid-media-type;;;"}""",
+                    legadoBodyTemplate = """{"text":"{{speakTextJsonEscaped}}"}""",
+                )
+                val res = cleanSynth.synthesize(
+                    TtsSynthesisRequest("合法文本", "v1", 1.0f, 1.0f, TtsSpeechRole.NARRATION, Wenku8API.AppLanguage.SC, badContentTypeProfile),
+                )
+                assertTrue("Malformed Content-Type must fall back instead of throwing", res is TtsSynthesisResult.Success)
+                val recorded = server.takeRequest()
+                assertEquals("POST", recorded.method)
+                assertTrue(recorded.body?.utf8().orEmpty().contains("合法文本"))
+            }
+        }
 }

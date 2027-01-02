@@ -23,13 +23,16 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.mewx.wenku8.api.Wenku8API
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
+import org.mewx.wenku8.tts.ExoPlayerAudioSpeechAdapter
 import org.mewx.wenku8.tts.InMemoryTtsRemoteUsageTracker
 import org.mewx.wenku8.tts.InMemoryTtsSecretStore
 import org.mewx.wenku8.tts.KnownTtsEngineCatalog
+import org.mewx.wenku8.tts.OkHttpTtsRemoteSynthesizer
 import org.mewx.wenku8.tts.TtsAudioDiskLruCache
 import org.mewx.wenku8.tts.TtsBackendType
 import org.mewx.wenku8.tts.TtsDiagnosticReason
 import org.mewx.wenku8.tts.TtsEngineDescriptor
+import org.mewx.wenku8.tts.TtsFileAudioPlayer
 import org.mewx.wenku8.tts.TtsGuidanceAction
 import org.mewx.wenku8.tts.TtsInitResult
 import org.mewx.wenku8.tts.TtsMediaSkipAction
@@ -872,6 +875,101 @@ class TtsSettingsScreenTest {
 
             assertEquals(0L, audioCache.totalSizeBytes())
             composeTestRule.onNodeWithText("当前无语音合成缓存", substring = true).assertIsDisplayed()
+        } finally {
+            tempCacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun ttsSettings_rejectsNonAsciiApiKeyOnSaveAndReopensSavedLegadoProfileWithoutCrashing() {
+        val secretStore = InMemoryTtsSecretStore()
+        val tempCacheDir = kotlin.io.path.createTempDirectory("tts_settings_legado_reopen").toFile()
+        try {
+            val realSynthesizer = OkHttpTtsRemoteSynthesizer(
+                callFactory = okhttp3.OkHttpClient(),
+                secretStore = secretStore,
+            )
+            val realRemoteAdapter = ExoPlayerAudioSpeechAdapter(
+                synthesizer = realSynthesizer,
+                diskCache = TtsAudioDiskLruCache(tempCacheDir),
+                audioPlayer = object : TtsFileAudioPlayer {
+                    override fun playFile(
+                        file: java.io.File,
+                        utteranceId: String,
+                        playbackSpeed: Float,
+                        playbackPitch: Float,
+                        onStarted: (String) -> Unit,
+                        onCompleted: (String) -> Unit,
+                        onError: (String, String?) -> Unit,
+                    ) = Unit
+                    override fun stop() = Unit
+                    override fun release() = Unit
+                },
+            )
+            val savedLegadoProfile = TtsRemoteProfile(
+                providerType = TtsRemoteProviderType.LEGADO_HTTP_TEMPLATE,
+                displayName = "自定义 Legado 语音",
+                legadoUrlTemplate = "https://tts.example.com/speak?text={{speakText}}&speed={{speakSpeed}}",
+                legadoMethod = "GET",
+            )
+            var prefs by mutableStateOf(
+                Wenku8UserPreferences(
+                    ttsBackendType = TtsBackendType.FREE_REMOTE_OR_SELF_HOSTED,
+                    ttsRemoteProfileJson = TtsRemoteProfileCodec.encode(savedLegadoProfile),
+                ),
+            )
+
+            composeTestRule.setContent {
+                Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                    TtsSettingsBody(
+                        preferences = prefs,
+                        horizontalPadding = 16.dp,
+                        isPlayStoreChannel = false,
+                        ttsPreferencesActions = TtsPreferencesActions(
+                            onRemoteProfileChanged = {
+                                prefs = prefs.copy(ttsRemoteProfileJson = TtsRemoteProfileCodec.encode(it))
+                            },
+                        ),
+                        speechEngineAdapterFactory = { realRemoteAdapter },
+                        installedEnginesProvider = { emptyList() },
+                        secretStore = secretStore,
+                        remoteSynthesizer = realSynthesizer,
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            // Reopening TTS Settings with a saved Legado profile succeeds cleanly (no Android ICU regex crash).
+            composeTestRule.onNodeWithText("自定义 Legado 语音", substring = true).assertExists()
+
+            // Switch to Azure F0 and try saving a poisoned non-ASCII key -> rejected cleanly before hitting secretStore.
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(TtsSettingsTestTags.REMOTE_PROVIDER_AZURE_CHIP))
+            composeTestRule.onNodeWithTag(TtsSettingsTestTags.REMOTE_PROVIDER_AZURE_CHIP).performClick()
+            composeTestRule.waitForIdle()
+
+            val poisonedKey = "误粘贴的中文密钥-secret-123"
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(TtsSettingsTestTags.REMOTE_API_KEY_FIELD))
+            composeTestRule.onNodeWithTag(TtsSettingsTestTags.REMOTE_API_KEY_FIELD).performTextInput(poisonedKey)
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(TtsSettingsTestTags.REMOTE_API_KEY_SAVE_BUTTON))
+            composeTestRule.onNodeWithTag(TtsSettingsTestTags.REMOTE_API_KEY_SAVE_BUTTON).performClick()
+            composeTestRule.waitForIdle()
+
+            assertFalse(
+                "Invalid non-ASCII secret must not be saved into Keystore",
+                secretStore.hasSecret(TtsSecretStore.KEY_AZURE_SUBSCRIPTION_KEY),
+            )
+            composeTestRule.onNodeWithTag(ProfileStudioTestTags.SUBSCREEN_LIST)
+                .performScrollToNode(hasTestTag(TtsSettingsTestTags.REMOTE_TEST_RESULT_TEXT))
+            val resultNode = composeTestRule.onNodeWithTag(TtsSettingsTestTags.REMOTE_TEST_RESULT_TEXT)
+                .assertIsDisplayed()
+                .fetchSemanticsNode()
+            val resultText = resultNode.config.toString()
+            assertTrue("Expected ASCII validation hint in $resultText", resultText.contains("ASCII"))
+            assertFalse("Validation error must never echo raw secret", resultText.contains(poisonedKey))
+            realRemoteAdapter.shutdown()
         } finally {
             tempCacheDir.deleteRecursively()
         }
