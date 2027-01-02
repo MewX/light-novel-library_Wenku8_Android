@@ -468,9 +468,33 @@ class NovelDetailBannerAdHolder internal constructor(
         phase = BannerAdLoadPhase.Collapsed
     }
 
+    /**
+     * Marks this holder disposed immediately (using plain non-snapshot fields) and posts actual
+     * Compose state clearing, `ViewGroup.removeView()`, and `AdView.destroy()` onto the next Main
+     * Looper turn so active Compose compositions / `SubcomposeLayout` passes never see re-entrant
+     * View hierarchy detachment (`#292`).
+     */
+    internal fun scheduleDeferredDestroy(
+        markDisposed: Boolean = true,
+        recycleIfUnimpressed: Boolean = false,
+    ) {
+        if (markDisposed) {
+            isDisposed = true
+        }
+        loadInProgress = false
+        postDeferredMainThreadTeardown {
+            destroy(
+                markDisposed = markDisposed,
+                recycleIfUnimpressed = recycleIfUnimpressed,
+                deferViewTeardown = false,
+            )
+        }
+    }
+
     internal fun destroy(
         markDisposed: Boolean = false,
         recycleIfUnimpressed: Boolean = false,
+        deferViewTeardown: Boolean = false,
     ) {
         if (markDisposed) {
             isDisposed = true
@@ -488,6 +512,8 @@ class NovelDetailBannerAdHolder internal constructor(
             savedWidthDp > 0
         hasRecordedImpression = false
 
+        val shouldDeferView = deferViewTeardown || existing?.parent != null
+
         if (shouldRecycle) {
             runCatching { existingBanner.adEventCallback = null }
             if (existing != null) {
@@ -499,10 +525,7 @@ class NovelDetailBannerAdHolder internal constructor(
                 bannerAd = existingBanner,
             )
             if (existing != null) {
-                runCatching {
-                    (existing.parent as? ViewGroup)?.removeView(existing)
-                    existing.destroy()
-                }
+                teardownAdView(existing, defer = shouldDeferView)
             }
             return
         }
@@ -511,12 +534,24 @@ class NovelDetailBannerAdHolder internal constructor(
             runCatching { existingBanner.adEventCallback = null }
         }
         if (existing != null) {
-            runCatching {
-                (existing.parent as? ViewGroup)?.removeView(existing)
-                existing.destroy()
-            }
+            teardownAdView(existing, defer = shouldDeferView)
         } else if (existingBanner != null) {
             runCatching { existingBanner.destroy() }
+        }
+    }
+
+    private fun teardownAdView(view: AdView, defer: Boolean) {
+        val action = {
+            runCatching {
+                (view.parent as? ViewGroup)?.removeView(view)
+                view.destroy()
+            }
+            Unit
+        }
+        if (defer) {
+            postDeferredMainThreadTeardown(action)
+        } else {
+            action()
         }
     }
 }
@@ -647,7 +682,7 @@ fun rememberNovelDetailBannerAdHolder(
 
     DisposableEffect(holder) {
         onDispose {
-            holder.destroy(markDisposed = true, recycleIfUnimpressed = true)
+            holder.scheduleDeferredDestroy(markDisposed = true, recycleIfUnimpressed = true)
         }
     }
 
@@ -818,7 +853,7 @@ class DiscoveryFeedInlineAdPool internal constructor(
         while (holders.size > limit) {
             val eldest = holders.entries.iterator().next()
             holders.remove(eldest.key)
-            eldest.value.destroy(markDisposed = true, recycleIfUnimpressed = true)
+            eldest.value.scheduleDeferredDestroy(markDisposed = true, recycleIfUnimpressed = true)
         }
     }
 
@@ -828,7 +863,7 @@ class DiscoveryFeedInlineAdPool internal constructor(
         val snapshot = holders.values.toList()
         holders.clear()
         latchedDecisions.clear()
-        snapshot.forEach { it.destroy(markDisposed = true) }
+        snapshot.forEach { it.scheduleDeferredDestroy(markDisposed = true) }
     }
 
     companion object {
@@ -1217,6 +1252,22 @@ internal fun hasActiveInternetCapability(context: Context): Boolean {
 private const val AD_LOG_TAG = "ServerSupportAd"
 
 private val mainThreadHandler by lazy { Handler(Looper.getMainLooper()) }
+
+internal var deferredAdTeardownPoster: ((() -> Unit) -> Unit)? = null
+
+/**
+ * Always schedules [action] on a subsequent Main Looper message turn (never synchronously on the
+ * current stack) so `ViewGroup.removeView()` / `AdView.destroy()` cannot re-enter an active
+ * Compose composition or `SubcomposeLayout` measure pass (`#292`).
+ */
+internal fun postDeferredMainThreadTeardown(action: () -> Unit) {
+    val override = deferredAdTeardownPoster
+    if (override != null) {
+        override(action)
+    } else {
+        mainThreadHandler.post(action)
+    }
+}
 
 internal inline fun runOnMainThread(crossinline action: () -> Unit) {
     if (Looper.myLooper() == Looper.getMainLooper()) {

@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Looper
 import android.view.View
+import android.widget.FrameLayout
 import androidx.test.core.app.ApplicationProvider
 import com.google.android.libraries.ads.mobile.sdk.banner.AdSize
 import com.google.android.libraries.ads.mobile.sdk.banner.AdView
@@ -68,11 +69,13 @@ class ServerSupportBannerPreloaderTest {
         ServerSupportBannerPreloader.isDebugBuildProvider = { false }
         ServerSupportBannerPreloader.monotonicTimeMsProvider = { fakeMonoClockMs }
         testBindPreloadedAdAction = null
+        deferredAdTeardownPoster = null
     }
 
     @After
     fun tearDown() {
         testBindPreloadedAdAction = null
+        deferredAdTeardownPoster = null
         GoogleServicesHelper.resetForTests()
         ServerSupportBannerPreloader.resetForTests()
         ServerSupportAdInitializer.resetForTests()
@@ -770,6 +773,132 @@ class ServerSupportBannerPreloaderTest {
         assertTrue(initLatch.await(5, TimeUnit.SECONDS))
         assertTrue(ServerSupportAdInitializer.hasStartedInitialization)
         assertEquals(1, initCalls)
+    }
+
+    @Test
+    fun discoveryFeedInlineAdPool_lruEvictionDefersViewRemovalAndDestroyOutOfComposeSubcomposition() = runBlocking {
+        val placement = InlineBannerPlacement.DISCOVERY_FEED_INLINE
+        val preloadId = ServerSupportBannerPreloader.preloadIdFor(placement)
+        ServerSupportBannerPreloader.ensurePreloading(
+            context = appContext,
+            placement = placement,
+            availableWidthDp = 380,
+            canRequestAds = true,
+        )
+
+        val ad0 = FakeBannerAd(ServerSupportAdConstants.PRODUCTION_DISCOVERY_FEED_BANNER_AD_UNIT_ID)
+        val ad1 = FakeBannerAd(ServerSupportAdConstants.PRODUCTION_DISCOVERY_FEED_BANNER_AD_UNIT_ID)
+        val ad2 = FakeBannerAd(ServerSupportAdConstants.PRODUCTION_DISCOVERY_FEED_BANNER_AD_UNIT_ID)
+        val ad3 = FakeBannerAd(ServerSupportAdConstants.PRODUCTION_DISCOVERY_FEED_BANNER_AD_UNIT_ID)
+        fakeClient.enqueueAd(preloadId, ad0)
+        fakeClient.enqueueAd(preloadId, ad1)
+        fakeClient.enqueueAd(preloadId, ad2)
+        fakeClient.enqueueAd(preloadId, ad3)
+
+        val viewsByAd = mapOf(
+            ad0 to AdView(activity),
+            ad1 to AdView(activity),
+            ad2 to AdView(activity),
+            ad3 to AdView(activity),
+        )
+        testBindPreloadedAdAction = { _, _, ad -> viewsByAd[ad] }
+
+        val pool = DiscoveryFeedInlineAdPool(
+            initialPhase = BannerAdLoadPhase.Loading,
+            maxCachedSlots = 2,
+        )
+        assertTrue(pool.resolveOrLatchPaginationAd("lastUpdate_slot_0", activity, 380, canRequestAds = true))
+        assertTrue(pool.resolveOrLatchPaginationAd("lastUpdate_slot_1", activity, 380, canRequestAds = true))
+
+        val holder0 = requireNotNull(pool.getOrNull("lastUpdate_slot_0"))
+        val holder1 = requireNotNull(pool.getOrNull("lastUpdate_slot_1"))
+        val adView0 = requireNotNull(holder0.adView)
+        val adView1 = requireNotNull(holder1.adView)
+
+        // Simulate Compose's AndroidViewHolder hosting the live AdViews during subcomposition.
+        val parent0 = FrameLayout(activity).also { it.addView(adView0) }
+        val parent1 = FrameLayout(activity).also { it.addView(adView1) }
+        // Mark slot 1 as impressed so we test BOTH unimpressed recycle (slot 0) and impressed destroy (slot 1).
+        ad1.adEventCallback?.onAdImpression()
+        assertTrue(holder1.hasRecordedImpression)
+
+        // Adding slot 2 exceeds maxCachedSlots=2 and evicts slot 0 synchronously from the map,
+        // while deferring ViewGroup.removeView() / AdView.destroy() / snapshot adView=null!
+        assertTrue(pool.resolveOrLatchPaginationAd("lastUpdate_slot_2", activity, 380, canRequestAds = true))
+        assertEquals(setOf("lastUpdate_slot_1", "lastUpdate_slot_2"), pool.activeSlotKeys())
+        assertTrue("Evicted holder must immediately be marked disposed", holder0.isDisposed)
+        assertSame(
+            "Evicted AdView must NOT be detached from its parent ViewGroup synchronously during subcomposition",
+            parent0,
+            adView0.parent,
+        )
+        assertSame(
+            "Evicted holder.adView snapshot state must NOT be mutated synchronously during subcomposition",
+            adView0,
+            holder0.adView,
+        )
+
+        // Draining Main Looper (post-composition) detaches AdView, clears holder.adView, and recycles unimpressed ad0!
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertNull("AdView must be detached after Main Looper drains", adView0.parent)
+        assertNull("holder.adView must be cleared after Main Looper drains", holder0.adView)
+        assertFalse("Unimpressed ad0 should be recycled rather than destroyed", ad0.destroyed)
+        assertEquals(2, ServerSupportBannerPreloader.readyCount(placement)) // ad3 (preloaded) + ad0 (recycled)
+
+        // Adding slot 3 evicts impressed slot 1: again deferred until Main Looper drains, and NOT recycled.
+        assertTrue(pool.resolveOrLatchPaginationAd("lastUpdate_slot_3", activity, 380, canRequestAds = true))
+        assertTrue(holder1.isDisposed)
+        assertSame(parent1, adView1.parent)
+        assertSame(adView1, holder1.adView)
+
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertNull(adView1.parent)
+        assertNull(holder1.adView)
+    }
+
+    @Test
+    fun novelDetailBannerAdHolder_scheduleDeferredDestroyAndAttachedParentDestroy_deferViewRemoval() {
+        val holder = NovelDetailBannerAdHolder(
+            initialPhase = BannerAdLoadPhase.Loaded,
+            placement = InlineBannerPlacement.NOVEL_DETAIL_STANDARD,
+        )
+        val bannerAd = FakeBannerAd(ServerSupportAdConstants.PRODUCTION_BANNER_AD_UNIT_ID)
+        val adView = AdView(activity)
+        val parent = FrameLayout(activity).also { it.addView(adView) }
+        holder.boundBannerAd = bannerAd
+        holder.adView = adView
+        holder.loadedWidthDp = 380
+        holder.hasRecordedImpression = true
+
+        // Mirrors DisposableEffect.onDispose in rememberNovelDetailBannerAdHolder when switching novels
+        // in NovelDetailTwoPaneScreen.
+        holder.scheduleDeferredDestroy(markDisposed = true, recycleIfUnimpressed = true)
+        assertTrue(holder.isDisposed)
+        assertSame("DisposableEffect teardown must not detach AdView synchronously", parent, adView.parent)
+        assertSame(adView, holder.adView)
+
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertNull(adView.parent)
+        assertNull(holder.adView)
+
+        // Defense-in-depth: even a direct destroy() with an attached parent defers removeView().
+        val directHolder = NovelDetailBannerAdHolder(
+            initialPhase = BannerAdLoadPhase.Loaded,
+            placement = InlineBannerPlacement.NOVEL_DETAIL_STANDARD,
+        )
+        val directAdView = AdView(activity)
+        val directParent = FrameLayout(activity).also { it.addView(directAdView) }
+        directHolder.adView = directAdView
+        directHolder.destroy(markDisposed = true)
+        assertTrue(directHolder.isDisposed)
+        assertNull(directHolder.adView)
+        assertSame(
+            "Direct destroy() with attached parent must defer removeView() to next Main Looper turn",
+            directParent,
+            directAdView.parent,
+        )
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertNull(directAdView.parent)
     }
 
     private data class RecordedStart(
