@@ -1,17 +1,36 @@
 package org.mewx.wenku8.tts
 
+import android.content.Context
+import android.media.AudioAttributes
+import android.os.Bundle
+import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mewx.wenku8.api.Wenku8API
+import org.mewx.wenku8.ui.reader.AndroidTextToSpeechEngineAdapter
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
 import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class TtsDiscoveryAndFallbackTest {
 
     private fun sampleEngines(): List<TtsEngineDescriptor> = listOf(
@@ -240,5 +259,233 @@ class TtsDiscoveryAndFallbackTest {
         assertTrue(samsungOem.brandLabel.contains("三星"))
         assertTrue(samsungOem.backgroundKeepAliveHint.contains("不受限制"))
         assertTrue(samsungOem.backgroundKeepAliveHint.contains("休眠"))
+    }
+
+    @Test
+    fun androidTtsAdapter_offloadsStopShutdownAndBinderCommandsOffMainThreadInFifoOrder() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val mainThreadId = Thread.currentThread().id
+        val commandExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "test-tts-cmd").apply { isDaemon = true }
+        }
+        val teardownExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "test-tts-teardown").apply { isDaemon = true }
+        }
+        val createdInstances = CopyOnWriteArrayList<FakeBlockingTextToSpeech>()
+
+        try {
+            val adapter = AndroidTextToSpeechEngineAdapter(
+                appContext = context,
+                commandExecutor = commandExecutor,
+                teardownExecutor = teardownExecutor,
+                textToSpeechFactory = { ctx, listener, _ ->
+                    FakeBlockingTextToSpeech(ctx, listener).also { createdInstances.add(it) }
+                },
+            )
+
+            val initLatch = CountDownLatch(1)
+            val initResultRef = AtomicReference<TtsInitResult?>(null)
+            val errorUtterances = CopyOnWriteArrayList<String>()
+
+            adapter.initializeConfigured(
+                appLanguage = Wenku8API.AppLanguage.SC,
+                config = TtsPlaybackConfig(),
+                onInitialized = { result ->
+                    initResultRef.set(result)
+                    initLatch.countDown()
+                },
+                onUtteranceStarted = {},
+                onUtteranceDone = {},
+                onUtteranceError = { errorUtterances.add(it) },
+            )
+
+            // Drain Main Looper ticks while background commandExecutor finishes init config.
+            val deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (initLatch.count > 0 && System.nanoTime() < deadlineNs) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(10)
+            }
+            assertTrue("Adapter initialization should complete cleanly", initLatch.await(1, TimeUnit.SECONDS))
+            assertTrue(requireNotNull(initResultRef.get()).success)
+            val firstTts = createdInstances.single()
+            assertTrue("Post-init language/config Binder calls must run off main thread", firstTts.allCallerThreadIds.none { it == mainThreadId })
+
+            // 1. Block `TextToSpeech.stop()` on a latch to simulate a stalled OEM Binder IPC.
+            //    `adapter.stop()` MUST return on main thread immediately without blocking!
+            val stopEntered = CountDownLatch(1)
+            val releaseStop = CountDownLatch(1)
+            firstTts.blockOnStopEntered = stopEntered
+            firstTts.blockOnStopRelease = releaseStop
+
+            val startNs = System.nanoTime()
+            adapter.stop()
+            val stopReturnMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+            assertTrue("adapter.stop() must return immediately without blocking main thread (took ${stopReturnMs}ms)", stopReturnMs < 500L)
+            assertTrue("Background executor should enter TextToSpeech.stop()", stopEntered.await(3, TimeUnit.SECONDS))
+            assertNotEquals(mainThreadId, firstTts.lastStopThreadId.get())
+
+            // Queue ordered commands behind the stalled stop(), then release the stall.
+            firstTts.recordedEvents.clear()
+            adapter.setSpeechRate(1.25f)
+            adapter.setPitch(1.1f)
+            assertTrue(adapter.speakFlush("第一句测试", "utt_1"))
+            adapter.stop()
+            val shutdownDone = CountDownLatch(1)
+            firstTts.onShutdownComplete = shutdownDone
+
+            // Calling shutdown() while stop() is still blocked must also return immediately!
+            val shutdownStartNs = System.nanoTime()
+            adapter.shutdown()
+            val shutdownReturnMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - shutdownStartNs)
+            assertTrue("adapter.shutdown() must return immediately without blocking main thread", shutdownReturnMs < 500L)
+            assertFalse("speakFlush after shutdown must immediately return false", adapter.speakFlush("已关闭", "utt_after"))
+
+            // Release the stalled Binder stop and confirm FIFO completion + safe shutdown on captured ref.
+            releaseStop.countDown()
+            assertTrue("Captured stale TTS instance must finish shutdown on background thread", shutdownDone.await(3, TimeUnit.SECONDS))
+            assertTrue("Every TextToSpeech Binder call must execute off the main thread", firstTts.allCallerThreadIds.none { it == mainThreadId })
+            assertEquals(1, firstTts.shutdownCount.get())
+            assertTrue("Shutdown must occur last in FIFO order: ${firstTts.recordedEvents}", firstTts.recordedEvents.last() == "shutdown")
+
+            // 2. Re-initialize a fresh instance and verify FIFO speak + async error callback on TextToSpeech.ERROR.
+            val initLatch2 = CountDownLatch(1)
+            adapter.initializeConfigured(
+                appLanguage = Wenku8API.AppLanguage.SC,
+                config = TtsPlaybackConfig(),
+                onInitialized = { initLatch2.countDown() },
+                onUtteranceStarted = {},
+                onUtteranceDone = {},
+                onUtteranceError = { errorUtterances.add(it) },
+            )
+            val deadline2 = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (initLatch2.count > 0 && System.nanoTime() < deadline2) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(10)
+            }
+            assertTrue(initLatch2.await(1, TimeUnit.SECONDS))
+            val secondTts = createdInstances.last()
+            secondTts.recordedEvents.clear()
+            secondTts.nextSpeakResult = TextToSpeech.ERROR
+
+            val speakObserved = CountDownLatch(1)
+            secondTts.onSpeakComplete = speakObserved
+            adapter.setSpeechRate(1.5f)
+            adapter.setPitch(0.95f)
+            assertTrue(adapter.speakFlush("触发错误回调", "utt_err"))
+            assertTrue(speakObserved.await(3, TimeUnit.SECONDS))
+
+            val errorWaitDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+            while (!errorUtterances.contains("utt_err") && System.nanoTime() < errorWaitDeadline) {
+                Thread.sleep(10)
+            }
+            assertTrue("Async speak ERROR must notify onUtteranceError", errorUtterances.contains("utt_err"))
+            assertEquals(listOf("setSpeechRate", "setPitch", "speak:utt_err"), secondTts.recordedEvents)
+
+            val secondShutdownDone = CountDownLatch(1)
+            secondTts.onShutdownComplete = secondShutdownDone
+            adapter.shutdown()
+            assertTrue(secondShutdownDone.await(3, TimeUnit.SECONDS))
+            assertEquals(1, firstTts.shutdownCount.get())
+            assertEquals(1, secondTts.shutdownCount.get())
+        } finally {
+            commandExecutor.shutdownNow()
+            teardownExecutor.shutdownNow()
+        }
+    }
+
+    private class FakeBlockingTextToSpeech(
+        context: Context,
+        listener: OnInitListener,
+    ) : TextToSpeech(context, listener) {
+        val recordedEvents = CopyOnWriteArrayList<String>()
+        val allCallerThreadIds = CopyOnWriteArrayList<Long>()
+        val shutdownCount = AtomicInteger(0)
+        val lastStopThreadId = AtomicReference<Long>(0L)
+        @Volatile var blockOnStopEntered: CountDownLatch? = null
+        @Volatile var blockOnStopRelease: CountDownLatch? = null
+        @Volatile var onShutdownComplete: CountDownLatch? = null
+        @Volatile var onSpeakComplete: CountDownLatch? = null
+        @Volatile var nextSpeakResult: Int = SUCCESS
+        private val stopBlockedOnce = AtomicBoolean(false)
+
+        init {
+            listener.onInit(SUCCESS)
+        }
+
+        private fun recordThread() {
+            allCallerThreadIds.add(Thread.currentThread().id)
+        }
+
+        override fun setLanguage(loc: Locale?): Int {
+            recordThread()
+            return LANG_COUNTRY_AVAILABLE
+        }
+
+        override fun getDefaultEngine(): String {
+            recordThread()
+            return KnownTtsEngineCatalog.GOOGLE_TTS_PACKAGE
+        }
+
+        override fun getVoices(): MutableSet<Voice> {
+            recordThread()
+            return mutableSetOf()
+        }
+
+        override fun setAudioAttributes(audioAttributes: AudioAttributes?): Int {
+            recordThread()
+            return SUCCESS
+        }
+
+        override fun setSpeechRate(speechRate: Float): Int {
+            recordThread()
+            recordedEvents.add("setSpeechRate")
+            return SUCCESS
+        }
+
+        override fun setPitch(pitch: Float): Int {
+            recordThread()
+            recordedEvents.add("setPitch")
+            return SUCCESS
+        }
+
+        override fun setOnUtteranceProgressListener(listener: UtteranceProgressListener?): Int {
+            recordThread()
+            return SUCCESS
+        }
+
+        override fun speak(
+            text: CharSequence?,
+            queueMode: Int,
+            params: Bundle?,
+            utteranceId: String?,
+        ): Int {
+            recordThread()
+            recordedEvents.add("speak:$utteranceId")
+            val result = nextSpeakResult
+            onSpeakComplete?.countDown()
+            return result
+        }
+
+        override fun stop(): Int {
+            recordThread()
+            lastStopThreadId.set(Thread.currentThread().id)
+            if (stopBlockedOnce.compareAndSet(false, true)) {
+                val entered = blockOnStopEntered
+                val release = blockOnStopRelease
+                if (entered != null && release != null) {
+                    entered.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                }
+            }
+            recordedEvents.add("stop")
+            return SUCCESS
+        }
+
+        override fun shutdown() {
+            recordThread()
+            shutdownCount.incrementAndGet()
+            recordedEvents.add("shutdown")
+            onShutdownComplete?.countDown()
+        }
     }
 }

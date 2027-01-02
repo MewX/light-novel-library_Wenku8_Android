@@ -9,7 +9,14 @@ import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import java.util.concurrent.Executor
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences
 import org.mewx.wenku8.tts.KnownTtsEngineCatalog
@@ -713,22 +720,38 @@ interface SpeechEngineAdapter {
 class AndroidTextToSpeechEngineAdapter(
     private val appContext: Context,
     private val initTimeoutMs: Long = DEFAULT_INIT_TIMEOUT_MS,
+    private val commandExecutor: Executor = defaultSerialCommandExecutor(),
+    private val teardownExecutor: Executor = defaultTeardownExecutor(),
+    private val textToSpeechFactory: ((Context, TextToSpeech.OnInitListener, String?) -> TextToSpeech)? = null,
 ) : SpeechEngineAdapter {
 
+    @Volatile
     private var tts: TextToSpeech? = null
+
+    @Volatile
     private var activePkg: String = ""
+
+    @Volatile
     private var activeVoiceName: String = ""
+
+    @Volatile
     private var cachedRawVoices: List<Voice> = emptyList()
+
+    @Volatile
+    private var activeOnUtteranceError: ((String) -> Unit)? = null
+
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var probeGeneration: Long = 0L
+    private val probeGeneration = AtomicLong(0L)
+    private val activeSpeakToken = AtomicLong(0L)
+    private val pendingProbeRef = AtomicReference<TextToSpeech?>(null)
 
     override fun listInstalledEngines(): List<TtsEngineDescriptor> =
         TtsEngineDiscovery.discoverInstalledEngines(appContext)
 
     override fun listVoicesForActiveEngine(appLanguage: Wenku8API.AppLanguage): List<TtsVoiceDescriptor> {
-        val raw = cachedRawVoices.ifEmpty {
-            runCatching { tts?.voices?.filterNotNull().orEmpty() }.getOrDefault(emptyList())
-        }
+        // Read only the cached snapshot captured during off-main initialization to avoid
+        // synchronous `TextToSpeech.getVoices()` Binder IPC on the main thread.
+        val raw = cachedRawVoices
         return raw.mapNotNull { voice ->
             runCatching { TtsVoiceFormatter.describeVoice(voice) }.getOrNull()
         }.sortedWith(
@@ -771,7 +794,7 @@ class AndroidTextToSpeechEngineAdapter(
         onUtteranceError: (String) -> Unit,
     ) {
         shutdown()
-        val myGen = ++probeGeneration
+        val myGen = probeGeneration.incrementAndGet()
         val installed = TtsEngineDiscovery.discoverInstalledEngines(appContext)
         val candidates = TtsEngineDiscovery.buildFallbackOrder(
             installedEngines = installed,
@@ -855,14 +878,17 @@ class AndroidTextToSpeechEngineAdapter(
         onUtteranceDone: (String) -> Unit,
         onUtteranceError: (String) -> Unit,
     ) {
-        if (generation != probeGeneration) return
+        if (generation != probeGeneration.get()) return
 
         val ttsRef = AtomicReference<TextToSpeech?>(null)
         val settled = AtomicBoolean(false)
         val timeoutRunnable = Runnable {
             if (!settled.compareAndSet(false, true)) return@Runnable
-            safeShutdownInstance(ttsRef.getAndSet(null))
-            if (generation != probeGeneration) return@Runnable
+            val timedOut = ttsRef.getAndSet(null)
+            if (timedOut != null && pendingProbeRef.compareAndSet(timedOut, null)) {
+                safeShutdownInstanceAsync(timedOut, teardownExecutor)
+            }
+            if (generation != probeGeneration.get()) return@Runnable
             advanceOrFail(
                 generation = generation,
                 remaining = remaining,
@@ -884,15 +910,31 @@ class AndroidTextToSpeechEngineAdapter(
             // Always dispatch onto the main looper after constructor assignment completes to
             // eliminate the synchronous-callback `ttsRef.get() == null` race condition.
             mainHandler.post {
-                if (!settled.compareAndSet(false, true)) return@post
-                mainHandler.removeCallbacks(timeoutRunnable)
+                if (settled.get()) {
+                    val stale = ttsRef.getAndSet(null)
+                    if (stale != null && pendingProbeRef.compareAndSet(stale, null)) {
+                        safeShutdownInstanceAsync(stale, teardownExecutor)
+                    }
+                    return@post
+                }
                 val engine = ttsRef.get()
-                if (generation != probeGeneration) {
-                    safeShutdownInstance(engine)
+                if (generation != probeGeneration.get()) {
+                    if (settled.compareAndSet(false, true)) {
+                        mainHandler.removeCallbacks(timeoutRunnable)
+                        val stale = ttsRef.getAndSet(null)
+                        if (stale != null && pendingProbeRef.compareAndSet(stale, null)) {
+                            safeShutdownInstanceAsync(stale, teardownExecutor)
+                        }
+                    }
                     return@post
                 }
                 if (status != TextToSpeech.SUCCESS || engine == null) {
-                    safeShutdownInstance(engine)
+                    if (!settled.compareAndSet(false, true)) return@post
+                    mainHandler.removeCallbacks(timeoutRunnable)
+                    val failed = ttsRef.getAndSet(null)
+                    if (failed != null && pendingProbeRef.compareAndSet(failed, null)) {
+                        safeShutdownInstanceAsync(failed, teardownExecutor)
+                    }
                     advanceOrFail(
                         generation = generation,
                         remaining = remaining,
@@ -910,120 +952,163 @@ class AndroidTextToSpeechEngineAdapter(
                     return@post
                 }
 
-                // Strictly verify Chinese language & data availability across the SC/TC fallback chain.
-                val langCheck = applyChineseLanguageChain(engine, appLanguage)
-                if (!langCheck.supported) {
-                    safeShutdownInstance(engine)
-                    advanceOrFail(
-                        generation = generation,
-                        remaining = remaining,
+                // Offload all post-init Binder IPC (language validation, voice listing, voice/rate/pitch
+                // configuration) onto `commandExecutor` so a slow OEM TTS service never blocks Main.
+                commandExecutor.execute {
+                    if (settled.get() || generation != probeGeneration.get()) {
+                        return@execute
+                    }
+
+                    // Strictly verify Chinese language & data availability across the SC/TC fallback chain.
+                    val langCheck = applyChineseLanguageChain(engine, appLanguage)
+                    if (settled.get() || generation != probeGeneration.get()) {
+                        return@execute
+                    }
+                    if (!langCheck.supported) {
+                        mainHandler.post {
+                            if (!settled.compareAndSet(false, true)) return@post
+                            mainHandler.removeCallbacks(timeoutRunnable)
+                            val unsupported = ttsRef.getAndSet(null) ?: engine
+                            if (pendingProbeRef.compareAndSet(unsupported, null)) {
+                                safeShutdownInstanceAsync(unsupported, teardownExecutor)
+                            }
+                            if (generation != probeGeneration.get()) return@post
+                            advanceOrFail(
+                                generation = generation,
+                                remaining = remaining,
+                                appLanguage = appLanguage,
+                                config = config,
+                                sawMissingChineseData = sawMissingChineseData || langCheck.missingData,
+                                sawBindFailure = sawBindFailure,
+                                preferredWasAttemptedOrMissing = true,
+                                hasOnlyUnsupported = hasOnlyUnsupported,
+                                onInitialized = onInitialized,
+                                onUtteranceStarted = onUtteranceStarted,
+                                onUtteranceDone = onUtteranceDone,
+                                onUtteranceError = onUtteranceError,
+                            )
+                        }
+                        return@execute
+                    }
+
+                    // Engine is healthy and speaks Chinese! Configure audio attributes, voice, rate & pitch.
+                    val resolvedPkg = candidate?.packageName
+                        ?: runCatching { engine.defaultEngine.orEmpty() }.getOrDefault("")
+                    val resolvedDesc = candidate ?: KnownTtsEngineCatalog.describe(resolvedPkg)
+
+                    val rawVoices = runCatching { engine.voices?.filterNotNull().orEmpty() }.getOrDefault(emptyList())
+                    val descriptors = rawVoices.mapNotNull { voice ->
+                        runCatching { TtsVoiceFormatter.describeVoice(voice) }.getOrNull()
+                    }
+                    val online = TtsEngineDiscovery.isNetworkConnected(appContext)
+                    val selectedVoiceDesc = TtsVoiceFormatter.selectBestVoice(
+                        voices = descriptors,
+                        preferredVoiceName = config.preferredVoiceName,
                         appLanguage = appLanguage,
-                        config = config,
-                        sawMissingChineseData = sawMissingChineseData || langCheck.missingData,
-                        sawBindFailure = sawBindFailure,
-                        preferredWasAttemptedOrMissing = true,
-                        hasOnlyUnsupported = hasOnlyUnsupported,
-                        onInitialized = onInitialized,
-                        onUtteranceStarted = onUtteranceStarted,
-                        onUtteranceDone = onUtteranceDone,
-                        onUtteranceError = onUtteranceError,
+                        isNetworkAvailable = online,
                     )
-                    return@post
-                }
+                    if (selectedVoiceDesc != null) {
+                        rawVoices.firstOrNull { runCatching { it.name }.getOrNull() == selectedVoiceDesc.name }?.let { rawVoice ->
+                            runCatching { engine.voice = rawVoice }
+                        }
+                    }
 
-                // Engine is healthy and speaks Chinese! Configure audio attributes, voice, rate & pitch.
-                val resolvedPkg = candidate?.packageName
-                    ?: runCatching { engine.defaultEngine.orEmpty() }.getOrDefault("")
-                val resolvedDesc = candidate ?: KnownTtsEngineCatalog.describe(resolvedPkg)
+                    runCatching {
+                        engine.setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build(),
+                        )
+                    }
+                    val safeRate = KnownTtsEngineCatalog.clampSpeechRateForEngine(resolvedPkg, config.speechRate)
+                    runCatching { engine.setSpeechRate(safeRate) }
+                    runCatching {
+                        engine.setPitch(
+                            config.pitch.coerceIn(
+                                org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences.MIN_TTS_PITCH,
+                                org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences.MAX_TTS_PITCH,
+                            ),
+                        )
+                    }
 
-                val rawVoices = runCatching { engine.voices?.filterNotNull().orEmpty() }.getOrDefault(emptyList())
-                val descriptors = rawVoices.mapNotNull { voice ->
-                    runCatching { TtsVoiceFormatter.describeVoice(voice) }.getOrNull()
-                }
-                val online = TtsEngineDiscovery.isNetworkConnected(appContext)
-                val selectedVoiceDesc = TtsVoiceFormatter.selectBestVoice(
-                    voices = descriptors,
-                    preferredVoiceName = config.preferredVoiceName,
-                    appLanguage = appLanguage,
-                    isNetworkAvailable = online,
-                )
-                if (selectedVoiceDesc != null) {
-                    rawVoices.firstOrNull { runCatching { it.name }.getOrNull() == selectedVoiceDesc.name }?.let { rawVoice ->
-                        runCatching { engine.voice = rawVoice }
+                    engine.setOnUtteranceProgressListener(
+                        object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) {
+                                if (utteranceId != null) onUtteranceStarted(utteranceId)
+                            }
+
+                            override fun onDone(utteranceId: String?) {
+                                if (utteranceId != null) onUtteranceDone(utteranceId)
+                            }
+
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(utteranceId: String?) {
+                                if (utteranceId != null) onUtteranceError(utteranceId)
+                            }
+
+                            override fun onError(utteranceId: String?, errorCode: Int) {
+                                if (utteranceId != null) onUtteranceError(utteranceId)
+                            }
+                        },
+                    )
+
+                    mainHandler.post {
+                        if (!settled.compareAndSet(false, true)) {
+                            val stale = ttsRef.getAndSet(null)
+                            if (stale != null && pendingProbeRef.compareAndSet(stale, null)) {
+                                safeShutdownInstanceAsync(stale, teardownExecutor)
+                            }
+                            return@post
+                        }
+                        mainHandler.removeCallbacks(timeoutRunnable)
+                        ttsRef.set(null)
+                        val claimedOwnership = pendingProbeRef.compareAndSet(engine, null)
+                        if (generation != probeGeneration.get() || !claimedOwnership) {
+                            if (claimedOwnership) {
+                                safeShutdownInstanceAsync(engine, teardownExecutor)
+                            }
+                            return@post
+                        }
+
+                        tts = engine
+                        activePkg = resolvedPkg
+                        activeVoiceName = selectedVoiceDesc?.name.orEmpty()
+                        cachedRawVoices = rawVoices
+                        activeOnUtteranceError = onUtteranceError
+
+                        val preferredPkg = config.preferredEnginePackage.trim()
+                        val isFallback = (preferredPkg.isNotEmpty() && resolvedPkg != preferredPkg) ||
+                            preferredWasAttemptedOrMissing
+                        val notice = if (isFallback) {
+                            "首选语音引擎暂不可用，已自动回退至 ${resolvedDesc.displayName}"
+                        } else {
+                            null
+                        }
+                        onInitialized(
+                            TtsInitResult(
+                                success = true,
+                                activeEnginePackage = resolvedPkg,
+                                activeEngineLabel = resolvedDesc.displayName,
+                                activeVoiceName = activeVoiceName,
+                                isFallbackActive = isFallback,
+                                fallbackNoticeMessage = notice,
+                                diagnosticReason = TtsDiagnosticReason.NONE,
+                                availableVoices = listVoicesForActiveEngine(appLanguage),
+                            ),
+                        )
                     }
                 }
-
-                runCatching {
-                    engine.setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build(),
-                    )
-                }
-                val safeRate = KnownTtsEngineCatalog.clampSpeechRateForEngine(resolvedPkg, config.speechRate)
-                runCatching { engine.setSpeechRate(safeRate) }
-                runCatching {
-                    engine.setPitch(
-                        config.pitch.coerceIn(
-                            org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences.MIN_TTS_PITCH,
-                            org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences.MAX_TTS_PITCH,
-                        ),
-                    )
-                }
-
-                engine.setOnUtteranceProgressListener(
-                    object : UtteranceProgressListener() {
-                        override fun onStart(utteranceId: String?) {
-                            if (utteranceId != null) onUtteranceStarted(utteranceId)
-                        }
-
-                        override fun onDone(utteranceId: String?) {
-                            if (utteranceId != null) onUtteranceDone(utteranceId)
-                        }
-
-                        @Deprecated("Deprecated in Java")
-                        override fun onError(utteranceId: String?) {
-                            if (utteranceId != null) onUtteranceError(utteranceId)
-                        }
-
-                        override fun onError(utteranceId: String?, errorCode: Int) {
-                            if (utteranceId != null) onUtteranceError(utteranceId)
-                        }
-                    },
-                )
-
-                tts = engine
-                activePkg = resolvedPkg
-                activeVoiceName = selectedVoiceDesc?.name.orEmpty()
-                cachedRawVoices = rawVoices
-
-                val preferredPkg = config.preferredEnginePackage.trim()
-                val isFallback = (preferredPkg.isNotEmpty() && resolvedPkg != preferredPkg) ||
-                    preferredWasAttemptedOrMissing
-                val notice = if (isFallback) {
-                    "首选语音引擎暂不可用，已自动回退至 ${resolvedDesc.displayName}"
-                } else {
-                    null
-                }
-                onInitialized(
-                    TtsInitResult(
-                        success = true,
-                        activeEnginePackage = resolvedPkg,
-                        activeEngineLabel = resolvedDesc.displayName,
-                        activeVoiceName = activeVoiceName,
-                        isFallbackActive = isFallback,
-                        fallbackNoticeMessage = notice,
-                        diagnosticReason = TtsDiagnosticReason.NONE,
-                        availableVoices = listVoicesForActiveEngine(appLanguage),
-                    ),
-                )
             }
         }
 
         val created = runCatching {
-            if (candidate != null && candidate.packageName.isNotBlank()) {
-                TextToSpeech(appContext, listener, candidate.packageName)
+            val factory = textToSpeechFactory
+            val pkg = candidate?.packageName?.takeIf { it.isNotBlank() }
+            if (factory != null) {
+                factory(appContext, listener, pkg)
+            } else if (pkg != null) {
+                TextToSpeech(appContext, listener, pkg)
             } else {
                 TextToSpeech(appContext, listener)
             }
@@ -1049,7 +1134,15 @@ class AndroidTextToSpeechEngineAdapter(
             }
             return
         }
+        if (generation != probeGeneration.get()) {
+            if (settled.compareAndSet(false, true)) {
+                mainHandler.removeCallbacks(timeoutRunnable)
+            }
+            safeShutdownInstanceAsync(created, teardownExecutor)
+            return
+        }
         ttsRef.set(created)
+        pendingProbeRef.set(created)
     }
 
     private fun advanceOrFail(
@@ -1066,7 +1159,7 @@ class AndroidTextToSpeechEngineAdapter(
         onUtteranceDone: (String) -> Unit,
         onUtteranceError: (String) -> Unit,
     ) {
-        if (generation != probeGeneration) return
+        if (generation != probeGeneration.get()) return
         if (remaining.isNotEmpty()) {
             probeSingleCandidate(
                 generation = generation,
@@ -1125,24 +1218,51 @@ class AndroidTextToSpeechEngineAdapter(
     }
 
     override fun setSpeechRate(rate: Float) {
+        val engine = tts ?: return
+        val gen = probeGeneration.get()
         val clamped = KnownTtsEngineCatalog.clampSpeechRateForEngine(activePkg, rate)
-        runCatching { tts?.setSpeechRate(clamped) }
+        commandExecutor.execute {
+            if (probeGeneration.get() != gen || tts !== engine) return@execute
+            runCatching { engine.setSpeechRate(clamped) }
+        }
     }
 
     override fun setPitch(pitch: Float) {
+        val engine = tts ?: return
+        val gen = probeGeneration.get()
         val clamped = pitch.coerceIn(
             org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences.MIN_TTS_PITCH,
             org.mewx.wenku8.data.local.preferences.Wenku8UserPreferences.MAX_TTS_PITCH,
         )
-        runCatching { tts?.setPitch(clamped) }
+        commandExecutor.execute {
+            if (probeGeneration.get() != gen || tts !== engine) return@execute
+            runCatching { engine.setPitch(clamped) }
+        }
     }
 
     override fun speakFlush(text: String, utteranceId: String): Boolean {
         val engine = tts ?: return false
-        val res = runCatching {
-            engine.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle.EMPTY, utteranceId)
-        }.getOrDefault(TextToSpeech.ERROR)
-        return res == TextToSpeech.SUCCESS
+        val gen = probeGeneration.get()
+        val speakToken = activeSpeakToken.incrementAndGet()
+        val errorCb = activeOnUtteranceError
+        commandExecutor.execute {
+            if (probeGeneration.get() != gen ||
+                activeSpeakToken.get() != speakToken ||
+                tts !== engine
+            ) {
+                return@execute
+            }
+            val res = runCatching {
+                engine.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle.EMPTY, utteranceId)
+            }.getOrDefault(TextToSpeech.ERROR)
+            if (res != TextToSpeech.SUCCESS &&
+                probeGeneration.get() == gen &&
+                activeSpeakToken.get() == speakToken
+            ) {
+                errorCb?.invoke(utteranceId)
+            }
+        }
+        return true
     }
 
     override fun speakWithVoiceOverride(
@@ -1151,30 +1271,75 @@ class AndroidTextToSpeechEngineAdapter(
         voiceNameOverride: String?,
     ): Boolean {
         val engine = tts ?: return false
+        val gen = probeGeneration.get()
+        val speakToken = activeSpeakToken.incrementAndGet()
+        val errorCb = activeOnUtteranceError
         val targetVoiceName = voiceNameOverride?.trim().orEmpty()
-        if (targetVoiceName.isNotEmpty()) {
-            cachedRawVoices.firstOrNull { runCatching { it.name }.getOrNull() == targetVoiceName }?.let { rawVoice ->
-                runCatching { engine.voice = rawVoice }
+        val voicesSnapshot = cachedRawVoices
+        val fallbackVoiceName = activeVoiceName
+        val desiredVoice = when {
+            targetVoiceName.isNotEmpty() ->
+                voicesSnapshot.firstOrNull { runCatching { it.name }.getOrNull() == targetVoiceName }
+            fallbackVoiceName.isNotEmpty() ->
+                voicesSnapshot.firstOrNull { runCatching { it.name }.getOrNull() == fallbackVoiceName }
+            else -> null
+        }
+        commandExecutor.execute {
+            if (probeGeneration.get() != gen ||
+                activeSpeakToken.get() != speakToken ||
+                tts !== engine
+            ) {
+                return@execute
             }
-        } else if (activeVoiceName.isNotEmpty()) {
-            cachedRawVoices.firstOrNull { runCatching { it.name }.getOrNull() == activeVoiceName }?.let { rawVoice ->
-                runCatching { engine.voice = rawVoice }
+            if (desiredVoice != null) {
+                runCatching { engine.voice = desiredVoice }
+            }
+            val res = runCatching {
+                engine.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle.EMPTY, utteranceId)
+            }.getOrDefault(TextToSpeech.ERROR)
+            if (res != TextToSpeech.SUCCESS &&
+                probeGeneration.get() == gen &&
+                activeSpeakToken.get() == speakToken
+            ) {
+                errorCb?.invoke(utteranceId)
             }
         }
-        return speakFlush(text, utteranceId)
+        return true
     }
 
     override fun stop() {
-        runCatching { tts?.stop() }
+        activeSpeakToken.incrementAndGet()
+        val engine = tts ?: return
+        val gen = probeGeneration.get()
+        commandExecutor.execute {
+            if (probeGeneration.get() != gen || tts !== engine) return@execute
+            runCatching { engine.stop() }
+        }
     }
 
     override fun shutdown() {
-        probeGeneration++
-        safeShutdownInstance(tts)
+        probeGeneration.incrementAndGet()
+        activeSpeakToken.incrementAndGet()
+        val activeEngine = tts
         tts = null
         activePkg = ""
         activeVoiceName = ""
         cachedRawVoices = emptyList()
+        activeOnUtteranceError = null
+        if (activeEngine != null) {
+            safeShutdownInstanceAsync(activeEngine, commandExecutor)
+        }
+        val staleProbe = pendingProbeRef.getAndSet(null)
+        if (staleProbe != null && staleProbe !== activeEngine) {
+            safeShutdownInstanceAsync(staleProbe, teardownExecutor)
+        }
+    }
+
+    private fun safeShutdownInstanceAsync(instance: TextToSpeech?, executor: Executor) {
+        if (instance == null) return
+        executor.execute {
+            safeShutdownInstance(instance)
+        }
     }
 
     private fun safeShutdownInstance(instance: TextToSpeech?) {
@@ -1185,6 +1350,35 @@ class AndroidTextToSpeechEngineAdapter(
 
     companion object {
         const val DEFAULT_INIT_TIMEOUT_MS = 2_500L
+        private val workerCounter = AtomicInteger(0)
+
+        private fun daemonThreadFactory(prefix: String): ThreadFactory = ThreadFactory { runnable ->
+            Thread(runnable, "$prefix-${workerCounter.incrementAndGet()}").apply {
+                isDaemon = true
+            }
+        }
+
+        private fun defaultSerialCommandExecutor(): Executor = ThreadPoolExecutor(
+            /* corePoolSize = */ 1,
+            /* maximumPoolSize = */ 1,
+            /* keepAliveTime = */ 30L,
+            /* unit = */ TimeUnit.SECONDS,
+            /* workQueue = */ LinkedBlockingQueue(),
+            /* threadFactory = */ daemonThreadFactory("wenku8-tts-ipc"),
+        ).apply {
+            allowCoreThreadTimeOut(true)
+        }
+
+        private fun defaultTeardownExecutor(): Executor = ThreadPoolExecutor(
+            /* corePoolSize = */ 1,
+            /* maximumPoolSize = */ 2,
+            /* keepAliveTime = */ 30L,
+            /* unit = */ TimeUnit.SECONDS,
+            /* workQueue = */ LinkedBlockingQueue(),
+            /* threadFactory = */ daemonThreadFactory("wenku8-tts-teardown"),
+        ).apply {
+            allowCoreThreadTimeOut(true)
+        }
 
         fun diagnosticMessageFor(reason: TtsDiagnosticReason): String = when (reason) {
             TtsDiagnosticReason.NO_ENGINE_INSTALLED ->
