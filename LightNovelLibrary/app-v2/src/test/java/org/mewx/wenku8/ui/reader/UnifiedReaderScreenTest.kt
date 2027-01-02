@@ -58,6 +58,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
@@ -521,8 +522,15 @@ class UnifiedReaderScreenTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL).assertTextEquals("14:42")
 
-        // Switch to CONTINUOUS_SCROLL and broadcast ACTION_TIME_TICK at 23:08 -> updates live in scroll mode too!
+        // Switch to CONTINUOUS_SCROLL -> immersive edge-to-edge scrolling hides running header/footer/clock banners (#291).
         currentPrefs = currentPrefs.copy(readerPageTurnMode = ReaderPageTurnMode.CONTINUOUS_SCROLL)
+        composeTestRule.waitForIdle()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.READER_CLOCK_LABEL).assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.READER_HEADER_CAPTION).assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.READER_FOOTER_CAPTION).assertCountEquals(0)
+
+        // Switch back to a paged mode (SPRING_SLIDE) and broadcast ACTION_TIME_TICK at 23:08 -> running clock resumes live!
+        currentPrefs = currentPrefs.copy(readerPageTurnMode = ReaderPageTurnMode.SPRING_SLIDE)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL).assertTextEquals("14:42")
 
@@ -1524,7 +1532,9 @@ class UnifiedReaderScreenTest {
         assertEquals(viewportBounds.bottom.value, pagerBounds.bottom.value, 0.5f)
         assertEquals(simulatedTopCutout.value, pageCanvasBounds.top.value, 1f)
 
-        // Continuous scroll mode: background container still starts at y=0 while the scroll list stays inset.
+        // Continuous scroll mode (#291): LazyColumn spans full edge-to-edge height (y=0, including the
+        // 48.dp cutout) so prose can scroll smoothly across the entire screen, while the initial chapter
+        // title rests framed strictly below the 48.dp cutout + 16.dp pageEdge via contentPadding.
         mode = ReaderPageTurnMode.CONTINUOUS_SCROLL
         composeTestRule.waitForIdle()
 
@@ -1534,8 +1544,15 @@ class UnifiedReaderScreenTest {
         val scrollListBounds = composeTestRule
             .onNodeWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST)
             .getUnclippedBoundsInRoot()
+        val scrollTitleBounds = composeTestRule
+            .onNodeWithText("第一卷 第一章 序章", substring = true)
+            .getUnclippedBoundsInRoot()
         assertEquals(0f, scrollViewportBounds.top.value, 0.5f)
-        assertEquals(simulatedTopCutout.value, scrollListBounds.top.value, 1f)
+        assertEquals(0f, scrollListBounds.top.value, 1f)
+        assertTrue(
+            "Initial continuous-scroll title must rest cleanly below 48dp cutout + 16dp edge (>= 64dp); got ${scrollTitleBounds.top.value}dp",
+            scrollTitleBounds.top.value >= simulatedTopCutout.value + 16f,
+        )
     }
 
     @Test
@@ -4202,7 +4219,7 @@ class UnifiedReaderScreenTest {
             (dualClock.bottom - dualClock.top).value <= 18f,
         )
 
-        // 2. Continuous-scroll captions
+        // 2. Continuous-scroll omits persistent header/footer banners completely (#291) while dual-column stays untouched.
         composeTestRule.runOnIdle { pageTurnMode = ReaderPageTurnMode.CONTINUOUS_SCROLL }
         composeTestRule.waitUntil(5_000) {
             composeTestRule
@@ -4210,27 +4227,9 @@ class UnifiedReaderScreenTest {
                 .fetchSemanticsNodes()
                 .isNotEmpty()
         }
-        val scrollHeader = composeTestRule
-            .onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION)
-            .getUnclippedBoundsInRoot()
-        val scrollFooter = composeTestRule
-            .onNodeWithTag(ReaderTestTags.READER_FOOTER_CAPTION)
-            .getUnclippedBoundsInRoot()
-        val scrollClock = composeTestRule
-            .onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL)
-            .getUnclippedBoundsInRoot()
-        assertTrue(
-            "Continuous-scroll header caption must fit within compact reserve (${expectedReserveDp}dp); got ${(scrollHeader.bottom - scrollHeader.top).value}dp",
-            (scrollHeader.bottom - scrollHeader.top).value <= expectedReserveDp + 1f,
-        )
-        assertTrue(
-            "Continuous-scroll footer caption must fit within compact reserve (${expectedReserveDp}dp); got ${(scrollFooter.bottom - scrollFooter.top).value}dp",
-            (scrollFooter.bottom - scrollFooter.top).value <= expectedReserveDp + 1f,
-        )
-        assertTrue(
-            "Continuous-scroll clock text must not inherit 26sp lineHeight; got ${(scrollClock.bottom - scrollClock.top).value}dp",
-            (scrollClock.bottom - scrollClock.top).value <= 18f,
-        )
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.READER_HEADER_CAPTION).assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.READER_FOOTER_CAPTION).assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.READER_CLOCK_LABEL).assertCountEquals(0)
     }
 
     @Test
@@ -4311,7 +4310,8 @@ class UnifiedReaderScreenTest {
             bottomGapBelowClockDp <= 6.5f,
         )
 
-        // 2. Continuous-scroll mode
+        // 2. Continuous-scroll mode: omits running captions (#291) and frames initial chapter start
+        //    below the 44dp top corner arc via edge-to-edge LazyColumn contentPadding.
         composeTestRule.runOnIdle { pageTurnMode = ReaderPageTurnMode.CONTINUOUS_SCROLL }
         composeTestRule.waitUntil(5_000) {
             composeTestRule
@@ -4319,21 +4319,22 @@ class UnifiedReaderScreenTest {
                 .fetchSemanticsNodes()
                 .isNotEmpty()
         }
-        val scrollHeaderTitle = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL).getUnclippedBoundsInRoot()
-        val scrollFooterProgress = composeTestRule.onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL).getUnclippedBoundsInRoot()
-        val scrollClock = composeTestRule.onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL).getUnclippedBoundsInRoot()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.READER_HEADER_CAPTION).assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.READER_FOOTER_CAPTION).assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.READER_CLOCK_LABEL).assertCountEquals(0)
 
+        val scrollListBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST)
+            .getUnclippedBoundsInRoot()
+        assertEquals(viewport.top.value, scrollListBounds.top.value, 1.5f)
+        assertEquals(viewport.bottom.value, scrollListBounds.bottom.value, 1.5f)
+
+        val firstBlockBounds = composeTestRule
+            .onNodeWithText("第一卷 第一章 序章", substring = true)
+            .getUnclippedBoundsInRoot()
         assertTrue(
-            "Continuous-scroll header title must clear 44dp top-left corner (> 30dp); got ${(scrollHeaderTitle.left - viewport.left).value}dp",
-            (scrollHeaderTitle.left - viewport.left).value > 30f,
-        )
-        assertTrue(
-            "Continuous-scroll footer progress must clear 44dp bottom-left corner (> 30dp); got ${(scrollFooterProgress.left - viewport.left).value}dp",
-            (scrollFooterProgress.left - viewport.left).value > 30f,
-        )
-        assertTrue(
-            "Continuous-scroll clock must clear 44dp bottom-right corner (> 30dp); got ${(viewport.right - scrollClock.right).value}dp",
-            (viewport.right - scrollClock.right).value > 30f,
+            "Without a top cutout on R=44dp display (pageEdge=0), initial continuous-scroll content must rest below the 44dp corner arc (>= 44dp); got ${(firstBlockBounds.top - viewport.top).value}dp",
+            (firstBlockBounds.top - viewport.top).value >= 44f,
         )
     }
 
@@ -4529,6 +4530,7 @@ class UnifiedReaderScreenTest {
         var pageTurnMode by mutableStateOf(ReaderPageTurnMode.COVER_SLIDE)
         var dualColumn by mutableStateOf(false)
         var headerVerticalInsetDp by mutableStateOf(0)
+        var calibrationTarget by mutableStateOf<ReaderCaptionCalibrationTarget?>(null)
 
         composeTestRule.setContent {
             val density = LocalDensity.current
@@ -4565,6 +4567,7 @@ class UnifiedReaderScreenTest {
                     pageEdgeDistanceDp = 12,
                     contentSafeInsets = WindowInsets(top = topPunchHoleCutout),
                     captionGeometry = captionGeometry,
+                    activeCaptionCalibrationTarget = calibrationTarget,
                     isDualColumnSpread = dualColumn,
                     novelTitle = "挖孔上移验证",
                     onTapZoneAction = {},
@@ -4628,24 +4631,33 @@ class UnifiedReaderScreenTest {
             (viewport.right - liftedDualRight.right).value > 30f,
         )
 
-        // 3. Continuous-scroll with `-40 dp`: header lifts into cutout band & clears corners while LazyColumn stays at 40dp!
+        // 3. Continuous-scroll (#291): normal reading spans edge-to-edge (0dp top, including 40dp cutout) with
+        //    no persistent header banner; enabling Caption Calibration temporarily mounts the transparent lifted
+        //    header preview clearing the 44dp top-left corner!
         composeTestRule.runOnIdle {
             dualColumn = false
             pageTurnMode = ReaderPageTurnMode.CONTINUOUS_SCROLL
         }
         composeTestRule.waitForIdle()
-        val liftedScrollHeader = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION).getUnclippedBoundsInRoot()
-        val liftedScrollTitle = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL).getUnclippedBoundsInRoot()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.READER_HEADER_CAPTION).assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.READER_FOOTER_CAPTION).assertCountEquals(0)
         val scrollListBounds = composeTestRule.onNodeWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST).getUnclippedBoundsInRoot()
-        assertEquals(0f, (liftedScrollHeader.top - viewport.top).value, 1.5f)
         assertEquals(
-            "Continuous-scroll prose list must remain strictly below the 40dp top cutout",
-            40f,
+            "Continuous-scroll LazyColumn must span full edge-to-edge height including the 40dp top cutout",
+            0f,
             (scrollListBounds.top - viewport.top).value,
             1.5f,
         )
+
+        composeTestRule.runOnIdle {
+            calibrationTarget = ReaderCaptionCalibrationTarget.HEADER
+        }
+        composeTestRule.waitForIdle()
+        val liftedScrollHeader = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION).getUnclippedBoundsInRoot()
+        val liftedScrollTitle = composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL).getUnclippedBoundsInRoot()
+        assertEquals(0f, (liftedScrollHeader.top - viewport.top).value, 1.5f)
         assertTrue(
-            "Continuous-scroll lifted header must clear 44dp top-left corner (> 30dp); got ${(liftedScrollTitle.left - viewport.left).value}dp",
+            "Continuous-scroll calibration lifted header must clear 44dp top-left corner (> 30dp); got ${(liftedScrollTitle.left - viewport.left).value}dp",
             (liftedScrollTitle.left - viewport.left).value > 30f,
         )
     }
@@ -7699,6 +7711,333 @@ class UnifiedReaderScreenTest {
         composeTestRule.onAllNodesWithTag(ReaderTestTags.BOOKMARK_PEEK_PILL).assertCountEquals(0)
         composeTestRule.onAllNodesWithTag(ReaderTestTags.BOOKMARK_PEEK_HUD_BANNER).assertCountEquals(0)
         assertEquals(6001, runBlocking { database.readingProgressDao().getProgressForNovel(1587)?.cid })
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h915dp")
+    fun continuousScrollMode_edgeToEdgeFullScreenScroll_hidesBannersFramesStartRestoresAndScrollsIntoCutout() {
+        val chapterMeta = OrderedChapterWithVolume(
+            aid = 2910,
+            vid = 910,
+            cid = 9101,
+            volumeOrder = 0,
+            chapterOrder = 0,
+            volumeTitle = "第七卷 立颖小学篇",
+            chapterTitle = "第三话 全屏卷轴验证",
+            isIllustrationChapter = false,
+        )
+        val longBody = buildString {
+            append("第七卷 立颖小学篇 第三话 全屏卷轴验证\r\n\r\n")
+            for (i in 1..40) {
+                append("　　卷轴段落${i}：这是一段用于验证上下卷轴全屏通屏滚动、打孔区起止框定以及中段滑入打孔区能力的测试正文内容。\r\n")
+            }
+        }
+        val ast = WenkuChapterParser.parse(
+            cid = chapterMeta.cid,
+            volumeTitle = chapterMeta.volumeTitle,
+            chapterTitle = chapterMeta.chapterTitle,
+            rawChapterText = longBody,
+        )
+        val paginator = StaticLayoutPaginator(lineBreaker = DeterministicCellLineBreaker)
+        val layout = paginator.paginate(
+            ast = ast,
+            config = ReaderLayoutConfig(
+                viewportWidthPx = 1080,
+                viewportHeightPx = 2200,
+                fontSizePx = 54f,
+                lineDistancePx = 24f,
+                paragraphDistancePx = 30f,
+                pageEdgeDistancePx = 36f,
+            ),
+        )
+        val snapshot = ReaderWindowSnapshot(
+            aid = chapterMeta.aid,
+            orderedToc = listOf(chapterMeta),
+            currentTocIndex = 0,
+            currentSlot = ChapterWindowSlot.Loaded(chapterMeta, layout),
+            activeVirtualPageIndex = 0,
+        )
+        val palette = resolveReaderVisualPalette(
+            paperPreset = ReaderPaperPreset.PARCHMENT,
+            isEinkMode = false,
+            customBackgroundPath = "",
+            customFontPath = "",
+        )
+        val topCutoutDp = 40.dp
+        val leftCutoutOrWaterfallDp = 24.dp
+        val pageEdgeDp = 12
+        var isMultiWindow by mutableStateOf(false)
+        var jumpCommand by mutableStateOf<ContinuousScrollJumpCommand?>(null)
+        var hudToggleCount = 0
+
+        composeTestRule.setContent {
+            val density = LocalDensity.current
+            val largeCornerPx = with(density) { 44.dp.toPx() }
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                val pagerState = rememberPagerState(initialPage = 0) { snapshot.totalVirtualPages.coerceAtLeast(1) }
+                ReaderViewportHost(
+                    pageTurnMode = ReaderPageTurnMode.CONTINUOUS_SCROLL,
+                    snapshot = snapshot,
+                    pagerState = pagerState,
+                    palette = palette,
+                    fontSizeSp = 18,
+                    lineDistanceDp = 8,
+                    paragraphDistanceDp = 10,
+                    pageEdgeDistanceDp = pageEdgeDp,
+                    continuousScrollJumpCommand = jumpCommand,
+                    contentSafeInsets = WindowInsets(
+                        left = leftCutoutOrWaterfallDp,
+                        top = topCutoutDp,
+                        right = 0.dp,
+                        bottom = 0.dp,
+                    ),
+                    isInMultiWindowMode = isMultiWindow,
+                    displayCornerRadiiPx = ReaderDisplayCornerRadiiPx(
+                        topLeftPx = largeCornerPx,
+                        topRightPx = largeCornerPx,
+                        bottomLeftPx = largeCornerPx,
+                        bottomRightPx = largeCornerPx,
+                    ),
+                    onTapZoneAction = { action ->
+                        if (action == ReaderTapZoneAction.TOGGLE_HUD) hudToggleCount += 1
+                    },
+                    onIllustrationClicked = { _, _ -> },
+                    onContinuousScrollAnchorChanged = { _, _ -> },
+                    onRequestNextChapterInContinuousMode = {},
+                    onRequestPrevChapterInContinuousMode = {},
+                    onRetryFailedSlot = {},
+                    onOpenNetworkDiagnostics = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        val viewport = composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).getUnclippedBoundsInRoot()
+        val listBounds = composeTestRule.onNodeWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST).getUnclippedBoundsInRoot()
+
+        // 1. No persistent header/footer/clock banners in CONTINUOUS_SCROLL reading mode (#291).
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.READER_HEADER_CAPTION).assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.READER_FOOTER_CAPTION).assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.READER_CLOCK_LABEL).assertCountEquals(0)
+
+        // 2. Fullscreen LazyColumn spans full vertical screen height (0..H, including 40dp top cutout),
+        //    while respecting horizontal safe inset (24dp left cutout/waterfall).
+        assertEquals(viewport.top.value, listBounds.top.value, 1.5f)
+        assertEquals(viewport.bottom.value, listBounds.bottom.value, 1.5f)
+        assertEquals(
+            "Horizontal safe inset must still protect left cutout / curved flank",
+            leftCutoutOrWaterfallDp.value,
+            (listBounds.left - viewport.left).value,
+            1.5f,
+        )
+
+        // 3. Initial chapter title rests framed below 40dp top cutout + 12dp pageEdge (+ 8dp TitleBlock top padding = 60dp)!
+        val titleStartBounds = composeTestRule
+            .onNodeWithText("第七卷 立颖小学篇 第三话 全屏卷轴验证", substring = true)
+            .getUnclippedBoundsInRoot()
+        assertEquals(
+            "Chapter start title must sit cleanly below top cutout + pageEdge + TitleBlock top padding (60dp)",
+            topCutoutDp.value + pageEdgeDp + 8f,
+            (titleStartBounds.top - viewport.top).value,
+            2.0f,
+        )
+
+        // 4. Scrolling up allows prose to travel naturally INTO the 40dp top cutout band (top < 40dp)!
+        composeTestRule.onNodeWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST).performTouchInput {
+            swipeUp(
+                startY = bottom * 0.72f,
+                endY = bottom * 0.56f,
+                durationMillis = 120L,
+            )
+        }
+        composeTestRule.waitForIdle()
+        val scrolledAnyBlockInCutoutBand = (1..8).any { i ->
+            val nodes = composeTestRule
+                .onAllNodesWithText("卷轴段落${i}：", substring = true)
+                .fetchSemanticsNodes()
+            nodes.any { node ->
+                val topDp = node.boundsInRoot.top / composeTestRule.density.density
+                val bottomDp = node.boundsInRoot.bottom / composeTestRule.density.density
+                val viewportTopDp = viewport.top.value
+                bottomDp > viewportTopDp && topDp < viewportTopDp + topCutoutDp.value
+            }
+        }
+        assertTrue(
+            "Active vertical scrolling must allow prose to flow through the top 40dp cutout area",
+            scrolledAnyBlockInCutoutBand,
+        )
+
+        // 5. Programmatic jump / restored reading anchor frames the target block cleanly below top cutout + pageEdge!
+        composeTestRule.runOnIdle {
+            jumpCommand = ContinuousScrollJumpCommand(
+                revision = 1L,
+                cid = chapterMeta.cid,
+                paragraphIndex = 12,
+                animated = false,
+            )
+        }
+        composeTestRule.waitForIdle()
+        val jumpedBounds = composeTestRule
+            .onNodeWithText("卷轴段落12：", substring = true)
+            .getUnclippedBoundsInRoot()
+        assertEquals(
+            "Restored / jumped paragraph must rest cleanly below top cutout + pageEdge (52dp)",
+            topCutoutDp.value + pageEdgeDp,
+            (jumpedBounds.top - viewport.top).value,
+            2.5f,
+        )
+
+        // 6. Tapping center still toggles HUD normally.
+        composeTestRule.onNodeWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST).performTouchInput { click(center) }
+        composeTestRule.waitForIdle()
+        assertEquals(1, hudToggleCount)
+
+        // 7. Multi-window mode keeps LazyColumn inset inside permanent system bars (no bleed under multi-window bars).
+        composeTestRule.runOnIdle { isMultiWindow = true }
+        composeTestRule.waitForIdle()
+        val multiWindowListBounds = composeTestRule
+            .onNodeWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST)
+            .getUnclippedBoundsInRoot()
+        assertEquals(
+            "Multi-window mode must keep LazyColumn strictly below visible top system bar",
+            topCutoutDp.value,
+            (multiWindowListBounds.top - viewport.top).value,
+            1.5f,
+        )
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h915dp")
+    fun continuousScrollMode_typographyPanelShowsScrollNote_andLiveCalibrationTemporarilyShowsGuides() {
+        seedTwoChapterNovel()
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                UnifiedReaderScreen(
+                    launchRequest = ReaderLaunchRequest(
+                        aid = 1587,
+                        vid = 501,
+                        cid = 6001,
+                        novelTitle = "无职转生",
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一章 序章",
+                    ),
+                    database = database,
+                    catalogGateway = fakeGateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    preferences = Wenku8UserPreferences(
+                        readerPageTurnMode = ReaderPageTurnMode.CONTINUOUS_SCROLL,
+                    ),
+                    onReaderTypographyChanged = { _, _, _, _ -> },
+                    onNavigateBack = {},
+                    lineBreaker = DeterministicCellLineBreaker,
+                    ioDispatcher = Dispatchers.Main.immediate,
+                    computeDispatcher = Dispatchers.Main.immediate,
+                )
+            }
+        }
+
+        composeTestRule.waitUntil(5_000) {
+            composeTestRule
+                .onAllNodesWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        // Normal scroll reading has zero caption banners.
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.READER_HEADER_CAPTION).assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.READER_FOOTER_CAPTION).assertCountEquals(0)
+
+        // Open HUD -> Typography panel -> verify continuous-scroll explanatory note appears.
+        composeTestRule.onNodeWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST).performTouchInput { click(center) }
+        composeTestRule.onNodeWithTag(ReaderTestTags.ACTION_TYPOGRAPHY).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule
+            .onNodeWithTag(ReaderTestTags.OPEN_CAPTION_CALIBRATION_BUTTON)
+            .performScrollTo()
+        composeTestRule
+            .onNodeWithText("上下卷轴采用沉浸全屏滚动，信息栏仅在分页模式显示")
+            .assertIsDisplayed()
+
+        // Tapping "调整" opens calibration card and temporarily mounts transparent preview guides.
+        composeTestRule.onNodeWithTag(ReaderTestTags.OPEN_CAPTION_CALIBRATION_BUTTON).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag(ReaderTestTags.CAPTION_CALIBRATION_CARD).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION).assertIsDisplayed()
+        composeTestRule.onNodeWithTag(ReaderTestTags.READER_FOOTER_CAPTION).assertIsDisplayed()
+
+        // Closing calibration removes temporary preview guides cleanly back to bannerless scroll.
+        composeTestRule.onNodeWithTag(ReaderTestTags.VIEWPORT_CONTAINER).performTouchInput {
+            click(Offset(width * 0.5f, height * 0.18f))
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.CAPTION_CALIBRATION_CARD).assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.READER_HEADER_CAPTION).assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag(ReaderTestTags.READER_FOOTER_CAPTION).assertCountEquals(0)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w412dp-h915dp")
+    fun nonContinuousScrollModes_allFivePreserveRunningCaptionsAndPagedLayoutUnchanged() {
+        seedTwoChapterNovel()
+        val nonScrollModes = listOf(
+            ReaderPageTurnMode.COVER_SLIDE,
+            ReaderPageTurnMode.SIMULATION_CURL,
+            ReaderPageTurnMode.SPRING_SLIDE,
+            ReaderPageTurnMode.VERTICAL_BUNKOBON,
+            ReaderPageTurnMode.EINK_INSTANT,
+        )
+        assertEquals(
+            "Every ReaderPageTurnMode except CONTINUOUS_SCROLL must be covered",
+            ReaderPageTurnMode.entries.size - 1,
+            nonScrollModes.size,
+        )
+
+        var activeMode by mutableStateOf(nonScrollModes.first())
+        composeTestRule.setContent {
+            Wenku8ExpressiveTheme(themeMode = Wenku8ThemeMode.ARCHIVAL_DAY) {
+                UnifiedReaderScreen(
+                    launchRequest = ReaderLaunchRequest(
+                        aid = 1587,
+                        vid = 501,
+                        cid = 6001,
+                        novelTitle = "无职转生",
+                        volumeTitle = "第一卷",
+                        chapterTitle = "第一章 序章",
+                    ),
+                    database = database,
+                    catalogGateway = fakeGateway,
+                    novelTocSyncRepository = tocSyncRepository,
+                    preferences = Wenku8UserPreferences(
+                        readerPageTurnMode = activeMode,
+                    ),
+                    onReaderTypographyChanged = { _, _, _, _ -> },
+                    onNavigateBack = {},
+                    lineBreaker = DeterministicCellLineBreaker,
+                    ioDispatcher = Dispatchers.Main.immediate,
+                    computeDispatcher = Dispatchers.Main.immediate,
+                )
+            }
+        }
+
+        nonScrollModes.forEach { mode ->
+            composeTestRule.runOnIdle { activeMode = mode }
+            composeTestRule.waitUntil(5_000) {
+                composeTestRule
+                    .onAllNodesWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty() &&
+                    composeTestRule
+                        .onAllNodesWithTag(ReaderTestTags.READER_HEADER_CAPTION)
+                        .fetchSemanticsNodes()
+                        .isNotEmpty()
+            }
+            composeTestRule.onNodeWithTag(ReaderTestTags.PAGED_HORIZONTAL_PAGER).assertIsDisplayed()
+            composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_CAPTION).assertIsDisplayed()
+            composeTestRule.onNodeWithTag(ReaderTestTags.READER_FOOTER_CAPTION).assertIsDisplayed()
+            composeTestRule.onNodeWithTag(ReaderTestTags.READER_HEADER_TITLE_LABEL).assertIsDisplayed()
+            composeTestRule.onNodeWithTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL).assertIsDisplayed()
+            composeTestRule.onNodeWithTag(ReaderTestTags.READER_CLOCK_LABEL).assertIsDisplayed()
+            composeTestRule.onAllNodesWithTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST).assertCountEquals(0)
+        }
     }
 }
 

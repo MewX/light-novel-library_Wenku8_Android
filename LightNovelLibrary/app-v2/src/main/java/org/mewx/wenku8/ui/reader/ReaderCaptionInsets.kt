@@ -242,6 +242,38 @@ internal fun computeCornerHorizontalClearanceFromWindowEdgePx(
 }
 
 /**
+ * Computes the vertical distance (`px`) from a physical window's top/bottom bezel that a rounded
+ * corner of [cornerRadiusPx] intrudes at horizontal distance [distanceFromVerticalEdgePx] from
+ * the left/right window edge, including the G2 continuous-curvature allowance (`1.12x`).
+ *
+ * Dual of [computeCornerHorizontalClearanceFromWindowEdgePx], used exclusively to frame the start
+ * and end resting padding of `CONTINUOUS_SCROLL` (`上下卷轴`) so chapter start/end and restored
+ * anchors remain clear of large display corners while allowing mid-chapter scrolling edge-to-edge
+ * (`Issue #291`).
+ *
+ * Returns `0f` whenever [cornerRadiusPx] `<= 0f` or [distanceFromVerticalEdgePx] `>= cornerRadiusPx`.
+ */
+internal fun computeCornerVerticalClearanceFromWindowEdgePx(
+    cornerRadiusPx: Float,
+    distanceFromVerticalEdgePx: Float,
+): Float {
+    val radius = sanitizeNonNegativePx(cornerRadiusPx)
+    if (radius <= 0f) return 0f
+
+    val x = sanitizeNonNegativePx(distanceFromVerticalEdgePx)
+    if (x >= radius) return 0f
+
+    // Circular chord intrusion at horizontal distance `x` from the vertical bezel:
+    //   y_circle = R - sqrt(R^2 - (R - x)^2)
+    val dx = radius - x
+    val radicand = (radius * radius - dx * dx).coerceAtLeast(0f)
+    val circleIntrusionPx = (radius - sqrt(radicand)).coerceAtLeast(0f)
+    if (circleIntrusionPx <= 0f) return 0f
+
+    return (circleIntrusionPx * READER_CAPTION_CORNER_CURVE_FACTOR).coerceAtMost(radius)
+}
+
+/**
  * Resolves exact Option A per-corner caption padding and synchronized vertical pagination reserves
  * for running reader headers and footers with independent header & footer manual offsets
  * (`Issue #257`, preserving `#233` compact defaults).

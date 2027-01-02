@@ -36,15 +36,20 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.captionBar
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.waterfall
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -323,6 +328,108 @@ internal fun resolveContinuousScrollContentPadding(
         end = horizontalEdgeDp,
         top = topVerticalEdgeDp,
         bottom = bottomVerticalEdgeDp,
+    )
+}
+
+/**
+ * Resolves edge-to-edge `LazyColumn` `contentPadding` exclusively for `CONTINUOUS_SCROLL`
+ * (`上下卷轴`, `Issue #291`):
+ * - In fullscreen vertical scroll, the `LazyColumn` itself spans the full physical height
+ *   (`0..screenHeight`, including punch-hole/cutout bands) with no persistent header/footer banners.
+ * - Safe top/bottom insets (e.g. `displayCutout.top`), physical large rounded-corner vertical
+ *   clearances (`API 31+` G2 arc), and user `pageEdgeDistanceDp` live inside `contentPadding` so
+ *   chapter start, chapter end, restored reading anchors, and programmatic jumps always frame
+ *   prose cleanly inside the unobstructed visible region while active scrolling flows naturally
+ *   across the entire vertical screen.
+ * - Horizontal insets (`displayCutout ∪ waterfall`) are applied by the outer container so prose
+ *   never collides with landscape cutouts or steep curved side flanks.
+ */
+internal fun resolveContinuousScrollEdgeToEdgeContentPadding(
+    pageEdgeDistanceDp: Int,
+    density: Density,
+    remainingTopSafeInsetPx: Int = 0,
+    remainingBottomSafeInsetPx: Int = 0,
+    outerLeftSafeInsetPx: Int = 0,
+    outerRightSafeInsetPx: Int = 0,
+    outerTopSafeInsetPx: Int = 0,
+    outerBottomSafeInsetPx: Int = 0,
+    containerWidthDp: Dp = Dp.Unspecified,
+    maxReadableWidthDp: Dp = Dp.Unspecified,
+    cornerRadiiPx: ReaderDisplayCornerRadiiPx = ReaderDisplayCornerRadiiPx.Zero,
+    fontSizeSp: Int = 18,
+): PaddingValues = with(density) {
+    val requestedEdgeDp = pageEdgeDistanceDp.coerceAtLeast(0).dp
+    val effectiveListWidthDp = when {
+        containerWidthDp != Dp.Unspecified && maxReadableWidthDp != Dp.Unspecified ->
+            minOf(containerWidthDp, maxReadableWidthDp)
+        containerWidthDp != Dp.Unspecified -> containerWidthDp
+        else -> Dp.Unspecified
+    }
+    val horizontalEdgeDp = if (effectiveListWidthDp != Dp.Unspecified) {
+        val minContentWidthDp = maxOf(64.dp, (fontSizeSp.coerceAtLeast(8) * 3).dp)
+        val maxSafeHorizontalEdgeDp = ((effectiveListWidthDp - minContentWidthDp) * 0.5f).coerceAtLeast(0.dp)
+        minOf(requestedEdgeDp, maxSafeHorizontalEdgeDp)
+    } else {
+        requestedEdgeDp
+    }
+
+    val centeringSideMarginDp = if (
+        containerWidthDp != Dp.Unspecified &&
+        maxReadableWidthDp != Dp.Unspecified &&
+        containerWidthDp > maxReadableWidthDp
+    ) {
+        (containerWidthDp - maxReadableWidthDp) * 0.5f
+    } else {
+        0.dp
+    }
+
+    val horizontalEdgePx = horizontalEdgeDp.toPx()
+    val centeringSideMarginPx = centeringSideMarginDp.toPx()
+    val proseLeftFromWindowEdgePx =
+        outerLeftSafeInsetPx.coerceAtLeast(0).toFloat() + centeringSideMarginPx + horizontalEdgePx
+    val proseRightFromWindowEdgePx =
+        outerRightSafeInsetPx.coerceAtLeast(0).toFloat() + centeringSideMarginPx + horizontalEdgePx
+
+    val topCornerClearancePx = (
+        maxOf(
+            computeCornerVerticalClearanceFromWindowEdgePx(
+                cornerRadiusPx = cornerRadiiPx.topLeftPx,
+                distanceFromVerticalEdgePx = proseLeftFromWindowEdgePx,
+            ),
+            computeCornerVerticalClearanceFromWindowEdgePx(
+                cornerRadiusPx = cornerRadiiPx.topRightPx,
+                distanceFromVerticalEdgePx = proseRightFromWindowEdgePx,
+            ),
+        ) - outerTopSafeInsetPx.coerceAtLeast(0).toFloat()
+        ).coerceAtLeast(0f)
+
+    val bottomCornerClearancePx = (
+        maxOf(
+            computeCornerVerticalClearanceFromWindowEdgePx(
+                cornerRadiusPx = cornerRadiiPx.bottomLeftPx,
+                distanceFromVerticalEdgePx = proseLeftFromWindowEdgePx,
+            ),
+            computeCornerVerticalClearanceFromWindowEdgePx(
+                cornerRadiusPx = cornerRadiiPx.bottomRightPx,
+                distanceFromVerticalEdgePx = proseRightFromWindowEdgePx,
+            ),
+        ) - outerBottomSafeInsetPx.coerceAtLeast(0).toFloat()
+        ).coerceAtLeast(0f)
+
+    val topSafeDp = maxOf(
+        remainingTopSafeInsetPx.coerceAtLeast(0).toFloat(),
+        topCornerClearancePx,
+    ).toDp()
+    val bottomSafeDp = maxOf(
+        remainingBottomSafeInsetPx.coerceAtLeast(0).toFloat(),
+        bottomCornerClearancePx,
+    ).toDp()
+
+    PaddingValues(
+        start = horizontalEdgeDp,
+        end = horizontalEdgeDp,
+        top = topSafeDp + requestedEdgeDp,
+        bottom = bottomSafeDp + requestedEdgeDp,
     )
 }
 
@@ -1172,6 +1279,8 @@ fun ReaderViewportHost(
     continuousScrollJumpCommand: ContinuousScrollJumpCommand? = null,
     parchmentAssets: ReaderParchmentBackgroundAssets? = null,
     contentSafeInsets: WindowInsets = WindowInsets.displayCutout,
+    isInMultiWindowMode: Boolean = false,
+    displayCornerRadiiPx: ReaderDisplayCornerRadiiPx = ReaderDisplayCornerRadiiPx.Zero,
     captionGeometry: ResolvedReaderCaptionGeometry = ResolvedReaderCaptionGeometry.defaultForDensity(LocalDensity.current),
     activeCaptionCalibrationTarget: ReaderCaptionCalibrationTarget? = null,
     isDualColumnSpread: Boolean = false,
@@ -1210,7 +1319,9 @@ fun ReaderViewportHost(
     val reverseSwipeDirection = (layoutDirection == LayoutDirection.Rtl) xor isRtlBunkobon
     val effectivePagedDualColumn = isDualColumnSpread && effectiveMode != ReaderPageTurnMode.CONTINUOUS_SCROLL
     val effectiveSpineCenterPx = if (effectivePagedDualColumn) dualColumnSpineCenterXPx else null
-    val clockLabel = rememberSystemClockText()
+    val needsRunningCaptions = effectiveMode != ReaderPageTurnMode.CONTINUOUS_SCROLL ||
+        activeCaptionCalibrationTarget != null
+    val clockLabel = if (needsRunningCaptions) rememberSystemClockText() else ""
     val fallbackParchmentAssets = rememberReaderParchmentAssets(
         enabled = parchmentAssets == null && palette.useSimulatedParchmentTexture,
     )
@@ -1400,6 +1511,8 @@ fun ReaderViewportHost(
                     contentHighlight = contentHighlight,
                     jumpCommand = continuousScrollJumpCommand,
                     contentSafeInsets = contentSafeInsets,
+                    isInMultiWindowMode = isInMultiWindowMode,
+                    displayCornerRadiiPx = displayCornerRadiiPx,
                     captionGeometry = captionGeometry,
                     activeCaptionCalibrationTarget = activeCaptionCalibrationTarget,
                     fontSizeSp = fontSizeSp,
@@ -3079,9 +3192,19 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawHorizontalLineH
 }
 
 /**
- * Mode 4 (`上下卷轴`): Continuous vertical scrolling delegate rendering structured `ChapterBlock`s
- * with live clock/progress status, imperative scrubber/search/bookmark/TTS jumps, and inline
- * paragraph + keyword highlighting.
+ * Mode 4 (`上下卷轴`): Immersive full-screen edge-to-edge continuous vertical scrolling delegate
+ * rendering structured `ChapterBlock`s with imperative scrubber/search/bookmark/TTS jumps and
+ * inline paragraph + keyword highlighting (`Issue #291`).
+ *
+ * - Normal reading hides persistent header/footer banners completely and lets scrolled prose flow
+ *   vertically across the entire physical screen (including top display-cutout bands), while
+ *   horizontal safe insets (`displayCutout ∪ waterfall`) keep text clear of landscape cutouts and
+ *   curved side flanks.
+ * - Top/bottom safe insets, large rounded-corner clearances, and `pageEdgeDistanceDp` live inside
+ *   `LazyColumn.contentPadding` so chapter start/end and restored anchors are always framed cleanly.
+ * - When the user explicitly opens Caption Calibration (`activeCaptionCalibrationTarget != null`),
+ *   transparent header/footer guide overlays appear temporarily so paged-mode caption margins can
+ *   still be calibrated live without any opaque banner backdrop.
  */
 @Composable
 private fun ContinuousScrollReaderDelegate(
@@ -3091,6 +3214,8 @@ private fun ContinuousScrollReaderDelegate(
     contentHighlight: ReaderContentHighlight,
     jumpCommand: ContinuousScrollJumpCommand?,
     contentSafeInsets: WindowInsets,
+    isInMultiWindowMode: Boolean = false,
+    displayCornerRadiiPx: ReaderDisplayCornerRadiiPx = ReaderDisplayCornerRadiiPx.Zero,
     captionGeometry: ResolvedReaderCaptionGeometry = ResolvedReaderCaptionGeometry.defaultForDensity(LocalDensity.current),
     activeCaptionCalibrationTarget: ReaderCaptionCalibrationTarget? = null,
     fontSizeSp: Int,
@@ -3230,8 +3355,6 @@ private fun ContinuousScrollReaderDelegate(
     }
     val progressPercent = ((currentBlockPosAndProgress.second * 100f).roundToInt()).coerceIn(0, 100)
     val density = LocalDensity.current
-    val headerCaptionEdgeReserveDp = with(density) { captionGeometry.headerEdgeReservePx.toDp() }
-    val footerCaptionEdgeReserveDp = with(density) { captionGeometry.footerEdgeReservePx.toDp() }
     val scrollTitleStyle = resolveReaderFlowTitleTextStyle(
         baseStyle = LocalTextStyle.current,
         fontSizeSp = fontSizeSp,
@@ -3249,31 +3372,57 @@ private fun ContinuousScrollReaderDelegate(
         pageEdgeDistanceDp = pageEdgeDistanceDp,
     )
 
-    BoxWithConstraints(
-        contentAlignment = Alignment.TopCenter,
-        modifier = Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(contentSafeInsets)
-            .pointerInput(onToggleHud) {
-                detectTapGestures { onToggleHud() }
-            },
-    ) {
-        val effectiveContainerWidthDp = minOf(maxWidth, maxReadableWidthDp)
-        LazyColumn(
-            state = listState,
-            contentPadding = resolveContinuousScrollContentPadding(
-                pageEdgeDistanceDp = pageEdgeDistanceDp,
-                captionEdgeReserveDp = headerCaptionEdgeReserveDp,
-                fontSizeSp = fontSizeSp,
-                maxContainerWidthDp = effectiveContainerWidthDp,
-                footerCaptionEdgeReserveDp = footerCaptionEdgeReserveDp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(paragraphDistanceDp.coerceAtLeast(0).dp),
+    // In fullscreen vertical scroll, only horizontal safe insets (`displayCutout ∪ waterfall`)
+    // and desktop `captionBar` constrain the outer viewport so scrolled prose can flow naturally
+    // across the full physical height (including top punch-hole cutouts). Multi-window keeps all
+    // 4 safe edges outside permanent system bars (`Issue #291`).
+    val safeWithWaterfallInsets = contentSafeInsets.union(WindowInsets.waterfall)
+    val outerContainerInsets = if (isInMultiWindowMode) {
+        safeWithWaterfallInsets
+    } else {
+        safeWithWaterfallInsets
+            .only(WindowInsetsSides.Horizontal)
+            .union(WindowInsets.captionBar)
+    }
+    val outerLeftPx = outerContainerInsets.getLeft(density, LayoutDirection.Ltr)
+    val outerRightPx = outerContainerInsets.getRight(density, LayoutDirection.Ltr)
+    val outerTopPx = outerContainerInsets.getTop(density)
+    val outerBottomPx = outerContainerInsets.getBottom(density)
+    val remainingTopSafePx = (safeWithWaterfallInsets.getTop(density) - outerTopPx).coerceAtLeast(0)
+    val remainingBottomSafePx = (safeWithWaterfallInsets.getBottom(density) - outerBottomPx).coerceAtLeast(0)
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(
+            contentAlignment = Alignment.TopCenter,
             modifier = Modifier
-                .widthIn(max = maxReadableWidthDp)
                 .fillMaxSize()
-                .testTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST),
+                .windowInsetsPadding(outerContainerInsets)
+                .pointerInput(onToggleHud) {
+                    detectTapGestures { onToggleHud() }
+                },
         ) {
+            LazyColumn(
+                state = listState,
+                contentPadding = resolveContinuousScrollEdgeToEdgeContentPadding(
+                    pageEdgeDistanceDp = pageEdgeDistanceDp,
+                    density = density,
+                    remainingTopSafeInsetPx = remainingTopSafePx,
+                    remainingBottomSafeInsetPx = remainingBottomSafePx,
+                    outerLeftSafeInsetPx = outerLeftPx,
+                    outerRightSafeInsetPx = outerRightPx,
+                    outerTopSafeInsetPx = outerTopPx,
+                    outerBottomSafeInsetPx = outerBottomPx,
+                    containerWidthDp = maxWidth,
+                    maxReadableWidthDp = maxReadableWidthDp,
+                    cornerRadiiPx = displayCornerRadiiPx,
+                    fontSizeSp = fontSizeSp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(paragraphDistanceDp.coerceAtLeast(0).dp),
+                modifier = Modifier
+                    .widthIn(max = maxReadableWidthDp)
+                    .fillMaxSize()
+                    .testTag(ReaderTestTags.CONTINUOUS_SCROLL_LIST),
+            ) {
             if (snapshot.prevSlot != null) {
                 item(key = "prev_chapter_btn_${ast.cid}") {
                     OutlinedButton(
@@ -3481,94 +3630,103 @@ private fun ContinuousScrollReaderDelegate(
                     }
                 }
             }
-        }
-
-        // Running header & footer captions matching paged Bunkobon modes.
-        val scrollCaptionStyle = resolveReaderCaptionTextStyle(LocalTextStyle.current)
-        val scrollAccentColor = MaterialTheme.colorScheme.primary
-        val scrollHeaderGuideModifier = buildCaptionCalibrationGuideModifier(
-            enabled = activeCaptionCalibrationTarget != null,
-            isPrimaryTarget = activeCaptionCalibrationTarget == ReaderCaptionCalibrationTarget.HEADER,
-            accentColor = scrollAccentColor,
-            palette = palette,
-        )
-        val scrollFooterGuideModifier = buildCaptionCalibrationGuideModifier(
-            enabled = activeCaptionCalibrationTarget != null,
-            isPrimaryTarget = activeCaptionCalibrationTarget == ReaderCaptionCalibrationTarget.FOOTER,
-            accentColor = scrollAccentColor,
-            palette = palette,
-        )
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .offset(y = -captionGeometry.headerLiftIntoCutoutDp)
-                .background(palette.backgroundColor.copy(alpha = 0.86f))
-                .fillMaxWidth()
-                .testTag(ReaderTestTags.READER_HEADER_CAPTION),
-        ) {
-            Box(
-                modifier = Modifier
-                    .widthIn(max = maxReadableWidthDp)
-                    .fillMaxWidth()
-                    .padding(
-                        start = captionGeometry.headerStartPaddingDp,
-                        end = captionGeometry.headerEndPaddingDp,
-                        top = captionGeometry.headerTopPaddingDp,
-                        bottom = captionGeometry.headerBottomPaddingDp,
-                    ),
-            ) {
-                Text(
-                    text = chapterHeaderTitle,
-                    color = palette.secondaryInkColor,
-                    style = scrollCaptionStyle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(scrollHeaderGuideModifier)
-                        .testTag(ReaderTestTags.READER_HEADER_TITLE_LABEL),
-                )
             }
         }
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .background(palette.backgroundColor.copy(alpha = 0.86f))
-                .fillMaxWidth()
-                .testTag(ReaderTestTags.READER_FOOTER_CAPTION),
-        ) {
+
+        // Running header & footer banners are intentionally omitted during immersive continuous
+        // scrolling (`Issue #291`); only mount transparent calibration guides while the user
+        // actively adjusts paged-mode caption margins inside the live calibration card.
+        if (activeCaptionCalibrationTarget != null) {
+            val scrollCaptionStyle = resolveReaderCaptionTextStyle(LocalTextStyle.current)
+            val scrollAccentColor = MaterialTheme.colorScheme.primary
+            val scrollHeaderGuideModifier = buildCaptionCalibrationGuideModifier(
+                enabled = true,
+                isPrimaryTarget = activeCaptionCalibrationTarget == ReaderCaptionCalibrationTarget.HEADER,
+                accentColor = scrollAccentColor,
+                palette = palette,
+            )
+            val scrollFooterGuideModifier = buildCaptionCalibrationGuideModifier(
+                enabled = true,
+                isPrimaryTarget = activeCaptionCalibrationTarget == ReaderCaptionCalibrationTarget.FOOTER,
+                accentColor = scrollAccentColor,
+                palette = palette,
+            )
             Box(
                 modifier = Modifier
-                    .widthIn(max = maxReadableWidthDp)
-                    .fillMaxWidth()
-                    .padding(
-                        start = captionGeometry.footerStartPaddingDp,
-                        end = captionGeometry.footerEndPaddingDp,
-                        top = captionGeometry.footerTopPaddingDp,
-                        bottom = captionGeometry.footerBottomPaddingDp,
-                    ),
+                    .fillMaxSize()
+                    .windowInsetsPadding(contentSafeInsets),
             ) {
-                Row(
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .offset(y = -captionGeometry.headerLiftIntoCutoutDp)
                         .fillMaxWidth()
-                        .then(scrollFooterGuideModifier),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                        .testTag(ReaderTestTags.READER_HEADER_CAPTION),
                 ) {
-                    Text(
-                        text = "阅读进度 $progressPercent%",
-                        color = palette.secondaryInkColor,
-                        style = scrollCaptionStyle,
-                        modifier = Modifier.testTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL),
-                    )
-                    Text(
-                        text = clockLabel,
-                        color = palette.secondaryInkColor,
-                        style = scrollCaptionStyle,
-                        modifier = Modifier.testTag(ReaderTestTags.READER_CLOCK_LABEL),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .widthIn(max = maxReadableWidthDp)
+                            .fillMaxWidth()
+                            .padding(
+                                start = captionGeometry.headerStartPaddingDp,
+                                end = captionGeometry.headerEndPaddingDp,
+                                top = captionGeometry.headerTopPaddingDp,
+                                bottom = captionGeometry.headerBottomPaddingDp,
+                            ),
+                    ) {
+                        Text(
+                            text = chapterHeaderTitle,
+                            color = palette.secondaryInkColor,
+                            style = scrollCaptionStyle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(scrollHeaderGuideModifier)
+                                .testTag(ReaderTestTags.READER_HEADER_TITLE_LABEL),
+                        )
+                    }
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .testTag(ReaderTestTags.READER_FOOTER_CAPTION),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .widthIn(max = maxReadableWidthDp)
+                            .fillMaxWidth()
+                            .padding(
+                                start = captionGeometry.footerStartPaddingDp,
+                                end = captionGeometry.footerEndPaddingDp,
+                                top = captionGeometry.footerTopPaddingDp,
+                                bottom = captionGeometry.footerBottomPaddingDp,
+                            ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(scrollFooterGuideModifier),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "阅读进度 $progressPercent%",
+                                color = palette.secondaryInkColor,
+                                style = scrollCaptionStyle,
+                                modifier = Modifier.testTag(ReaderTestTags.READER_FOOTER_PROGRESS_LABEL),
+                            )
+                            Text(
+                                text = clockLabel,
+                                color = palette.secondaryInkColor,
+                                style = scrollCaptionStyle,
+                                modifier = Modifier.testTag(ReaderTestTags.READER_CLOCK_LABEL),
+                            )
+                        }
+                    }
                 }
             }
         }

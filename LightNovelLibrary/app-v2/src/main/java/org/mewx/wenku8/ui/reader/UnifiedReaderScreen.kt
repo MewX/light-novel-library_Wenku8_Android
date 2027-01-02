@@ -3302,6 +3302,8 @@ fun UnifiedReaderScreen(
             continuousScrollJumpCommand = continuousScrollJumpCommand,
             parchmentAssets = parchmentAssets,
             contentSafeInsets = readerSafeInsets,
+            isInMultiWindowMode = isInMultiWindowMode.value,
+            displayCornerRadiiPx = displayCornerRadiiPx,
             captionGeometry = captionGeometry,
             activeCaptionCalibrationTarget = if (isCaptionCalibrationOpen) activeCaptionCalibrationTarget else null,
             isDualColumnSpread = spreadGeometry.isDualColumn,
@@ -6131,6 +6133,13 @@ private fun ReaderTypographyReflowOverlay(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (isContinuousScrollMode) {
+                            Text(
+                                text = stringResource(R.string.reader_caption_layout_scroll_mode_note),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     OutlinedButton(
                         onClick = onOpenCaptionCalibration,

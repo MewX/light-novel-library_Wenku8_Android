@@ -3,6 +3,8 @@ package org.mewx.wenku8.ui.reader
 import android.os.Build
 import android.view.RoundedCorner
 import android.view.WindowInsets as AndroidWindowInsets
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -514,5 +516,125 @@ class ReaderCaptionInsetsTest {
         assertEquals("+8", formatSignedCaptionDp(8))
         assertEquals("0", formatSignedCaptionDp(0))
         assertEquals("-16", formatSignedCaptionDp(-16))
+    }
+
+    @Test
+    fun computeCornerVerticalClearanceFromWindowEdgePx_handlesSharpLargeG2AndInvalidInputs() {
+        val rDp = 44f
+        val rPx = with(density3x) { rDp.dp.toPx() }
+        val x8Px = with(density3x) { 8.dp.toPx() }
+
+        // Sharp corners & already-cleared horizontal distances return 0px.
+        assertEquals(0f, computeCornerVerticalClearanceFromWindowEdgePx(0f, x8Px), 0.001f)
+        assertEquals(0f, computeCornerVerticalClearanceFromWindowEdgePx(rPx, rPx), 0.001f)
+        assertEquals(0f, computeCornerVerticalClearanceFromWindowEdgePx(rPx, rPx + 20f), 0.001f)
+
+        // Large R = 44dp at x = 8dp -> circle vertical intrusion = 44 - sqrt(44^2 - 36^2) ~= 18.70dp, * 1.12 ~= 20.94dp.
+        val expectedCircleDp = rDp - sqrt(rDp * rDp - (rDp - 8f) * (rDp - 8f))
+        val expectedG2Dp = (expectedCircleDp * READER_CAPTION_CORNER_CURVE_FACTOR).coerceAtMost(rDp)
+        val computedDp = with(density3x) {
+            computeCornerVerticalClearanceFromWindowEdgePx(rPx, x8Px).toDp().value
+        }
+        assertEquals(expectedG2Dp, computedDp, 0.05f)
+
+        // At x = 0dp, clearance clamps cleanly to radius (never exceeds R).
+        val zeroEdgeDp = with(density3x) {
+            computeCornerVerticalClearanceFromWindowEdgePx(rPx, 0f).toDp().value
+        }
+        assertEquals(rDp, zeroEdgeDp, 0.05f)
+
+        // Non-finite / negative values sanitize safely to 0f.
+        assertEquals(0f, computeCornerVerticalClearanceFromWindowEdgePx(Float.NaN, x8Px), 0.001f)
+        assertEquals(0f, computeCornerVerticalClearanceFromWindowEdgePx(-20f, x8Px), 0.001f)
+        assertEquals(0f, computeCornerVerticalClearanceFromWindowEdgePx(Float.POSITIVE_INFINITY, x8Px), 0.001f)
+    }
+
+    @Test
+    fun resolveContinuousScrollEdgeToEdgeContentPadding_framesCutoutWaterfallLargeCornersAndWideScreens() {
+        val rPx = with(density3x) { 44.dp.toPx() }
+        val allCorners = ReaderDisplayCornerRadiiPx(
+            topLeftPx = rPx,
+            topRightPx = rPx,
+            bottomLeftPx = rPx,
+            bottomRightPx = rPx,
+        )
+
+        // 1. Portrait punch-hole (36dp top cutout) + large R = 44dp + default pageEdge = 8dp:
+        //    - Top takes max(36dp cutout, ~20.94dp corner) + 8dp = 44dp (no double padding!)
+        //    - Bottom takes max(0dp, ~20.94dp corner) + 8dp ~= 28.94dp (keeps chapter end clear of bottom R-corners!)
+        val punchHoleLargeCorner = resolveContinuousScrollEdgeToEdgeContentPadding(
+            pageEdgeDistanceDp = 8,
+            density = density3x,
+            remainingTopSafeInsetPx = with(density3x) { 36.dp.toPx().toInt() },
+            remainingBottomSafeInsetPx = 0,
+            containerWidthDp = 412.dp,
+            maxReadableWidthDp = 680.dp,
+            cornerRadiiPx = allCorners,
+        )
+        assertEquals(8f, punchHoleLargeCorner.calculateStartPadding(LayoutDirection.Ltr).value, 0.05f)
+        assertEquals(8f, punchHoleLargeCorner.calculateEndPadding(LayoutDirection.Ltr).value, 0.05f)
+        assertEquals(44f, punchHoleLargeCorner.calculateTopPadding().value, 0.1f)
+        assertTrue(
+            "Bottom padding on R=44dp display must clear corner arc (~28.9dp); got ${punchHoleLargeCorner.calculateBottomPadding().value}dp",
+            punchHoleLargeCorner.calculateBottomPadding().value in 28.5f..29.5f,
+        )
+
+        // 2. Under-display camera (0 top cutout) + large R = 44dp: BOTH top & bottom clear corners (~28.94dp).
+        val underDisplayCamera = resolveContinuousScrollEdgeToEdgeContentPadding(
+            pageEdgeDistanceDp = 8,
+            density = density3x,
+            remainingTopSafeInsetPx = 0,
+            remainingBottomSafeInsetPx = 0,
+            containerWidthDp = 412.dp,
+            maxReadableWidthDp = 680.dp,
+            cornerRadiiPx = allCorners,
+        )
+        assertEquals(
+            underDisplayCamera.calculateTopPadding().value,
+            underDisplayCamera.calculateBottomPadding().value,
+            0.05f,
+        )
+        assertTrue(underDisplayCamera.calculateTopPadding().value in 28.5f..29.5f)
+
+        // 3. Curved / waterfall screen with symmetric 24dp outer side insets + 8dp pageEdge (= 32dp from bezel):
+        //    vertical corner intrusion drops sharply (~1.87dp) -> zero double bloat!
+        val waterfallCurved = resolveContinuousScrollEdgeToEdgeContentPadding(
+            pageEdgeDistanceDp = 8,
+            density = density3x,
+            outerLeftSafeInsetPx = with(density3x) { 24.dp.toPx().toInt() },
+            outerRightSafeInsetPx = with(density3x) { 24.dp.toPx().toInt() },
+            containerWidthDp = 364.dp,
+            maxReadableWidthDp = 680.dp,
+            cornerRadiiPx = allCorners,
+        )
+        assertTrue(
+            "Waterfall 24dp side inset + 8dp edge leaves minimal vertical corner clearance (~9.9dp); got ${waterfallCurved.calculateBottomPadding().value}dp",
+            waterfallCurved.calculateBottomPadding().value in 9.5f..10.5f,
+        )
+
+        // 4. Wide tablet / landscape phone where centered 680dp column sits >= 80dp from physical edges:
+        //    horizontal clearance >= R (44dp) -> corner vertical clearance is strictly 0dp!
+        val wideCentered = resolveContinuousScrollEdgeToEdgeContentPadding(
+            pageEdgeDistanceDp = 12,
+            density = density3x,
+            containerWidthDp = 1280.dp,
+            maxReadableWidthDp = 680.dp,
+            cornerRadiiPx = allCorners,
+        )
+        assertEquals(12f, wideCentered.calculateTopPadding().value, 0.05f)
+        assertEquals(12f, wideCentered.calculateBottomPadding().value, 0.05f)
+
+        // 5. Sharp-corner display with pageEdge = 0dp and no cutout: exact 0dp all around (zero floor bloat).
+        val sharpZero = resolveContinuousScrollEdgeToEdgeContentPadding(
+            pageEdgeDistanceDp = 0,
+            density = density3x,
+            containerWidthDp = 412.dp,
+            maxReadableWidthDp = 680.dp,
+            cornerRadiiPx = ReaderDisplayCornerRadiiPx.Zero,
+        )
+        assertEquals(0f, sharpZero.calculateStartPadding(LayoutDirection.Ltr).value, 0.01f)
+        assertEquals(0f, sharpZero.calculateEndPadding(LayoutDirection.Ltr).value, 0.01f)
+        assertEquals(0f, sharpZero.calculateTopPadding().value, 0.01f)
+        assertEquals(0f, sharpZero.calculateBottomPadding().value, 0.01f)
     }
 }
